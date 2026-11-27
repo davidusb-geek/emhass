@@ -33,7 +33,7 @@ from werkzeug.exceptions import HTTPException
 from yaml.composer import ComposerError
 from yaml.events import AliasEvent
 
-from emhass import api_auth, last_run, plan_store
+from emhass import api_auth, browser_guard, last_run, plan_store
 from emhass.command_line import (
     EMHASS_SCHEMA_VERSION,
     continual_publish,
@@ -98,6 +98,8 @@ from emhass.utils import (
 app = Quart(__name__)
 # API access control: a before_request hook plus /login, /logout and /api-token.
 api_auth.install(app)
+# Server name and origin checks, framing rule and Content-Security-Policy (after access control).
+browser_guard.install(app)
 
 
 def _malformed_request(scope: dict) -> str | None:
@@ -680,6 +682,63 @@ async def clear_file_log():
             await fp.write("")
 
 
+def _charts_without_webgl(injection_dict):
+    """Results stored before the forecaster charts were pinned to SVG can hold WebGL traces
+    ("scattergl", chosen by plotly above 1000 points). plotly.js builds its WebGL code with
+    Function(), which the Content-Security-Policy refuses, so such a chart would stay blank:
+    draw it as an ordinary SVG trace instead. Only the trace list of each figure (the second
+    argument of its Plotly.newPlot call) changes; an inlined plotly.js and the layout's template
+    are left as they are."""
+    if not isinstance(injection_dict, dict):
+        return injection_dict
+    return {key: _svg_traces(value) for key, value in injection_dict.items()}
+
+
+_WEBGL_TRACE = '"type":"scattergl"'
+_NEW_PLOT = "Plotly.newPlot("
+# plotly.py writes Plotly.newPlot("<id>", [<traces>], ...). Only a text of that shape (a JSON
+# string, a comma and the start of a list) is parsed; the regular expression finds it without
+# a parse, so texts that start like a call but have another shape (plotly.js 6 holds
+# "Plotly.newPlot(gd, data, ..." in a help string) are passed over at the cost of a search.
+_CALL = re.compile(r'Plotly\.newPlot\(\s*+("[^"\\]*+(?:\\.[^"\\]*+)*+")\s*+,\s*+\[', re.DOTALL)
+# A failed JSON parse costs time in proportion to its position in the text (the error works out
+# a line and column), so without a limit a value made of texts of that shape whose parse fails
+# would take time quadratic in its size, on the event loop: after this many failed parses in
+# one value (counted over the whole value, never reset) the rest is served as it is.
+_MAX_UNPARSABLE_CALLS = 8
+
+
+def _svg_traces(value):
+    if not isinstance(value, str) or _WEBGL_TRACE not in value:
+        return value
+    decoder = json.JSONDecoder()
+    out, pos, unparsable = [], 0, 0
+    while (call := _CALL.search(value, pos)) is not None:
+        try:
+            decoder.raw_decode(value, call.start(1))  # the element id, as JSON
+            cursor = call.end() - 1  # the "[" of the trace list
+            traces, end = decoder.raw_decode(value, cursor)
+        except (ValueError, RecursionError):
+            # Not JSON after all, or nested too deep to parse: go on after the text.
+            end = call.start() + len(_NEW_PLOT)
+            out.append(value[pos:end])
+            pos = end
+            unparsable += 1
+            if unparsable >= _MAX_UNPARSABLE_CALLS:
+                break
+            continue
+        if isinstance(traces, list) and any(
+            isinstance(t, dict) and t.get("type") == "scattergl" for t in traces
+        ):
+            out.append(value[pos:cursor])
+            out.append(value[cursor:end].replace(_WEBGL_TRACE, '"type":"scatter"'))
+        else:
+            out.append(value[pos:end])
+        pos = end
+    out.append(value[pos:])
+    return "".join(out)
+
+
 @app.route("/")
 @app.route("/index")
 async def index():
@@ -710,7 +769,7 @@ async def index():
     template = templates.get_template("index.html")
     return await make_response(
         template.render(
-            injection_dict=injection_dict,
+            injection_dict=_charts_without_webgl(injection_dict),
             api_token_link=api_auth.token_page_available(),
             emhass_version=last_run.emhass_version(),
             current_year=datetime.now().year,
@@ -793,7 +852,9 @@ async def template_action():
         injection_dict = {}
 
     template = templates.get_template("template.html")
-    return await make_response(template.render(injection_dict=injection_dict))
+    return await make_response(
+        template.render(injection_dict=_charts_without_webgl(injection_dict))
+    )
 
 
 @app.route("/get-config", methods=["GET"])
@@ -2780,6 +2841,8 @@ async def initialize(args: dict | None = None):
         server_ip = await _setup_secrets(args, options_path)
     finally:
         api_auth.log_status(app.logger, api_auth.bind_host(params_secrets.get("server_ip")))
+        browser_guard.load_options(options_path, app.logger)
+        browser_guard.log_status(app.logger)
     # Build configuration (now uses potentially updated emhass_conf["config_path"] from options.json)
     config, costfun, logging_level = await _build_configuration(
         emhass_conf["config_path"],
