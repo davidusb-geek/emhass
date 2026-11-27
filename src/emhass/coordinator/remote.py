@@ -19,12 +19,15 @@ otherwise the same prices are asked as a price response.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import hmac
 import http.client
 import inspect
 import json
+import math
 import os
 import pathlib
+import shutil
 import socket
 import threading
 import time
@@ -550,7 +553,8 @@ class RemoteParticipant:
         try:
             r: dict[str, Any] | None = self._call("POST", "/v1/commit", body)
             why = ""
-            if not _a_record(r):  # a 2xx that says nothing usable: it may run
+            if not _a_record(r, cid if isinstance(cid, str) else None):
+                # a 2xx that says nothing usable, or of another commit: it may run
                 r, why = None, "an answer to the commit that is not a commit record"
         except RemoteError as exc:
             if exc.status in REFUSED_BEFORE_RUNNING:
@@ -581,7 +585,7 @@ class RemoteParticipant:
                 return None, why or "no outcome in time"
             try:
                 r = self._call("GET", path, deadline=deadline)
-                if not _a_record(r):
+                if not _a_record(r, cid):
                     why = "an answer about the commit that is not a commit record"
                 elif r.get("state") != "running":  # ended, or a state it does not know
                     return r, ""
@@ -597,7 +601,7 @@ class RemoteParticipant:
                         return None, "no outcome in time"
                     try:
                         r = self._call("POST", "/v1/commit", body, deadline=deadline)
-                        if _a_record(r) and r.get("state") != "running":
+                        if _a_record(r, cid) and r.get("state") != "running":
                             return r, ""
                     except RemoteError as again:
                         why = str(again)
@@ -616,11 +620,21 @@ class RemoteParticipant:
 REFUSED_BEFORE_RUNNING = frozenset({400, 401, 403, 404, 405, 408, 409, 413, 415, 422, 429})
 
 
-def _a_record(r: Any) -> bool:
-    """Whether `r` is a commit record: a state, or (first draft) accepted."""
-    return isinstance(r, dict) and (
-        isinstance(r.get("state"), str) or isinstance(r.get("accepted"), bool)
-    )
+def _a_record(r: Any, cid: str | None = None) -> bool:
+    """Whether `r` is a commit record: a state, or (first draft) accepted -
+    and, given `cid`, the record of that commit (one naming another commit,
+    or a current one naming none, says nothing of this one; a first-draft
+    answer names none)."""
+    if not (
+        isinstance(r, dict)
+        and (isinstance(r.get("state"), str) or isinstance(r.get("accepted"), bool))
+    ):
+        return False
+    named = r.get("commit_id")
+    if cid is None or named == cid:
+        return True
+    # only a first-draft answer (accepted, no state at all) names no commit
+    return named is None and "state" not in r
 
 
 def _verdict(r: dict[str, Any] | None, why: str) -> tuple[bool | None, str]:
@@ -654,8 +668,80 @@ def _now_iso() -> str:
     return datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
 
 
+def _finite(x: Any) -> bool:
+    """A finite number (never a bool, nor an int too large for a float)."""
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        return False
+    try:
+        return math.isfinite(x)
+    except OverflowError:
+        return False
+
+
+def _plan_digest(plan: Any) -> str:
+    """A plan's digest, to 1e-6 kW: what a superseded record keeps of it."""
+    return hashlib.sha256(json.dumps([round(float(x), 6) + 0.0 for x in plan]).encode()).hexdigest()
+
+
+def _same_plan(plan: np.ndarray, record: Mapping[str, Any]) -> bool:
+    """Whether `plan` is the plan `record` was committed with, each value
+    rounded to 1e-6 kW: by the same rule (its digest) whether the record keeps
+    the plan or, once a later commit superseded it, only its digest. A resend
+    is the same body, so its values round alike."""
+    if plan.ndim != 1 or not np.all(np.isfinite(plan)):
+        return False
+    kw = record.get("plan_kw")
+    try:
+        digest = _plan_digest(kw) if kw is not None else record.get("plan_sha")
+    except (TypeError, ValueError):
+        return False
+    return isinstance(digest, str) and _plan_digest(plan) == digest
+
+
+class CommitUnknown(Exception):
+    """What its host runs cannot be told now (a commit that may run, its
+    plan not read back yet): never answered as "it runs none"."""
+
+
 class CommitNotRecorded(OSError):
     """A commit's record could not be saved, so it is not run."""
+
+
+# A record's own fields, which its host's fields never replace
+_CORE_FIELDS = frozenset(
+    {
+        "commit_id",
+        "state",
+        "started",
+        "reason",
+        "plan_kw",
+        "plan_sha",
+        "plan_lost",
+        "horizon",
+        "version",
+        "received",
+        "received_ts",
+        "updated",
+        "terms",
+        "signatures",
+    }
+)
+
+
+def _host_fields(extra: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Its host's fields that a record may hold: never a core one, and only
+    what JSON can hold (checked as the record's file holds it), so one that
+    cannot be saved never fails every later save. A copy, as saved: a value
+    its host changes later never reaches the record."""
+    out = {}
+    for k, v in (extra or {}).items():
+        if k in _CORE_FIELDS:
+            continue
+        try:
+            out.update(json.loads(json.dumps({k: v}, allow_nan=False)))
+        except (TypeError, ValueError, RecursionError):
+            continue
+    return out
 
 
 class CommitLog:
@@ -663,40 +749,113 @@ class CommitLog:
     remote did with it, so a commit can be asked about again
     (GET /v1/commit/{id}) and sent again without running twice.
 
-    Kept `keep_s` seconds, at most `max_entries`, in memory and, given
+    Kept `keep_s` seconds (a new commit is refused rather than one evicted
+    sooner, once `max_entries` are kept), in memory and, given
     `path`, in a JSON file that a restart reads back. A commit still running
     when its EMHASS stopped is read back as partial: what it published is
-    not known. `terms` and `signatures` are reserved (empty): what a plan is
-    worth to each side, and each side's signature on the record."""
+    not known. A record that a later commit superseded keeps its plan's
+    digest (`plan_sha`), not the plan, so the file stays small. `terms` and
+    `signatures` are reserved (empty): what a plan is worth to each side, and
+    each side's signature on the record."""
 
     def __init__(
         self,
         path: pathlib.Path | None = None,
         keep_s: float = 48 * 3600.0,
-        max_entries: int = 256,
+        max_entries: int = 4096,
     ) -> None:
         self._path, self.keep_s, self.max_entries = path, keep_s, max_entries
         self._lock = threading.Lock()
         self._records: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._unreadable = False
+        # the commit its host's stepper follows: kept whole while it does
+        self.pinned: Callable[[], str | None] = lambda: None
         if path is not None:
             self._load()
 
-    def _load(self) -> None:
+    def _load(self) -> bool:
+        """Read the records back; whether they could be. A missing file is a
+        new log; one that is not a JSON list is moved aside (kept, for diagnosis) and
+        a new log started; one with a record that cannot be read is copied
+        aside, and the records that can be read are kept; one that cannot be read now leaves the log
+        unreadable, so no new commit overwrites the only record of the last."""
         assert self._path is not None
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return
-        changed = False
-        for r in data if isinstance(data, list) else []:
-            if not (
+            if not isinstance(data, list):
+                raise ValueError("not a list of records")
+        except FileNotFoundError:
+            self._unreadable = False
+            return True
+        except OSError:
+            self._unreadable = True
+            return False
+        except ValueError:
+            aside = self._path.with_name(
+                f"{self._path.name}.corrupt-{int(time.time())}-{uuid.uuid4().hex[:8]}"
+            )
+            try:
+                os.replace(self._path, aside)
+            except OSError:
+                self._unreadable = True
+                return False
+            self._unreadable = False
+            return True
+
+        def plan_ok(r: dict[str, Any]) -> bool:
+            kw = r.get("plan_kw")
+            if kw is None:
+                return isinstance(r.get("plan_sha"), str) or r.get("plan_lost") is True
+            if not (isinstance(kw, list) and bool(kw) and all(_finite(x) for x in kw)):
+                return False
+            slots = r["horizon"].get("slots") if isinstance(r.get("horizon"), dict) else None
+            return not isinstance(slots, int) or isinstance(slots, bool) or len(kw) == slots
+
+        def known(r: Any) -> bool:  # its id and state: what it is asked about by
+            return (
                 isinstance(r, dict)
                 and isinstance(r.get("commit_id"), str)
                 and r.get("state") in COMMIT_STATES
-                and isinstance(r.get("received_ts"), (int, float))
-            ):
-                continue
-            if r["state"] == "running":
+            )
+
+        def valid(r: Any) -> bool:
+            return known(r) and plan_ok(r) and _finite(r.get("received_ts"))
+
+        if not all(valid(r) for r in data):
+            # a record it cannot read: the file is kept as it is, for
+            # diagnosis, before a save writes the records it can read
+            aside = self._path.with_name(
+                f"{self._path.name}.corrupt-{int(time.time())}-{uuid.uuid4().hex[:8]}"
+            )
+            try:
+                shutil.copy2(self._path, aside)
+            except OSError:
+                self._unreadable = True
+                return False
+        self._unreadable = False
+        changed = False
+        for r in data:
+            if not valid(r):
+                changed = True  # written without it, or without its plan
+                if not known(r):
+                    continue
+                if not _finite(r.get("received_ts")):
+                    # its age cannot be read: kept, and aged from now
+                    r = {**r, "received_ts": time.time()}
+                if not plan_ok(r):
+                    # Its plan cannot be read, but it is known: kept, so it is
+                    # asked about by its id (never "no such commit") and a
+                    # resend of it is refused, never run again
+                    r = {**r, "plan_kw": None, "plan_sha": None, "plan_lost": True}
+            if r["state"] == "running" and r.get("started") is False:
+                # it never took the slot: nothing of it ran
+                r = {
+                    **r,
+                    "state": "refused",
+                    "reason": "EMHASS stopped before this commit took the slot; nothing ran",
+                }
+                changed = True
+            elif r["state"] == "running":
                 r = {
                     **r,
                     "state": "partial",
@@ -709,6 +868,7 @@ class CommitLog:
         self._prune()
         if changed:
             self._save()  # read back the same after another stop
+        return True
 
     def _prune(self) -> None:  # under the lock, or before any thread sees the log
         # Never the latest commit that ran (accepted or partial), nor one still
@@ -724,16 +884,37 @@ class CommitLog:
                     return c
             return None
 
-        keep = {latest(True), latest(False)} | {
-            c for c, r in self._records.items() if r["state"] == "running"
-        }
+        whole = latest(False)
+        after = list(self._records)
+        after = after[after.index(whole) + 1 :] if whole is not None else after
+        keep = (
+            {latest(True), whole, self.pinned()}
+            # every commit since the latest that ran whole: until a restart's
+            # resume has decided which of them runs, any may be what runs
+            | {c for c in after if self._records[c]["state"] in ("accepted", "partial")}
+            | {c for c, r in self._records.items() if r["state"] == "running"}
+        )
         cutoff = time.time() - self.keep_s
         for cid in [c for c, r in self._records.items() if r["received_ts"] < cutoff]:
             if cid not in keep:
                 del self._records[cid]
-        extra = len(self._records) - self.max_entries
-        for cid in [c for c in self._records if c not in keep][: max(extra, 0)]:
-            del self._records[cid]
+        # never one within keep_s: a coordinator may still ask about it, or send
+        # it again (begin refuses new commits instead, once max_entries are kept)
+        # A record that never runs again (refused, or one that ran before the
+        # latest that ran whole) keeps its plan's digest: only a resend's
+        # check needs its plan, and the digest does that.
+        anchor = latest(False) or latest(True)
+        passed = anchor is None
+        for cid, r in self._records.items():
+            if cid == anchor:
+                passed = True
+            elif (
+                cid not in keep
+                and r.get("plan_kw") is not None
+                and (not passed or r["state"] == "refused")
+            ):
+                r["plan_sha"] = _plan_digest(r["plan_kw"])
+                r["plan_kw"] = None
 
     def _save(self) -> bool:  # under the lock
         """Whether the records are on disk (always, with no file)."""
@@ -743,41 +924,68 @@ class CommitLog:
         try:
             tmp.write_text(json.dumps(list(self._records.values())), encoding="utf-8")
             os.replace(tmp, self._path)
-        except OSError:
+        except (OSError, TypeError, ValueError, RecursionError):  # not writable, or not JSON
             return False  # kept in memory: a restart would forget the change
         return True
 
     def get(self, commit_id: str) -> dict[str, Any] | None:
+        return self.get_known(commit_id)[0]
+
+    def get_known(self, commit_id: str) -> tuple[dict[str, Any] | None, bool]:
+        """get(), and whether its records could be read, from one look."""
         with self._lock:
+            if self._unreadable:
+                self._load()
             r = self._records.get(commit_id)
-            return None if r is None else dict(r)
+            return (None if r is None else dict(r)), not self._unreadable
 
     def latest(self, running: bool = False) -> dict[str, Any] | None:
         """The latest record; `running`: the latest of a plan it may run
         (accepted, published part way, or still publishing) - a refused
-        commit leaves the plan before it in place."""
+        commit leaves the plan before it in place, as does one still waiting
+        for the slot. Latest by when it took the slot (`started`)."""
+        return self.latest_known(running)[0]
+
+    def latest_known(self, running: bool = False) -> tuple[dict[str, Any] | None, bool]:
+        """latest(), and whether its records could be read, from one look."""
         with self._lock:
+            if self._unreadable:
+                self._load()
             self._prune()
             for r in reversed(self._records.values()):
-                if not running or r["state"] in ("accepted", "partial", "running"):
-                    return dict(r)
-            return None
+                if not running or (
+                    r["state"] in ("accepted", "partial")
+                    # still waiting for the slot: the plan before it runs
+                    or (r["state"] == "running" and r.get("started", True))
+                ):
+                    return dict(r), True
+            return None, not self._unreadable
+
+    @property
+    def unreadable(self) -> bool:
+        """Its file could not be read when last tried: its records not known."""
+        return self._unreadable
 
     def records(self) -> list[dict[str, Any]]:
         with self._lock:
+            if self._unreadable:
+                self._load()
             self._prune()
             return [dict(r) for r in self._records.values()]
 
     def annotate(self, commit_id: str, fields: dict[str, Any]) -> bool | None:
         """Add its host's own fields to a record (never the core ones).
-        Whether the record has them on disk; None for no such record."""
-        core = ("commit_id", "state", "reason", "plan_kw", "horizon", "version")
+        Whether the record has them all on disk (False, and none added, when
+        one is a core field or cannot be saved); None for no such record."""
         with self._lock:
             r = self._records.get(commit_id)
             if r is None:
                 return None
+            kept = _host_fields(fields)
+            if len(kept) != len(fields):
+                return False
             before = dict(r)
-            r.update({k: v for k, v in fields.items() if k not in core})
+            r.update(kept)
             if self._save():
                 return True
             # not on disk: not in memory either, so a later save never writes it
@@ -793,14 +1001,25 @@ class CommitLog:
         when the record cannot be saved: a commit that ran would be lost to
         a restart, so it must not run."""
         with self._lock:
+            if self._unreadable and not self._load():
+                # its history could not be read: never written over
+                raise CommitNotRecorded(f"its earlier records cannot be read from {self._path}")
             known = self._records.get(commit_id)
             if known is not None:
                 return dict(known), False
+            if len(self._records) >= self.max_entries:
+                self._prune()
+                if len(self._records) >= self.max_entries:
+                    # every record is one a coordinator may still ask about
+                    raise CommitNotRecorded(
+                        f"{self.max_entries} commits are kept for {self.keep_s / 3600:g} h"
+                    )
             now = _now_iso()
             r = {
                 "version": SCHEMA_VERSION,
                 "commit_id": commit_id,
                 "state": "running",
+                "started": False,
                 "reason": "",
                 "plan_kw": plan_kw,
                 "horizon": horizon,
@@ -817,6 +1036,25 @@ class CommitLog:
                 raise CommitNotRecorded(f"its record could not be saved in {self._path}")
             return dict(r), True
 
+    def started(self, commit_id: str) -> bool:
+        """It holds the slot and is about to publish: last, as the commits
+        run one at a time in the order they take it (one that waited for the
+        slot runs after one recorded later), and so read back after a stop.
+        Whether that is on disk: if not, it must not run."""
+        with self._lock:
+            r = self._records.get(commit_id)
+            if r is None:
+                return False
+            order = list(self._records)
+            r["started"] = True
+            self._records.move_to_end(commit_id)
+            if self._save():
+                return True
+            # not on disk: nor in memory, so no one sees it as running
+            r["started"] = False
+            self._records = OrderedDict((c, self._records[c]) for c in order)
+            return False
+
     def drop(self, commit_id: str) -> None:
         """Forget a commit that never ran (its host could not start it)."""
         with self._lock:
@@ -830,10 +1068,10 @@ class CommitLog:
             r = self._records.get(commit_id)
             if r is None:
                 return
-            # its host's own fields (what it saved the plan as), never the core ones
-            core = ("commit_id", "state", "reason", "plan_kw", "horizon", "version")
-            r.update({k: v for k, v in (extra or {}).items() if k not in core})
-            r.update(state=state, reason=reason, updated=_now_iso())
+            # its host's own fields (what it saved the plan as), never the core
+            # ones: a save that fails now is the disk, kept for a later save
+            r.update(_host_fields(extra))
+            r.update(state=str(state), reason=str(reason), updated=_now_iso())
             self._save()
 
 
@@ -848,7 +1086,8 @@ def commit_view(r: dict[str, Any]) -> dict[str, Any]:
         "accepted": True if state == "accepted" else False if state == "refused" else None,
         "reason": r.get("reason", ""),
         # the plan it runs, from its horizon's first slot: a coordinator that
-        # does not commit to it again still counts what of it is left
+        # does not commit to it again still counts what of it is left (null
+        # once a later commit superseded it)
         "horizon": r.get("horizon"),
         "plan_kw": r.get("plan_kw"),
         "received": r.get("received"),
@@ -858,6 +1097,9 @@ def commit_view(r: dict[str, Any]) -> dict[str, Any]:
         # the plan ended with its final slots not published: the slot whose
         # value Home Assistant keeps (absent: the plan's last)
         **({"held_slot": r["held_slot"]} if isinstance(r.get("held_slot"), int) else {}),
+        # its plan could not be read back: what it runs is the coordinator's
+        # own saved record of it, not "nothing"
+        **({"plan_lost": True} if r.get("plan_lost") is True else {}),
     }
 
 
@@ -924,6 +1166,26 @@ def _same_horizon(stored: Any, window: PlanWindow) -> bool:
         return bool(a == b)
     except (ValueError, TypeError):
         return known.start == window.start
+
+
+def _resend_problem(
+    plan: np.ndarray, record: Mapping[str, Any], window: PlanWindow
+) -> tuple[int, dict[str, Any]] | None:
+    """Why a commit sent again cannot be answered with its record, or None:
+    another horizon is a conflict (409), its plan lost or not; a plan lost
+    from the record cannot be compared, so it is no proof of another plan -
+    503, and its outcome is asked for (GET /v1/commit/<id>): a resend with
+    another plan_kw then learns the outcome of the plan first sent; another
+    plan, compared, is a conflict."""
+    if not _same_horizon(record.get("horizon"), window):
+        return _problem(409, "Conflict", "that commit was made for another horizon")
+    if record.get("plan_lost"):
+        return _problem(
+            503, "Service Unavailable", "its plan cannot be read back: ask for its outcome"
+        )
+    if not _same_plan(plan, record):
+        return _problem(409, "Conflict", "that commit was made with another plan_kw")
+    return None
 
 
 def _problem(status: int, title: str, detail: str = "") -> tuple[int, dict[str, Any]]:
@@ -1021,7 +1283,16 @@ class ParticipantService:
                 d.setdefault("version", SCHEMA_VERSION)
                 d.setdefault("kinds", ["price_response"])
                 d.setdefault("features", list(FEATURES))
-                latest = self._active() if self._active is not None else self.log.latest(True)
+                known, readable = self.log.latest_known(True)
+                try:
+                    latest = self._active() if self._active is not None else known
+                except CommitUnknown as exc:
+                    return _problem(503, "Service Unavailable", str(exc))
+                if latest is None and not readable:
+                    # it may run a commit's plan: never "it runs none"
+                    return _problem(
+                        503, "Service Unavailable", "its commit records cannot be read now"
+                    )
                 if latest is not None:
                     # the commit whose plan it runs, so a coordinator starts each
                     # run from what this participant actually does
@@ -1029,7 +1300,12 @@ class ParticipantService:
                 return 200, d
             if method == "GET" and path.startswith("/v1/commit/"):
                 cid = urllib.parse.unquote(path[len("/v1/commit/") :])
-                r = self.log.get(cid)
+                r, readable = self.log.get_known(cid)
+                if r is None and not readable:
+                    # on disk, perhaps: never "no such commit" (it may run)
+                    return _problem(
+                        503, "Service Unavailable", "its commit records cannot be read now"
+                    )
                 if r is None:
                     return _problem(404, "Not Found", "no commit has that id")
                 return (202 if r["state"] == "running" else 200), commit_view(r)
@@ -1094,15 +1370,15 @@ class ParticipantService:
             window = _anchored(req.get("horizon"))
             cid = str(req.get("query_id") or "")
             plan = np.asarray(req.get("plan_kw"), dtype=float)
-            known = self.log.get(cid) if cid else None
+            known, readable = self.log.get_known(cid) if cid else (None, True)
+            if known is None and not readable:
+                # it may have run: never told "refused" (409) while that is not known
+                return _problem(503, "Service Unavailable", "its commit records cannot be read now")
             if known is not None:
                 # sent again (its answer was lost): what became of it, never run twice
-                if plan.shape != (len(known["plan_kw"]),) or not np.allclose(
-                    plan, known["plan_kw"], atol=1e-6
-                ):
-                    return _problem(409, "Conflict", "that commit was made with another plan_kw")
-                if not _same_horizon(known.get("horizon"), window):
-                    return _problem(409, "Conflict", "that commit was made for another horizon")
+                problem = _resend_problem(plan, known, window)
+                if problem is not None:
+                    return problem
                 return (202 if known["state"] == "running" else 200), commit_view(known)
             self._fresh(window)  # a new commit of a horizon whose slot has passed: 409
             s = self._session(window, create=False)
@@ -1117,9 +1393,14 @@ class ParticipantService:
                 )
             if self._commit is None:
                 try:
-                    record, _ = self.log.begin(cid, [float(x) for x in plan], window.to_dict())
+                    record, new = self.log.begin(cid, [float(x) for x in plan], window.to_dict())
                 except CommitNotRecorded as exc:
                     return _problem(409, "Conflict", f"the commit could not start ({exc})")
+                if not new:  # the same commit, sent twice at once
+                    problem = _resend_problem(plan, record, window)
+                    if problem is not None:
+                        return problem
+                    return (202 if record["state"] == "running" else 200), commit_view(record)
                 self.log.end(cid, "refused", "this participant does not run plans")
                 return 200, commit_view(self.log.get(cid) or record)
             # Recorded before the slot is taken: from here on it is asked about
@@ -1128,8 +1409,8 @@ class ParticipantService:
                 record, new = self.log.begin(cid, [float(x) for x in plan], window.to_dict())
             except CommitNotRecorded as exc:  # never run: it would be lost to a restart
                 return _problem(409, "Conflict", f"the commit could not start ({exc})")
-            if not new and not _same_horizon(record.get("horizon"), window):
-                return _problem(409, "Conflict", "that commit was made for another horizon")
+            if not new and (problem := _resend_problem(plan, record, window)) is not None:
+                return problem
             if not new:  # the same commit, sent twice at once: the first runs it
                 return (202 if record["state"] == "running" else 200), commit_view(record)
             try:
@@ -1152,6 +1433,13 @@ class ParticipantService:
                 if release is not None:
                     release()
                 raise
+            if not self.log.started(cid):  # a restart would not know it ran
+                try:
+                    self.log.drop(cid)
+                finally:
+                    if release is not None:
+                        release()
+                return _problem(409, "Conflict", "the commit could not start (not recorded)")
             participant, commit = s.participant, self._commit
             takes_id = _takes_commit_id(commit)
 
