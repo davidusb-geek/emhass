@@ -1405,7 +1405,6 @@ class TestStartUpReadsTheOptions(GuardBase):
             POLICY + "'self' http://emhass.example.com:* https://emhass.example.com:*",
         )
 
-
     async def test_options_are_loaded_even_if_the_step_before_raises(self):
         """load_options sits in the finally of the start-up path: a start-up whose secrets
         step fails still leaves the settings from options.json in force."""
@@ -1435,9 +1434,7 @@ class TestStartUpReadsTheOptions(GuardBase):
                 await web_server.before_serving()
         finally:
             web_server.emhass_conf, web_server.params_secrets = saved
-        self.assertEqual(
-            browser_guard._options.get("EMHASS_ALLOWED_HOSTS"), "emhass.example.com"
-        )
+        self.assertEqual(browser_guard._options.get("EMHASS_ALLOWED_HOSTS"), "emhass.example.com")
 
 
 class TestHooksComeAfterAccessControl(unittest.TestCase):
