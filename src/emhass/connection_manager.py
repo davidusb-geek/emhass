@@ -2,8 +2,11 @@ import asyncio
 import functools
 import logging
 import os
+import traceback
 import unicodedata
 import urllib.parse
+
+import aiohttp
 
 from emhass.websocket_client import AsyncWebSocketClient, ConnectionError
 
@@ -111,6 +114,98 @@ PLACEHOLDER_URL_REFUSED = (
     "Set hass_url to your own Home Assistant URL (EMHASS_URL, the add-on option hass_url, "
     "the secrets file or --url)."
 )
+
+HASS_REDIRECT_REFUSED = (
+    "Home Assistant's URL answered with a redirect, which EMHASS does not follow. Set "
+    "hass_url to the address Home Assistant answers on directly (for example https:// "
+    "instead of http:// when a proxy redirects http to https)."
+)
+
+
+def error_type(exc: BaseException) -> str:
+    """An error for a log line: its type, and the HTTP status where it carries one. Never
+    its text, which can quote what a server sent."""
+    status = getattr(exc, "status", None)
+    if isinstance(status, int) and not isinstance(status, bool):
+        return f"{type(exc).__name__} (HTTP {status})"
+    return type(exc).__name__
+
+
+def error_frames(exc: BaseException) -> str:
+    """Where an error was raised, for a DEBUG line: the stack frames only, not the
+    error's text."""
+    return "".join(traceback.format_tb(exc.__traceback__))
+
+
+# Timeouts for every REST call to Home Assistant or the Supervisor (aiohttp's default is
+# 300 s in total, per call). Connecting is local network work; sock_read is the longest
+# silence between two reads (the first byte of the reply included), total the whole call
+# including reading the body.
+HASS_TIMEOUT = aiohttp.ClientTimeout(total=60, sock_connect=10, sock_read=30)
+# A history request makes the recorder read a whole day of one sensor's states before the
+# first byte, which can take a minute or more on a Raspberry Pi with a large database and
+# eight requests at once. So the reply may be silent for the whole call; the total still
+# bounds a server that sends it slowly.
+HASS_HISTORY_TIMEOUT = aiohttp.ClientTimeout(total=120, sock_connect=10, sock_read=120)
+
+REST_TIMED_OUT = (
+    "Home Assistant did not answer {what} in time, so it failed (EMHASS waits at most "
+    "{total:.0f} s for the call, {connect:.0f} s to connect and {read:.0f} s between two "
+    "parts of the reply)."
+)
+
+
+def rest_timed_out(what: str, timeout: aiohttp.ClientTimeout) -> str:
+    """The fixed text for a REST call to Home Assistant that ran out of time; ``what``
+    names the call ("the configuration request", "the post to sensor.x")."""
+    return REST_TIMED_OUT.format(
+        what=what, total=timeout.total, connect=timeout.sock_connect, read=timeout.sock_read
+    )
+
+
+# The most a REST reply may hold once decompressed. EMHASS asks for the history without
+# attributes (about 175 bytes a row): a day of one sensor reporting every second is about
+# 14 MiB, so a history reply gets 32 MiB, about twice that. The configuration and one
+# entity's state are kilobytes; 1 MiB leaves room for large attribute sets.
+MAX_HISTORY_REPLY_BYTES = 32 * 2**20
+MAX_SMALL_REPLY_BYTES = 2**20
+_READ_CHUNK = 2**16
+
+# Sent with every REST call to Home Assistant and the Supervisor except the history
+# requests: the configuration, a state, a post and the Supervisor's /config are asked for
+# uncompressed, so their size on the wire is their size in memory. The history requests
+# ask for gzip only (HISTORY_COMPRESSION), so a large history moves about ten times fewer
+# bytes. aiohttp's own default would also list deflate, and br or zstd when their modules
+# are importable; an aiohttp server such as Home Assistant then picks deflate. read_bounded
+# counts every reply, compressed or not, once decompressed, and also bounds a server that
+# compresses a reply in another way than it was asked to.
+NO_COMPRESSION = {"Accept-Encoding": "identity"}
+HISTORY_COMPRESSION = {"Accept-Encoding": "gzip"}
+
+REPLY_TOO_BIG = (
+    "Home Assistant's reply to the {what} request is larger than {limit} MiB once "
+    "decompressed, so it is not used."
+)
+
+
+async def read_bounded(response: aiohttp.ClientResponse, limit: int) -> bytearray | None:
+    """The response body, decompressed, or None when it is larger than ``limit`` bytes.
+
+    ``limit`` counts the decompressed bytes. aiohttp decompresses a compressed body as
+    it is read (the history is asked for gzip, see HISTORY_COMPRESSION), so a few
+    kilobytes on the wire can be megabytes here; reading stops as soon as the limit is
+    passed, so the memory used by one reply stays within about twice the limit (the body
+    and its copy while the buffer grows); the history path reads up to eight replies at
+    once. aiohttp 3.14.5 or later decompresses in bounded pieces (pyproject's floor); an
+    older one decompresses each piece it receives at once.
+    """
+    body = bytearray()
+    async for chunk in response.content.iter_chunked(_READ_CHUNK):
+        body += chunk
+        if len(body) > limit:
+            return None
+    return body
+
 
 HASS_URL_UNSET_REFUSED = (
     "hass_url is not set, so the Home Assistant token is not sent anywhere. Set hass_url to "
@@ -248,7 +343,8 @@ async def _create_and_start_client(
         raise ConnectionError("WebSocket startup timed out") from None
     except Exception as e:
         if logger:
-            logger.error(f"WebSocket startup failed: {e}")
+            # The type only: a close reason or an error text can quote the server
+            logger.error(f"WebSocket startup failed: {type(e).__name__}")
         raise
 
 
@@ -266,7 +362,7 @@ async def _reconnect_client(client: AsyncWebSocketClient, logger: logging.Logger
         raise ConnectionError("WebSocket reconnect timed out") from None
     except Exception as e:
         if logger:
-            logger.error(f"WebSocket reconnect failed: {e}")
+            logger.error(f"WebSocket reconnect failed: {type(e).__name__}")
         raise
 
 

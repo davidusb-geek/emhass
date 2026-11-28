@@ -19,7 +19,7 @@ import warnings
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, mock_open, patch
 from urllib.parse import parse_qs, urlparse
 
 import aiofiles
@@ -229,7 +229,9 @@ class TestRetrieveHass(unittest.IsolatedAsyncioTestCase):
 
             async with aiofiles.open(test_data_path, "rb") as f:
                 data = orjson.loads(await f.read())
-            days_list = get_days_list(1)
+            # The two UTC days the fixture's rows fall in (2022-10-19 19:00 to
+            # 2022-10-20 18:55): rows dated outside a requested day are not used.
+            days_list = pd.date_range("2022-10-19", periods=2, freq="D", tz="UTC")
             var_list = [self.retrieve_hass_conf["sensor_power_load_no_var_loads"]]
             # with aioresponses() as mocked:
             get_url = self.retrieve_hass_conf["hass_url"]
@@ -2231,7 +2233,9 @@ class TestRetrieveHass(unittest.IsolatedAsyncioTestCase):
         # Build URLs for each day
         base_url = self.retrieve_hass_conf["hass_url"] + "api/history/period/"
         urls = [
-            base_url + day.strftime("%Y-%m-%dT%H:%M:%SZ") + "?filter_entity_id=sensor.test_power"
+            base_url
+            + day.strftime("%Y-%m-%dT%H:%M:%SZ")
+            + "?filter_entity_id=sensor.test_power&no_attributes"
             for day in days_list
         ]
 
@@ -2276,7 +2280,9 @@ class TestRetrieveHass(unittest.IsolatedAsyncioTestCase):
 
         base_url = self.retrieve_hass_conf["hass_url"] + "api/history/period/"
         urls = [
-            base_url + day.strftime("%Y-%m-%dT%H:%M:%SZ") + "?filter_entity_id=sensor.test_power"
+            base_url
+            + day.strftime("%Y-%m-%dT%H:%M:%SZ")
+            + "?filter_entity_id=sensor.test_power&no_attributes"
             for day in days_list
         ]
 
@@ -2295,7 +2301,9 @@ class TestRetrieveHass(unittest.IsolatedAsyncioTestCase):
 
         base_url = self.retrieve_hass_conf["hass_url"] + "api/history/period/"
         urls = [
-            base_url + day.strftime("%Y-%m-%dT%H:%M:%SZ") + "?filter_entity_id=sensor.test_power"
+            base_url
+            + day.strftime("%Y-%m-%dT%H:%M:%SZ")
+            + "?filter_entity_id=sensor.test_power&no_attributes"
             for day in days_list
         ]
 
@@ -2327,7 +2335,9 @@ class TestRetrieveHass(unittest.IsolatedAsyncioTestCase):
 
     def _partial_day_url(self, day, var):
         base_url = self.retrieve_hass_conf["hass_url"] + "api/history/period/"
-        return base_url + day.strftime("%Y-%m-%dT%H:%M:%SZ") + f"?filter_entity_id={var}"
+        return (
+            base_url + day.strftime("%Y-%m-%dT%H:%M:%SZ") + f"?filter_entity_id={var}&no_attributes"
+        )
 
     async def test_get_data_rest_api_keep_partial_days_keeps_day(self):
         """T1 (#1061): with keep_partial_days on, a day with SOME variables present
@@ -2931,9 +2941,15 @@ class TestRetrieveHass(unittest.IsolatedAsyncioTestCase):
             # Mock os.path.isfile to return False (triggers new metadata file creation)
             with patch("os.path.isfile", return_value=False):
                 # Mock pathlib.Path.mkdir to avoid file system errors, and
-                # os.replace since aiofiles.open is mocked (no real temp file is
-                # written for the atomic metadata commit to move into place).
-                with patch("pathlib.Path.mkdir"), patch("os.replace") as mock_replace:
+                # os.replace since aiofiles.open (the entity file) and open() (the
+                # metadata, written in a worker thread) are mocked: no real temp file
+                # is written for the atomic commits to move into place.
+                metadata_open = mock_open()
+                with (
+                    patch("pathlib.Path.mkdir"),
+                    patch("os.replace") as mock_replace,
+                    patch("emhass.retrieve_hass.open", metadata_open, create=True),
+                ):
                     # FIX: Pass dont_post=True to bypass network failure and force response_ok=True
                     # This ensures the save_entities logic block is actually reached
                     response, data = await self.rh.post_data(
@@ -2965,7 +2981,7 @@ class TestRetrieveHass(unittest.IsolatedAsyncioTestCase):
 
         # Verify file write called (once for data, once for metadata)
         self.assertTrue(mock_f.write.called)
-        self.assertGreaterEqual(mock_f.write.call_count, 2)
+        self.assertTrue(metadata_open().write.called)
 
         # Test Error Handling (response_ok = False): the next POST gets a 503. post_data reports
         # 500 for any transport exception, so a 503 can only come from the mocked response.
@@ -3285,15 +3301,21 @@ class TestRetrieveHass(unittest.IsolatedAsyncioTestCase):
 
                     self.assertEqual(
                         set(request.kwargs),
-                        {"headers", "data", "ssl"},
+                        {"headers", "data", "ssl", "allow_redirects", "timeout"},
                     )
+                    # A redirect is not followed (it would carry the state elsewhere)
+                    self.assertIs(request.kwargs["allow_redirects"], False)
+                    # A bounded wait, not aiohttp's 300 s default
+                    self.assertLessEqual(request.kwargs["timeout"].total, 60)
 
-                    # Exact HTTP authentication and content type.
+                    # Exact HTTP authentication and content type, and an uncompressed
+                    # reply asked for
                     self.assertEqual(
                         request.kwargs["headers"],
                         {
                             "Authorization": "Bearer stage3c-test-token",
                             "content-type": "application/json",
+                            "Accept-Encoding": "identity",
                         },
                     )
 
@@ -3306,7 +3328,9 @@ class TestRetrieveHass(unittest.IsolatedAsyncioTestCase):
                         expected_payloads[number - 1],
                     )
 
-                self.assertEqual(mock_response.read.await_count, 3)
+                # The reply body is not read (only the status counts, so a large one
+                # costs nothing); the connection is closed when the context exits.
+                self.assertEqual(mock_response.read.await_count, 0)
                 self.assertEqual(mock_context.__aenter__.await_count, 3)
                 self.assertEqual(mock_context.__aexit__.await_count, 3)
 
@@ -3323,6 +3347,7 @@ class TestRetrieveHass(unittest.IsolatedAsyncioTestCase):
             mock_session = MagicMock()
             mock_response = AsyncMock()
             mock_response.ok = True
+            mock_response.status = 200
             mock_session.post.return_value.__aenter__.return_value = mock_response
             mock_get_session.return_value = mock_session
 
@@ -3548,7 +3573,7 @@ class TestSupervisorUrlForms(unittest.IsolatedAsyncioTestCase):
         for url, expected in self._cases("history/period/2026-11-01T00:00:00Z"):
             with self.subTest(url=url):
                 built = self._rh(url)._build_history_url(day, "sensor.x", "empty", False, False)
-                self.assertEqual(built, expected + "?filter_entity_id=sensor.x")
+                self.assertEqual(built, expected + "?filter_entity_id=sensor.x&no_attributes")
 
     async def test_live_state(self):
         for url, expected in self._cases("states/sensor.x"):

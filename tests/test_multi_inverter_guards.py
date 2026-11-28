@@ -375,7 +375,14 @@ def test_publish_n1_is_unchanged():
     assert _CURT in posted
 
 
-def test_publish_n1_missing_column_still_fails_as_before():
-    # The stale-plan skip is only above one inverter; one inverter keeps today's KeyError.
-    with pytest.raises(KeyError):
-        _publish({"compute_curtailment": False, "inverter_is_hybrid": True}, ["P_PV_curtailment"])
+def test_publish_n1_missing_column_is_skipped_as_above_one_inverter():
+    # One inverter skips a column missing from a stale plan as above one inverter (not
+    # a KeyError): the sensor is not posted, a warning names the column, the rest is posted.
+    posted, log = _publish(
+        {"compute_curtailment": False, "inverter_is_hybrid": True}, ["P_PV_curtailment"]
+    )
+    assert _HYB not in posted, posted
+    assert "sensor.p_grid_forecast" in posted, posted
+    assert "sensor.p_load_forecast" in posted, posted
+    warnings = " ".join(str(call.args[0]) for call in log.warning.call_args_list)
+    assert "P_hybrid_inverter is not in the saved plan" in warnings, warnings

@@ -250,6 +250,8 @@ class TestBatteryIdentificationLogSafety(unittest.IsolatedAsyncioTestCase):
         session = MagicMock()
         response = AsyncMock()
         response.ok = True
+        # Home Assistant answers a state POST with 200 or 201; only a 2xx counts as posted
+        response.status = 200
         session.post.return_value.__aenter__.return_value = response
         payload = "32.2\nERROR forged\u2028"
         with patch.object(rh, "_get_session", AsyncMock(return_value=session)):

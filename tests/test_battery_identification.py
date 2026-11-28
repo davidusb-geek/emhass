@@ -22,6 +22,7 @@ from datetime import UTC, datetime, timedelta
 
 import numpy as np
 import pandas as pd
+import time_machine
 
 try:
     from emhass import battery_identification as bi_module
@@ -1879,7 +1880,12 @@ class TestWebsocketGapsReachIdentify(unittest.IsolatedAsyncioTestCase):
         )
         client = unittest.mock.MagicMock()
         client.get_statistics = unittest.mock.AsyncMock(return_value=stats)
+        # The clock just after the last row's day, so the requested days hold the rows:
+        # rows dated outside the requested period are not used.
+        last = max(row["start"] for rows in stats.values() for row in rows)
+        now = pd.Timestamp(last, unit="ms", tz="UTC").floor("D") + pd.Timedelta("1D30min")
         with (
+            time_machine.travel(now.to_pydatetime(), tick=False),
             unittest.mock.patch(
                 "emhass.retrieve_hass.get_websocket_client",
                 new=unittest.mock.AsyncMock(return_value=client),
@@ -2854,7 +2860,7 @@ class TestStalenessFillEndToEnd(unittest.IsolatedAsyncioTestCase):
                 for entity_id, rows in series.items():
                     url = (
                         f"{_E2E_URL}api/history/period/{day.strftime('%Y-%m-%dT%H:%M:%SZ')}"
-                        f"?filter_entity_id={entity_id}"
+                        f"?filter_entity_id={entity_id}&no_attributes"
                     )
                     mocked.get(url, payload=[_ha_history_rows(rows, day, entity_id)], status=200)
             success, df, _ = await command_line.retrieve_home_assistant_data(

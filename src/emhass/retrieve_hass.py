@@ -1,9 +1,13 @@
 import ast
 import asyncio
 import base64
+import concurrent.futures
+import contextlib
 import contextvars
 import copy
+import functools
 import logging
+import math
 import operator
 import os
 import pathlib
@@ -25,7 +29,14 @@ import orjson
 import pandas as pd
 
 from emhass.connection_manager import (
+    HASS_HISTORY_TIMEOUT,
+    HASS_REDIRECT_REFUSED,
+    HASS_TIMEOUT,
     HASS_URL_UNSET_REFUSED,
+    HISTORY_COMPRESSION,
+    MAX_HISTORY_REPLY_BYTES,
+    MAX_SMALL_REPLY_BYTES,
+    NO_COMPRESSION,
     PLACEHOLDER_URL_REFUSED,
     SUPERVISOR_TOKEN_REFUSED,
     SUPERVISOR_URLS,
@@ -38,7 +49,10 @@ from emhass.connection_manager import (
     is_supervisor_token_for_another_host,
     is_token_for_placeholder,
     is_unset_hass_url,
+    read_bounded,
+    rest_timed_out,
 )
+from emhass.connection_manager import REPLY_TOO_BIG as _REPLY_TOO_BIG
 from emhass.connection_manager import is_supervisor_url as _is_supervisor_url
 from emhass.utils import (
     data_file_path,
@@ -56,12 +70,107 @@ from emhass.utils import (
 
 logger = logging.getLogger(__name__)
 
-# Serializes the read-modify-write of the shared entities/metadata.json across
-# every RetrieveHass instance in this process. Concurrent publishes (e.g. the
-# day-ahead, MPC and HWC pipelines) otherwise interleave on their await points
-# and corrupt the single shared index. Module-level so it is shared by all
-# instances; binds to the running loop on first use (Python >= 3.10).
-_metadata_lock = asyncio.Lock()
+# metadata.json of the saved entities is shared by every RetrieveHass instance in this
+# process: concurrent publishes (e.g. the day-ahead, MPC and HWC pipelines) save their
+# entries in it and the publish of the saved entities reads it. Every read and every
+# read-modify-write runs on one dedicated thread (run_metadata_io), so they never
+# interleave, no event loop waits on them, and a slow disk holds that thread only, never
+# the default executor's threads that the rest of EMHASS uses (asyncio.to_thread). The
+# executor is not bound to an event loop, so callers on any loop or thread share it; a
+# child process after a fork gets a new one.
+METADATA_THREAD_NAME = "emhass-metadata"
+_metadata_executor_guard = threading.Lock()
+_metadata_executor_state: tuple[int, concurrent.futures.ThreadPoolExecutor] | None = None
+
+
+def _metadata_executor() -> concurrent.futures.ThreadPoolExecutor:
+    """The one-thread executor that reads and writes metadata.json in this process."""
+    global _metadata_executor_state
+    with _metadata_executor_guard:
+        state = _metadata_executor_state
+        if state is None or state[0] != os.getpid():
+            executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix=METADATA_THREAD_NAME
+            )
+            state = (os.getpid(), executor)
+            _metadata_executor_state = state
+        return state[1]
+
+
+def _forget_metadata_executor() -> None:
+    """In a forked child: the parent's metadata thread does not exist there."""
+    global _metadata_executor_guard, _metadata_executor_state
+    _metadata_executor_guard = threading.Lock()
+    _metadata_executor_state = None
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forget_metadata_executor)
+
+
+async def run_metadata_io(func, /, *args):
+    """Run ``func(*args)``, read_metadata_text or save_metadata_entry, on the metadata
+    thread and return its result; calls run one at a time in the order they come. A
+    caller cancelled while its call waits removes it; one cancelled while its call runs
+    leaves it to finish (the file stays whole either way)."""
+    loop = asyncio.get_running_loop()
+    context = contextvars.copy_context()
+    return await loop.run_in_executor(
+        _metadata_executor(), functools.partial(context.run, func, *args)
+    )
+
+
+def read_metadata_text(metadata_path: pathlib.Path) -> str | None:
+    """metadata.json's text, or None when there is no file. Text in the platform's
+    encoding, as save_metadata_entry writes it. Blocking: run it on the metadata thread
+    (run_metadata_io)."""
+    if not os.path.isfile(metadata_path):
+        return None
+    with open(metadata_path) as file:
+        return file.read()
+
+
+def save_metadata_entry(
+    metadata_path: pathlib.Path,
+    entity_id: str,
+    entry: dict,
+    time_step: int,
+    logger: logging.Logger,
+) -> None:
+    """Save one entity's entry in metadata.json and lower its lowest_time_step to
+    time_step if needed, committed via an atomic os.replace so a reader never sees a
+    truncated or half-written document. Blocking: run it on the metadata thread
+    (run_metadata_io), where calls do not interleave."""
+    if os.path.isfile(metadata_path):
+        with open(metadata_path) as file:
+            content = file.read()
+        try:
+            metadata = orjson.loads(content)
+        except orjson.JSONDecodeError:
+            logger.error(f"Corrupted metadata file found at {metadata_path}. Creating a new one.")
+            metadata = {}
+            # Quarantine the corrupted file; tolerate it already having been moved
+            # by a concurrent process.
+            corrupt_path = metadata_path.with_name("metadata_corrupt.json")
+            try:
+                os.replace(metadata_path, corrupt_path)
+            except FileNotFoundError:
+                pass
+    else:
+        metadata = {}
+    # Save entity metadata, key = entity_id
+    metadata[entity_id] = entry
+    # Find lowest frequency to set for continual loop freq
+    if metadata.get("lowest_time_step") is None or metadata["lowest_time_step"] > time_step:
+        metadata["lowest_time_step"] = time_step
+    # Atomic commit: write to a per-process temp file then os.replace, so a
+    # concurrent reader always sees a complete document (old or new, never a
+    # partial write).
+    tmp_path = metadata_path.with_name(f"metadata.json.{os.getpid()}.tmp")
+    with open(tmp_path, "w") as file:
+        file.write(orjson.dumps(metadata, option=orjson.OPT_INDENT_2).decode())
+    os.replace(tmp_path, metadata_path)
+
 
 header_accept = "application/json"
 header_auth = "Bearer"
@@ -72,8 +181,224 @@ _RECORDER_COMMIT_GRACE = pd.Timedelta(seconds=10)
 _TIMESTAMP_TOLERANCE = pd.Timedelta(seconds=1)
 # Each Home Assistant statistics row covers one 5-minute period (period="5minute").
 _STATISTICS_PERIOD = pd.Timedelta(minutes=5)
+# How far outside the requested period a history row or a statistics row may be dated
+# and still be used; the margin is for clocks. The rows set how many time steps EMHASS
+# builds, so a row dated in another century would otherwise make the worker allocate
+# centuries of time steps. Home Assistant stamps the state it carries into a history
+# period at the period's start; an older one keeps that state's own last_changed, so
+# the newest row dated before the period is read as the state at its start.
+_REPLY_TIME_MARGIN = pd.Timedelta(hours=1)
+# The statistics are requested per sensor in spans of this many days, so one reply stays
+# far under the WebSocket message limit however long the history (30 days of one
+# sensor's 5-minute rows are about 1.5 MB at 175 bytes a row).
+_STATISTICS_SPAN = pd.Timedelta(days=30)
+# Seconds one statistics request may take, and all of one retrieval together at most
+_STATISTICS_REQUEST_TIMEOUT = 30.0
+_STATISTICS_TOTAL_TIMEOUT = 300.0
+# Seconds all REST history requests of one retrieval may take together (each one at most
+# HASS_HISTORY_TIMEOUT, eight at a time): a Home Assistant answering every request just
+# inside its own limit would otherwise hold a retrieval for days x sensors / 8 x 120 s.
+# The limit grows with the number of requests, 30 s for each eight of them (a request
+# that takes a few seconds on a slow recorder still fits), at least 600 s and at most
+# 7200 s: see _history_total_timeout.
+_HISTORY_TOTAL_TIMEOUT = 600.0
+_HISTORY_TOTAL_PER_8 = 30.0
+_HISTORY_TOTAL_MAX = 7200.0
+# Seconds one publish (publish_data, or one round of continual_publish) may spend posting
+# to Home Assistant, each post at most HASS_TIMEOUT. A full publish is a few dozen posts
+# that a healthy Home Assistant answers in milliseconds each; 300 s is aiohttp's
+# default timeout for a whole request, and keeps a silent Home Assistant from
+# holding one publish for an hour (60 posts x 60 s).
+_PUBLISH_TOTAL_TIMEOUT = 300.0
+# A post is not started with less than this many seconds of the publish left.
+_MIN_POST_TIME = 1.0
 hass_url = "http://supervisor/core/api"
 sensor_prefix = "sensor."
+
+NO_NUMERIC_STATE = (
+    "None of the recorded states of {var} in the requested days is a number (a unit written "
+    "into the state, say), so its history is not used. The sensor's state must be a plain "
+    "number."
+)
+
+STATISTICS_TIMED_OUT = (
+    "Home Assistant did not answer the statistics requests in time (at most {each:.0f} s "
+    "each and {total:.0f} s for all {count} of them)."
+)
+
+UNUSABLE_HISTORY = (
+    "Home Assistant's history reply for {var} is not in the shape EMHASS reads (a list of "
+    "states, each with a state and a last_changed time), so it is not used."
+)
+
+HISTORY_TIMED_OUT = (
+    "Home Assistant did not answer all history requests in time (at most {total:.0f} s "
+    "for all {count} of them), so the history is not used."
+)
+
+# The count is of posts not sent, and of the post cut at the deadline, which Home Assistant
+# may have received but did not confirm.
+PUBLISH_TIMED_OUT = (
+    "Posting to Home Assistant took longer than {total:g} s in all for this publish, so "
+    "{count} entities were not posted or not confirmed. They are not retried: the next "
+    "publish posts every entity again, the battery and grid first."
+)
+
+
+def _history_total_timeout(requests: int) -> float:
+    """Seconds all ``requests`` REST history requests of one retrieval may take together:
+    min(max(600, ceil(requests / 8) x 30), 7200)."""
+    grown = math.ceil(requests / 8) * _HISTORY_TOTAL_PER_8
+    return min(max(_HISTORY_TOTAL_TIMEOUT, grown), _HISTORY_TOTAL_MAX)
+
+
+class _PublishBudget:
+    """The time one publish has left for its posts, and how many were not posted."""
+
+    def __init__(self, budget: float) -> None:
+        self.budget = budget
+        self.deadline = time.monotonic() + budget
+        self.not_posted = 0
+
+
+# The publish in progress in this task (contextvars: an action's publish and a
+# continual_publish round on the same RetrieveHass run in their own tasks and do not see
+# each other's). None: each post has only its own timeout.
+_publish_in_progress: contextvars.ContextVar[_PublishBudget | None] = contextvars.ContextVar(
+    "emhass_publish_in_progress", default=None
+)
+
+
+@contextlib.contextmanager
+def publishing(logger: logging.Logger, budget: float | None = None):
+    """One publish: all its posts to Home Assistant together may take at most ``budget``
+    seconds (_PUBLISH_TOTAL_TIMEOUT by default); the posts left after that are not sent,
+    and one warning gives their number. Yields the _PublishBudget (its ``not_posted``).
+    Inside a publish already in progress, that one goes on (no second budget)."""
+    current = _publish_in_progress.get()
+    if current is not None:
+        yield current
+        return
+    state = _PublishBudget(_PUBLISH_TOTAL_TIMEOUT if budget is None else budget)
+    token = _publish_in_progress.set(state)
+    try:
+        yield state
+    finally:
+        _publish_in_progress.reset(token)
+        if state.not_posted:
+            logger.warning(PUBLISH_TIMED_OUT.format(total=state.budget, count=state.not_posted))
+
+
+def _is_redirect(status: int) -> bool:
+    """True for an HTTP status that asks the client to go elsewhere (not 304, which
+    answers a conditional request and names no other place)."""
+    return 300 <= status < 400 and status != 304
+
+
+def _state_as_float(value) -> float:
+    """A recorded state as a finite float, or NaN when it is not one."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return np.nan
+    return number if np.isfinite(number) else np.nan
+
+
+def _numeric_states(states: pd.Series) -> pd.Series:
+    """Recorded states as floats: unknown, unavailable, empty, any other text that is not
+    a number, and an infinite value all become NaN (no reading)."""
+    states = states.replace(["unknown", "unavailable", ""], np.nan)
+    try:
+        values = states.astype(float)
+    except (TypeError, ValueError, OverflowError):
+        # One state that is not a number (a text an integration wrote, say) must not fail
+        # the whole history: only that row is left without a reading.
+        return states.map(_state_as_float).astype(float)
+    return values.where(np.isfinite(values))
+
+
+def _reply_too_big(what: str, limit: int) -> str:
+    return _REPLY_TOO_BIG.format(what=what, limit=limit // 2**20)
+
+
+def _loggable_state(value) -> str:
+    """A recorded state for a log line: the number it holds, never the server's text."""
+    number = _state_as_float(value)
+    return f"{number!r}" if np.isfinite(number) else "a value that is not a finite number"
+
+
+# What a history row keeps: the two fields EMHASS reads.
+_SCALAR_TYPES = (str, int, float)
+# An ISO 8601 time with an offset is at most about 35 characters
+_MAX_TIME_TEXT = 64
+# Home Assistant keeps a state of at most 255 characters
+_MAX_STATE_TEXT = 255
+# Kept in place of a state that cannot be a reading: a list or an object, or a text
+# longer than Home Assistant stores. It counts as a text state (no number).
+_NOT_A_STATE = "not a state"
+
+
+class _HistoryRows:
+    """One sensor's history reply for one day as two lists, the state and the
+    last_changed text of each row, in Home Assistant's order.
+
+    Iterating gives each row as a {"state", "last_changed"} dict, as the parsed reply had.
+    """
+
+    __slots__ = ("changed", "states")
+
+    def __init__(self, states: list, changed: list):
+        self.states = states
+        self.changed = changed
+
+    def __len__(self) -> int:
+        return len(self.states)
+
+    def __iter__(self):
+        for state, changed in zip(self.states, self.changed, strict=True):
+            yield {"state": state, "last_changed": changed}
+
+
+def _kept_state(state):
+    """A recorded state as it is kept: None (null) stays no reading, a number or a text
+    of at most _MAX_STATE_TEXT characters stays as it is, anything else is text."""
+    if state is None:
+        return None
+    if isinstance(state, str):
+        return state if len(state) <= _MAX_STATE_TEXT else _NOT_A_STATE
+    return state if isinstance(state, _SCALAR_TYPES) else _NOT_A_STATE
+
+
+def _compact_history_rows(rows: list) -> _HistoryRows:
+    """The two fields EMHASS reads of each row; the rest of the parsed reply (attributes,
+    any other keys, the row dicts themselves) can be released."""
+    return _HistoryRows(
+        [_kept_state(row["state"]) for row in rows], [row["last_changed"] for row in rows]
+    )
+
+
+def _history_columns(data) -> tuple[list, list]:
+    """(states, last_changed texts) of a history reply: _HistoryRows or a list of rows."""
+    if isinstance(data, _HistoryRows):
+        return data.states, data.changed
+    return [row["state"] for row in data], [row["last_changed"] for row in data]
+
+
+def _history_day_text(day: pd.Timestamp) -> str:
+    """The start of the period the history URL asks for, as the URL writes it."""
+    return day.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _is_history_shape(rows) -> bool:
+    """True when ``rows`` is a list of state dicts, each with a state and a last_changed
+    text no longer than a time is."""
+    return isinstance(rows, list) and all(
+        isinstance(row, dict)
+        and "state" in row
+        and isinstance(row.get("last_changed"), str)
+        and len(row["last_changed"]) <= _MAX_TIME_TEXT
+        for row in rows
+    )
 
 
 def _uses_supervisor_api(url: str | None) -> bool:
@@ -755,6 +1080,37 @@ class RetrieveHass:
         self._session: aiohttp.ClientSession | None = None
         self._session_lock = asyncio.Lock()
 
+    @staticmethod
+    def _post_timeout() -> aiohttp.ClientTimeout | None:
+        """The timeout of the next post: HASS_TIMEOUT, cut to what is left of the publish
+        in progress (publishing), or None when less than _MIN_POST_TIME is left: the post
+        is not sent and counts as not posted."""
+        publish = _publish_in_progress.get()
+        if publish is None:
+            return HASS_TIMEOUT
+        left = publish.deadline - time.monotonic()
+        if left < _MIN_POST_TIME:
+            publish.not_posted += 1
+            return None
+        if left >= HASS_TIMEOUT.total:
+            return HASS_TIMEOUT
+        return aiohttp.ClientTimeout(
+            total=left, sock_connect=HASS_TIMEOUT.sock_connect, sock_read=HASS_TIMEOUT.sock_read
+        )
+
+    @staticmethod
+    def _cut_by_the_publish(timeout: aiohttp.ClientTimeout) -> bool:
+        """True when ``timeout``, a post's timeout that ran out, was cut to what was left of
+        the publish in progress and that time is used up: the publish's limit, not the
+        post's own (a read gap, say), so the post counts as not posted."""
+        publish = _publish_in_progress.get()
+        if publish is None or timeout is HASS_TIMEOUT:
+            return False
+        if time.monotonic() < publish.deadline - _MIN_POST_TIME:
+            return False
+        publish.not_posted += 1
+        return True
+
     async def _get_session(self) -> aiohttp.ClientSession:
         """
         Get or create a persistent aiohttp session for HTTP requests.
@@ -767,7 +1123,7 @@ class RetrieveHass:
         async with self._session_lock:
             if self._session is None or self._session.closed:
                 connector = aiohttp.TCPConnector(force_close=True)
-                self._session = aiohttp.ClientSession(connector=connector)
+                self._session = aiohttp.ClientSession(connector=connector, timeout=HASS_TIMEOUT)
             return self._session
 
     async def close(self) -> None:
@@ -843,6 +1199,7 @@ class RetrieveHass:
         headers = {
             "Authorization": header_auth + " " + token,
             "content-type": header_accept,
+            **NO_COMPRESSION,
         }
 
         # Construct the URL (incorporating the PR's helpful checks)
@@ -861,18 +1218,46 @@ class RetrieveHass:
         # Attempt the connection using persistent session for connection reuse
         try:
             session = await self._get_session()
-            async with session.get(url, headers=headers, ssl=self.ssl_verify) as response:
+            # A redirect is not followed: the token goes to the configured host only
+            async with session.get(
+                url,
+                headers=headers,
+                ssl=self.ssl_verify,
+                allow_redirects=False,
+                timeout=HASS_TIMEOUT,
+            ) as response:
+                if _is_redirect(response.status):
+                    self.logger.error(HASS_REDIRECT_REFUSED)
+                    return False
                 # Check for HTTP errors (404, 401, 500) before trying to parse JSON
                 response.raise_for_status()
-                data = await response.read()
-                self.ha_config = orjson.loads(data)
+                limit = MAX_SMALL_REPLY_BYTES
+                data = await read_bounded(response, limit)
+                if data is None:
+                    self.logger.error(_reply_too_big("configuration", limit))
+                    return False
+                config = orjson.loads(data)
+                if not isinstance(config, dict):
+                    self.logger.error(
+                        "Home Assistant's configuration reply is not a JSON object, so it "
+                        "is not used."
+                    )
+                    return False
+                self.ha_config = config
                 return True
 
-        except Exception as e:
-            # Granular Error Logging
-            # We log the specific error 'e' so the user knows if it's a Timeout, Connection Refused, or 401 Auth error
+        except TimeoutError:
             self.logger.error(f"Unable to obtain configuration from Home Assistant at: {url}")
-            self.logger.error(f"Error details: {e}")
+            self.logger.error(rest_timed_out("the configuration request", HASS_TIMEOUT))
+            return False
+        except Exception as e:
+            # The error's type, and the HTTP status for an HTTP error, so the user knows
+            # if it's a Timeout, Connection Refused, or 401 Auth error. Not its text: the
+            # reason phrase and any message come from the server.
+            status = getattr(e, "status", None)
+            detail = f", HTTP {status}" if isinstance(status, int) else ""
+            self.logger.error(f"Unable to obtain configuration from Home Assistant at: {url}")
+            self.logger.error(f"Error details: {type(e).__name__}{detail}")
 
             # Helpful hint for Add-on users without confusing Docker users
             if "supervisor" in self.hass_url:
@@ -882,19 +1267,31 @@ class RetrieveHass:
 
             return False
 
-    async def get_ha_config_websocket(self) -> dict[str, Any]:
-        """Get Home Assistant configuration."""
+    async def get_ha_config_websocket(self) -> dict[str, Any] | bool:
+        """Get Home Assistant configuration.
+
+        :return: The configuration, or False when it could not be read (no answer in \
+            time, a closed connection, an error reply or a reply that is not an object).
+        """
         try:
             self._client = await get_websocket_client(
                 self.hass_url, self.long_lived_token, self.logger
             )
-            self.ha_config = await self._client.get_config()
-            return self.ha_config
+            config = await self._client.get_config()
         except Exception as e:
+            # The type only: a close reason or an error reply's text can quote the server
             self.logger.error(
-                f"EMHASS was unable to obtain configuration data from Home Assistant through websocket: {e}"
+                "EMHASS was unable to obtain configuration data from Home Assistant "
+                f"through websocket: {type(e).__name__}"
             )
-            raise
+            return False
+        if not isinstance(config, dict):
+            self.logger.error(
+                "Home Assistant's configuration reply is not a JSON object, so it is not used."
+            )
+            return False
+        self.ha_config = config
+        return self.ha_config
 
     async def get_data(
         self,
@@ -919,7 +1316,8 @@ class RetrieveHass:
             For example: ['sensor.home_load', 'sensor.home_pv']
         :type var_list: list
         :param minimal_response: Retrieve a minimal response using the hass \
-            restful API, defaults to False
+            restful API (the history is always requested without attributes), \
+            defaults to False
         :type minimal_response: bool, optional
         :param significant_changes_only: Retrieve significant changes only \
             using the hass restful API, defaults to False
@@ -1024,7 +1422,7 @@ class RetrieveHass:
         if test_url != "empty":
             return test_url
         # Format the date with a strict 'Z' suffix instead of '+00:00'
-        day_str = day.strftime("%Y-%m-%dT%H:%M:%SZ")
+        day_str = _history_day_text(day)
         # Check if using supervisor API or Core API
         if _uses_supervisor_api(self.hass_url):
             base_url = f"{hass_url}/history/period/{day_str}"
@@ -1038,8 +1436,13 @@ class RetrieveHass:
             base_url = f"{self.hass_url}api/history/period/{day_str}"
         # Encoded, so a sensor name cannot add query parameters of its own
         url = f"{base_url}?filter_entity_id={quote(str(var), safe='')}"
+        # Always without attributes: EMHASS reads only each row's state and last_changed
+        # (about 175 bytes a row instead of the full state object with every attribute).
+        # A minimal response only when a caller asks for one: with it Home
+        # Assistant may leave out rows that repeat the previous state.
+        url += "&no_attributes"
         if minimal_response:
-            url += "&minimal_response"  # Note: fixed to & if query params exist, but ? is fine if it's the only one. Actually, filter_entity_id uses ?, so we MUST use & here.
+            url += "&minimal_response"
         if significant_changes_only:
             url += "&significant_changes_only"
         return url
@@ -1055,8 +1458,17 @@ class RetrieveHass:
     ) -> list | bool:
         """Helper to execute the HTTP request and return the raw JSON list."""
         try:
-            async with session.get(url, headers=headers, ssl=self.ssl_verify) as response:
+            async with session.get(
+                url,
+                headers=headers,
+                ssl=self.ssl_verify,
+                allow_redirects=False,
+                timeout=HASS_HISTORY_TIMEOUT,
+            ) as response:
                 # Catch specific HTTP errors before trying to parse the JSON
+                if _is_redirect(response.status):
+                    self.logger.error(HASS_REDIRECT_REFUSED)
+                    return False
                 if response.status == 400:
                     self.logger.error(f"Home Assistant returned 400 Bad Request. URL: {url}")
                     return False
@@ -1071,17 +1483,37 @@ class RetrieveHass:
                     )
                     return False
                 # If status is 200 OK, proceed to read and parse
-                data = await response.read()
+                limit = MAX_HISTORY_REPLY_BYTES
+                data = await read_bounded(response, limit)
+                if data is None:
+                    self.logger.error(_reply_too_big(f"history of {var}", limit))
+                    return False
                 data_list = orjson.loads(data)
+                data = None
+        except TimeoutError:
+            # Before ClientError: aiohttp's socket timeouts are both. A fixed text, and
+            # not the add-on hint below, which is about the URL and the token.
+            self.logger.error(
+                rest_timed_out(
+                    f"the history request for {var} on {day.date()}", HASS_HISTORY_TIMEOUT
+                )
+            )
+            return False
+        # The error's type only: its text can quote what the server sent
         except aiohttp.ClientError as e:
-            self.logger.error(f"Network error connecting to Home Assistant: {e}")
+            self.logger.error(f"Network error connecting to Home Assistant: {type(e).__name__}")
             self.logger.error("If using addon, try setting url and token to 'empty'")
             return False
         except Exception as e:
-            self.logger.error(f"Unexpected error retrieving data from Home Assistant: {e}")
+            self.logger.error(
+                f"Unexpected error retrieving data from Home Assistant: {type(e).__name__}"
+            )
+            return False
+        if not isinstance(data_list, list):
+            self.logger.error(UNUSABLE_HISTORY.format(var=var))
             return False
         try:
-            return data_list[0]
+            rows = data_list[0]
         except IndexError:
             if is_first_day:
                 self.logger.debug(
@@ -1094,6 +1526,12 @@ class RetrieveHass:
                     f"No history data for sensor: {var} on day: {day.date()}. Skipping this day."
                 )
             return None
+        if not _is_history_shape(rows):
+            self.logger.error(UNUSABLE_HISTORY.format(var=var))
+            return False
+        # Only the fields EMHASS reads are kept while the other replies come in, as two
+        # lists: the rest of the parsed reply is released here.
+        return _compact_history_rows(rows)
 
     def _process_history_dataframe(
         self,
@@ -1106,8 +1544,12 @@ class RetrieveHass:
         unavailable: list | None = None,
         staleness: list | None = None,
         bucket_rows: list | None = None,
+        state_counts: dict | None = None,
     ) -> pd.DataFrame | None:
         """Helper to convert raw data to a resampled DataFrame.
+
+        ``state_counts`` adds up, per sensor, [states that are text (or not finite),
+        states that are numbers].
 
         ``unavailable`` collects the buckets where the sensor was unavailable or unknown.
         ``staleness`` collects the (last real state per bucket, real readings per
@@ -1115,7 +1557,11 @@ class RetrieveHass:
         :meth:`get_data`. ``bucket_rows`` collects the (sum, number of numeric rows)
         pair per bucket, to merge a bucket that holds rows from two days.
         """
-        df_raw = pd.DataFrame.from_dict(data)
+        # Only the two columns read below: a frame of every key the rows carry would have
+        # one column per distinct key, rows x keys cells for a reply of distinct keys.
+        states_in, changed_in = _history_columns(data)
+        df_raw = pd.DataFrame({"state": states_in, "last_changed": changed_in})
+        states_in = changed_in = None
         # Check for empty DataFrame
         if len(df_raw) == 0:
             if is_first_day:
@@ -1136,13 +1582,51 @@ class RetrieveHass:
                 f"This is less than expected count: {expected_count} (freq: {self.freq})"
             )
         # Process and Resample
-        df_tp = (
-            df_raw.copy()[["state"]]
-            .replace(["unknown", "unavailable", ""], np.nan)
-            .astype(float)
-            .rename(columns={"state": var})
+        # In UTC (a time without an offset is read as UTC): days answered with different
+        # offsets are joined into one index below, and so may rows of one reply.
+        changed = pd.DatetimeIndex(
+            pd.to_datetime(df_raw["last_changed"], format="ISO8601", utc=True)
         )
-        df_tp.set_index(pd.to_datetime(df_raw["last_changed"], format="ISO8601"), inplace=True)
+        # Only rows of the requested day: the rows' span sets how many buckets the
+        # resample below builds, for this day and for every day after it is joined.
+        # The day as the request URL names it (its wall time read as UTC).
+        day_start = pd.Timestamp(_history_day_text(day))
+        before = np.asarray(changed < day_start)
+        early = np.asarray(changed < day_start - _REPLY_TIME_MARGIN)
+        in_day = ~early & np.asarray(
+            changed <= day_start + pd.Timedelta(days=1) + _REPLY_TIME_MARGIN
+        )
+        if before.any() and not np.asarray(changed == day_start).any():
+            # The state carried into the day, as an older Home Assistant dates it (its own
+            # last_changed, hours or months before): it is the state at the day's start,
+            # so the newest row before the start is kept there, first in the reply as
+            # Home Assistant puts its carried state (record_staleness reads it so). A
+            # reply that already has a row at the day's start does not need it.
+            carried = np.flatnonzero(before)[changed[before].argmax()]
+            in_day[carried] = True
+            stamps = changed.to_series(index=range(len(changed)))
+            stamps.iloc[carried] = day_start
+            order = np.r_[carried, np.delete(np.arange(len(changed)), carried)]
+            changed = pd.DatetimeIndex(stamps.iloc[order])
+            df_raw, in_day = df_raw.iloc[order].reset_index(drop=True), in_day[order]
+        if not in_day.all():
+            self.logger.warning(
+                f"Left out {int((~in_day).sum())} of {len(df_raw)} history rows of {var} "
+                f"for {day_start.date()}: they are dated outside the requested day."
+            )
+            df_raw, changed = df_raw[in_day], changed[in_day]
+            if len(df_raw) == 0:
+                return None
+        values = _numeric_states(df_raw["state"])
+        if state_counts is not None:
+            # Rows whose state is neither a finite number nor a marker of no reading
+            no_reading = df_raw["state"].isna() | df_raw["state"].isin(
+                ["unknown", "unavailable", ""]
+            )
+            counts = state_counts.setdefault(var, [0, 0])
+            counts[0] += int((values.isna() & ~no_reading).sum())
+            counts[1] += int(values.notna().sum())
+        df_tp = pd.DataFrame({var: values.to_numpy()}, index=changed)
         states = df_tp[var].sort_index()
         last_state = states.iloc[-1]
         raw_states = df_tp[var] if staleness is not None else None
@@ -1266,17 +1750,39 @@ class RetrieveHass:
         else:
             url = f"{self.hass_url.rstrip('/')}/api/states/{entity_id}"
         try:
-            async with session.get(url, headers=headers, ssl=self.ssl_verify) as response:
+            # Uncompressed, as every call but the history (``headers`` are the history's)
+            async with session.get(
+                url,
+                headers={**headers, **NO_COMPRESSION},
+                ssl=self.ssl_verify,
+                allow_redirects=False,
+                timeout=HASS_TIMEOUT,
+            ) as response:
+                if _is_redirect(response.status):
+                    self.logger.error(HASS_REDIRECT_REFUSED)
+                    return None
                 if response.status != 200:
                     self.logger.error(
                         f"Home Assistant returned HTTP {response.status} for the live state of "
                         f"{entity_id}; its freshness cannot be verified."
                     )
                     return None
-                live = await response.json()
-        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+                limit = MAX_SMALL_REPLY_BYTES
+                body = await read_bounded(response, limit)
+                if body is None:
+                    self.logger.error(_reply_too_big(f"live state of {entity_id}", limit))
+                    return None
+                # orjson: nesting deeper than 1024 is a decode error, not a RecursionError
+                live = orjson.loads(body)
+        except TimeoutError:
             self.logger.error(
-                f"Could not read the live state of {entity_id} to verify its freshness: {exc}"
+                rest_timed_out(f"the live state request for {entity_id}", HASS_TIMEOUT)
+            )
+            return None
+        except (aiohttp.ClientError, ValueError) as exc:
+            self.logger.error(
+                f"Could not read the live state of {entity_id} to verify its freshness: "
+                f"{type(exc).__name__}"
             )
             return None
         return live if isinstance(live, dict) else None
@@ -1314,7 +1820,7 @@ class RetrieveHass:
             value = float(live["state"])
             reported = pd.Timestamp(live["last_reported"])
             changed = pd.Timestamp(live["last_changed"])
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             value = reported = changed = None
         if value is None or not np.isfinite(value) or pd.isna(reported) or pd.isna(changed):
             self.logger.error(
@@ -1335,12 +1841,13 @@ class RetrieveHass:
             recorded_at, recorded_state = last_recorded
             try:
                 same_value = bool(np.isclose(float(recorded_state), value, rtol=1e-9, atol=1e-9))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 same_value = False
             if not same_value or changed - recorded_at > _TIMESTAMP_TOLERANCE:
                 self.logger.error(
                     f"The Home Assistant history of {var} ends at {recorded_at} with "
-                    f"{recorded_state!r}, but the sensor changed at {changed} to {value}: the "
+                    f"{_loggable_state(recorded_state)}, but the sensor changed at {changed} "
+                    f"to {value}: the "
                     "recorder has not stored that change. The load history is rejected."
                 )
                 return False
@@ -1424,9 +1931,13 @@ class RetrieveHass:
                     "or --key). The add-on's Supervisor token is only used with the Supervisor URL."
                 )
                 return False
+        # The history is asked for gzip compressed (about ten times fewer bytes on the
+        # network), and read_bounded counts its size once decompressed. The live-state
+        # check below replaces it with NO_COMPRESSION.
         headers = {
             "Authorization": header_auth + " " + token,
             "content-type": header_accept,
+            **HISTORY_COMPRESSION,
         }
         var_list = [var for var in var_list if var != ""]
         self.df_final = pd.DataFrame()
@@ -1439,6 +1950,8 @@ class RetrieveHass:
         staleness_by_var: dict[str, list] = {}
 
         days_skipped = 0
+        # Per sensor: [text states, numeric states] of the rows used
+        state_counts: dict[str, list[int]] = {}
         # Concurrent fetch: run all (day, var) HTTP requests in parallel, bounded
         # by a Semaphore so we don't hammer Home Assistant's recorder. The
         # post-fetch processing (resampling + per-day concat) is then done
@@ -1460,13 +1973,18 @@ class RetrieveHass:
         # The instant the history is read: a change after the running bucket it starts in
         # is never counted as missing, however long the retrieval takes.
         observed_at = pd.Timestamp.now(tz="UTC")
-        async with aiohttp.ClientSession() as session:
+        async with aiohttp.ClientSession(timeout=HASS_HISTORY_TIMEOUT) as session:
             tasks = [
                 _fetch_one(day_idx, day, var)
                 for day_idx, day in enumerate(days_list)
                 for var in var_list
             ]
-            fetched = await asyncio.gather(*tasks)
+            total = _history_total_timeout(len(tasks))
+            try:
+                fetched = await asyncio.wait_for(asyncio.gather(*tasks), timeout=total)
+            except TimeoutError:
+                self.logger.error(HISTORY_TIMED_OUT.format(total=total, count=len(tasks)))
+                return False
 
             # Map (day_idx, var) -> data; fail-fast on any False sentinel.
             results: dict[tuple[int, str], Any] = {}
@@ -1480,12 +1998,12 @@ class RetrieveHass:
                 # recorder that missed a change, so require live evidence for each sensor.
                 for var in var_list:
                     live = await self._fetch_live_state(session, var, headers)
-                    if not self._live_state_is_fresh(
-                        var,
-                        live,
-                        self._last_recorded_row(results, len(days_list), var),
-                        observed_at,
-                    ):
+                    try:
+                        last_recorded = self._last_recorded_row(results, len(days_list), var)
+                    except (TypeError, ValueError):
+                        self.logger.error(UNUSABLE_HISTORY.format(var=var))
+                        return False
+                    if not self._live_state_is_fresh(var, live, last_recorded, observed_at):
                         return False
 
             partial_days = 0
@@ -1509,17 +2027,24 @@ class RetrieveHass:
                     staleness: list | None = [] if record_staleness else None
                     bucket_rows: list | None = [] if straddles else None
                     if data is not None:
-                        df_resampled = self._process_history_dataframe(
-                            data,
-                            var,
-                            day,
-                            is_first_day=(day_idx == 0),
-                            is_last_day=(day_idx == len(days_list) - 1),
-                            hold_unchanged_tail=hold_unchanged_tail,
-                            unavailable=unavailable,
-                            staleness=staleness,
-                            bucket_rows=bucket_rows,
-                        )
+                        try:
+                            df_resampled = self._process_history_dataframe(
+                                data,
+                                var,
+                                day,
+                                is_first_day=(day_idx == 0),
+                                is_last_day=(day_idx == len(days_list) - 1),
+                                hold_unchanged_tail=hold_unchanged_tail,
+                                unavailable=unavailable,
+                                staleness=staleness,
+                                bucket_rows=bucket_rows,
+                                state_counts=state_counts,
+                            )
+                        except (KeyError, TypeError, ValueError):
+                            # A last_changed that is not a time, say: the reply is not
+                            # Home Assistant's, so the retrieval fails as for an HTTP error.
+                            self.logger.error(UNUSABLE_HISTORY.format(var=var))
+                            return False
                     if staleness:
                         day_staleness[var] = staleness[0]
                     if bucket_rows:
@@ -1556,6 +2081,16 @@ class RetrieveHass:
                 # forcing a synthetic index.
                 df_day = pd.concat(day_frames, axis=1) if day_frames else pd.DataFrame()
                 self.df_final = pd.concat([self.df_final, df_day], axis=0)
+        for var, (text, numeric) in state_counts.items():
+            if text:
+                # Counts only: the states themselves come from the server
+                self.logger.warning(
+                    f"{text} of {text + numeric} recorded states of {var} are not numbers; "
+                    "they are read as missing values, like unavailable."
+                )
+                if not numeric:
+                    self.logger.error(NO_NUMERIC_STATE.format(var=var))
+                    return False
         if days_skipped > 0:
             self.logger.warning(
                 f"Skipped {days_skipped} of {len(days_list)} days due to missing history data"
@@ -1575,6 +2110,13 @@ class RetrieveHass:
         if straddles:
             self._merge_straddling_buckets(bucket_rows_by_var)
         # Final Cleanup
+        if self.df_final.index.nunique() < 2:
+            # One time step has no step size to read (set_df_index_freq would raise)
+            self.logger.error(
+                "The retrieved history holds a single time step, which is not enough "
+                "to use. Check sensor names and recorder history settings."
+            )
+            return False
         self.df_final = set_df_index_freq(self.df_final)
         if self.df_final.index.freq != self.freq:
             self.logger.error(
@@ -1644,7 +2186,8 @@ class RetrieveHass:
             self.logger.error("WebSocket connection timed out")
             return False
         except Exception as e:
-            self.logger.error(f"Websocket connection error: {e}")
+            # The type only: a close reason or an error text can quote the server
+            self.logger.error(f"Websocket connection error: {type(e).__name__}")
             return False
 
         self.var_list = var_list
@@ -1652,24 +2195,85 @@ class RetrieveHass:
         # Calculate time range
         start_time = min(days_list).to_pydatetime()
         end_time = datetime.now()
+        # Rows dated outside the requested period are not used, and a reply may not hold
+        # more rows than its span has 5-minute statistics periods.
+        window = (
+            self._as_utc(min(days_list)) - _REPLY_TIME_MARGIN,
+            pd.Timestamp.now(tz="UTC") + _REPLY_TIME_MARGIN,
+        )
+        # Spans of at most _STATISTICS_SPAN; the last one ends now.
+        first = self._as_utc(min(days_list))
+        bounds = list(pd.date_range(first, window[1] - _REPLY_TIME_MARGIN, freq=_STATISTICS_SPAN))
+        spans = [
+            (lo.to_pydatetime(), hi.to_pydatetime(), hi)
+            for lo, hi in zip(bounds[:-1], bounds[1:], strict=True)
+        ]
+        last_start = bounds[-1].to_pydatetime() if spans else start_time
+        spans.append((last_start, end_time, window[1] - _REPLY_TIME_MARGIN))
+        requests = len(spans) * len(var_list)
+        total_timeout = min(_STATISTICS_REQUEST_TIMEOUT * requests, _STATISTICS_TOTAL_TIMEOUT)
+
+        async def _get_statistics() -> dict[str, Any] | None:
+            # One request per sensor and span, so the WebSocket message size limit holds
+            # for any number of sensors and days.
+            stats: dict[str, Any] = {}
+            for var in var_list:
+                parts = []
+                for lo, hi, hi_utc in spans:
+                    reply = await asyncio.wait_for(
+                        self._client.get_statistics(
+                            start_time=lo,
+                            end_time=hi,
+                            statistic_ids=[var],
+                            period="5minute",
+                        ),
+                        timeout=_STATISTICS_REQUEST_TIMEOUT,
+                    )
+                    rows = reply.get(var) if isinstance(reply, dict) else None
+                    if rows is None:
+                        continue
+                    if not isinstance(rows, list):
+                        self.logger.warning(f"Statistics of {var} are not a list of rows, not used")
+                        continue
+                    span = min(hi_utc + _REPLY_TIME_MARGIN, window[1]) - max(
+                        self._as_utc(pd.Timestamp(lo)) - _REPLY_TIME_MARGIN, window[0]
+                    )
+                    # A span that is empty (requested days all in the future) holds none
+                    max_rows = max(int(span / _STATISTICS_PERIOD), 0) + 1
+                    if len(rows) > max_rows:
+                        self.logger.error(
+                            f"Home Assistant's statistics reply for {var} has more rows than "
+                            f"the requested period holds (at most {max_rows}), so it is not used."
+                        )
+                        return None
+                    # Reduced to one value per start right away, so the parsed reply is
+                    # released before the next one is requested
+                    parts.append(self._statistics_series(rows, var, window))
+                    reply = rows = None
+                if parts:
+                    joined = pd.concat(parts) if len(parts) > 1 else parts[0]
+                    stats[var] = joined.groupby(level=0).mean()
+            return stats
 
         # Try to get statistics data (which contains the actual historical data)
         try:
             # Get statistics data with 5-minute period for good resolution
             t0 = time.time()
-            stats_data = await asyncio.wait_for(
-                self._client.get_statistics(
-                    start_time=start_time,
-                    end_time=end_time,
-                    statistic_ids=var_list,
-                    period="5minute",
-                ),
-                timeout=30.0,
-            )
+            try:
+                stats_data = await asyncio.wait_for(_get_statistics(), timeout=total_timeout)
+            except TimeoutError:
+                self.logger.error(
+                    STATISTICS_TIMED_OUT.format(
+                        each=_STATISTICS_REQUEST_TIMEOUT, total=total_timeout, count=requests
+                    )
+                )
+                return False
+            if stats_data is None:
+                return False
 
             # Convert statistics data to DataFrame
             self.df_final = self._convert_statistics_to_dataframe(
-                stats_data, var_list, forward_fill=not keep_websocket_gaps
+                stats_data, var_list, forward_fill=not keep_websocket_gaps, window=window
             )
 
             t1 = time.time()
@@ -1678,7 +2282,8 @@ class RetrieveHass:
             return not self.df_final.empty
 
         except Exception as e:
-            self.logger.error(f"Failed to get data via WebSocket: {e}")
+            # The type only: an error reply's code and message come from the server
+            self.logger.error(f"Failed to get data via WebSocket: {type(e).__name__}")
             return False
 
     def get_data_influxdb(
@@ -1889,7 +2494,9 @@ class RetrieveHass:
         try:
             self.df_final = set_df_index_freq(self.df_final)
         except Exception as e:
-            self.logger.error(f"Exception occurred while setting DataFrame index frequency: {e}")
+            self.logger.error(
+                f"Exception occurred while setting DataFrame index frequency: {type(e).__name__}"
+            )
             return False
 
         if self.df_final.index.freq != self.freq:
@@ -3136,6 +3743,7 @@ class RetrieveHass:
         headers = {
             "Authorization": header_auth + " " + self.long_lived_token,
             "content-type": header_accept,
+            **NO_COMPRESSION,
         }
         # Preparing the data dict to be published
         if type_var == "cost_fun":
@@ -3335,7 +3943,9 @@ class RetrieveHass:
             }
         if extra_attributes:
             data["attributes"].update(extra_attributes)
-        # Actually post the data
+        # Actually post the data. skipped: not posted because the publish in progress
+        # ran out of time (counted there, one warning at its end).
+        skipped = False
         if self.get_data_from_file or dont_post:
             # Create mock response for file mode or dont_post mode
             self.logger.debug(
@@ -3348,29 +3958,50 @@ class RetrieveHass:
             self.logger.error(PLACEHOLDER_URL_REFUSED)
             response_ok = False
             response_status_code = 0
+        elif (post_timeout := self._post_timeout()) is None:
+            # The publish in progress has used its time: nothing more is sent
+            response_ok = False
+            response_status_code = 0
+            skipped = True
         else:
             # Always use REST API for posting data, regardless of use_websocket setting
             # Use persistent session for connection reuse (avoids TLS handshake per request)
             self.logger.debug(f"Posting data to URL: {url}")
             try:
                 session = await self._get_session()
+                # A redirect is not followed: a 307 or 308 would send the posted state
+                # to the host it names.
                 async with session.post(
                     url,
                     headers=headers,
                     data=orjson.dumps(data).decode("utf-8"),
                     ssl=self.ssl_verify,
+                    allow_redirects=False,
+                    timeout=post_timeout,
                 ) as response:
-                    # Read response body to explicitly release connection immediately
-                    await response.read()
+                    # The body is not read: only the status counts, and the session's
+                    # connections are closed after each request (force_close)
 
                     # Store response data since we need to access it after the context manager
-                    response_ok = response.ok
+                    # (response.ok is also true for a redirect)
+                    response_ok = 200 <= response.status < 300
                     response_status_code = response.status
+                    if _is_redirect(response.status):
+                        self.logger.error(HASS_REDIRECT_REFUSED)
                     self.logger.debug(
                         f"HTTP POST response: ok={response_ok}, status={response_status_code}"
                     )
+            except TimeoutError:
+                if self._cut_by_the_publish(post_timeout):
+                    # The publish's limit, not this post's: counted like a post not sent
+                    skipped = True
+                else:
+                    self.logger.error(rest_timed_out(f"the post to {entity_id}", post_timeout))
+                response_ok = False
+                response_status_code = 500
             except Exception as e:
-                self.logger.error(f"Failed to post data to {entity_id}: {e}")
+                # The type only: a malformed reply's error quotes the bytes the server sent
+                self.logger.error(f"Failed to post data to {entity_id}: {type(e).__name__}")
                 response_ok = False
                 response_status_code = 500
 
@@ -3398,7 +4029,7 @@ class RetrieveHass:
                 # always sees a complete document, never the zero-byte window an
                 # in-place truncating write would expose. The uuid suffix keeps
                 # the temp name unique even if the same entity is published
-                # concurrently (this write is not under _metadata_lock).
+                # concurrently (this write is not on the metadata thread).
                 entity_file = data_file_path(entities_path, entity_id + ".json")
                 tmp_entity_path = entity_file.with_name(
                     f"{entity_id}.json.{os.getpid()}.{uuid.uuid4().hex}.tmp"
@@ -3407,64 +4038,29 @@ class RetrieveHass:
                     await file.write(orjson.dumps(parsed, option=orjson.OPT_INDENT_2).decode())
                 os.replace(tmp_entity_path, entity_file)
 
-                # Save the required metadata to json file. The whole
-                # read-modify-write is serialized with a process-wide lock and
-                # committed via an atomic os.replace, so concurrent publishes
-                # sharing this file can neither interleave nor observe a
-                # truncated/half-written document.
-                metadata_path = entities_path / "metadata.json"
-                async with _metadata_lock:
-                    if os.path.isfile(metadata_path):
-                        async with aiofiles.open(metadata_path) as file:
-                            content = await file.read()
-                        try:
-                            metadata = orjson.loads(content)
-                        except orjson.JSONDecodeError:
-                            self.logger.error(
-                                f"Corrupted metadata file found at {metadata_path}. Creating a new one."
-                            )
-                            metadata = {}
-                            # Quarantine the corrupted file; tolerate it already
-                            # having been moved by a concurrent process.
-                            corrupt_path = entities_path / "metadata_corrupt.json"
-                            try:
-                                os.replace(metadata_path, corrupt_path)
-                            except FileNotFoundError:
-                                pass
-                    else:
-                        metadata = {}
+                # Save the required metadata to json file, on the metadata thread
+                # (save_metadata_entry); the time step in minutes, a day included.
+                entry = {
+                    "name": data_df.name,
+                    "device_class": device_class,
+                    "unit_of_measurement": unit_of_measurement,
+                    "friendly_name": friendly_name,
+                    "type_var": type_var,
+                    "optimization_time_step": int(self.freq.total_seconds() / 60),
+                }
+                if extra_attributes:
+                    entry["attributes"] = extra_attributes
+                await run_metadata_io(
+                    save_metadata_entry,
+                    entities_path / "metadata.json",
+                    entity_id,
+                    entry,
+                    int(self.freq.total_seconds() / 60),
+                    self.logger,
+                )
+                self.logger.debug("Saved " + entity_id + " to json file")
 
-                    # Save entity metadata, key = entity_id
-                    metadata[entity_id] = {
-                        "name": data_df.name,
-                        "device_class": device_class,
-                        "unit_of_measurement": unit_of_measurement,
-                        "friendly_name": friendly_name,
-                        "type_var": type_var,
-                        "optimization_time_step": int(self.freq.total_seconds() / 60),
-                    }
-                    if extra_attributes:
-                        metadata[entity_id]["attributes"] = extra_attributes
-
-                    # Find lowest frequency to set for continual loop freq
-                    if metadata.get("lowest_time_step") is None or metadata[
-                        "lowest_time_step"
-                    ] > int(self.freq.total_seconds() / 60):
-                        metadata["lowest_time_step"] = int(self.freq.total_seconds() / 60)
-
-                    # Atomic commit: write to a per-process temp file then
-                    # os.replace, so a concurrent reader always sees a complete
-                    # document (old or new, never a partial write).
-                    tmp_path = metadata_path.with_name(f"metadata.json.{os.getpid()}.tmp")
-                    async with aiofiles.open(tmp_path, "w") as file:
-                        await file.write(
-                            orjson.dumps(metadata, option=orjson.OPT_INDENT_2).decode()
-                        )
-                    os.replace(tmp_path, metadata_path)
-
-                    self.logger.debug("Saved " + entity_id + " to json file")
-
-        else:
+        elif not skipped:
             self.logger.warning(
                 f"Failed to post data to {entity_id}. Status code: {response_status_code}"
             )
@@ -3512,6 +4108,7 @@ class RetrieveHass:
         headers = {
             "Authorization": header_auth + " " + self.long_lived_token,
             "content-type": header_accept,
+            **NO_COMPRESSION,
         }
         data = {"state": state, "attributes": attributes}
         if self.get_data_from_file:
@@ -3520,6 +4117,9 @@ class RetrieveHass:
         if is_refused_placeholder(self.hass_url, self.long_lived_token):
             self.logger.error(PLACEHOLDER_URL_REFUSED)
             return False
+        post_timeout = self._post_timeout()
+        if post_timeout is None:
+            return False
         try:
             session = await self._get_session()
             async with session.post(
@@ -3527,19 +4127,97 @@ class RetrieveHass:
                 headers=headers,
                 data=orjson.dumps(data, option=orjson.OPT_SERIALIZE_NUMPY).decode("utf-8"),
                 ssl=self.ssl_verify,
+                allow_redirects=False,
+                timeout=post_timeout,
             ) as response:
-                await response.read()
-                if response.ok:
+                # Only the status counts; the body is not read
+                if _is_redirect(response.status):
+                    self.logger.error(HASS_REDIRECT_REFUSED)
+                    return False
+                if 200 <= response.status < 300:
                     self.logger.info("Successfully posted to %s = %r", entity_id, state)
                     return True
                 self.logger.warning(f"Failed to post {entity_id}. Status code: {response.status}")
                 return False
+        except TimeoutError:
+            if not self._cut_by_the_publish(post_timeout):
+                self.logger.error(rest_timed_out(f"the post to {entity_id}", post_timeout))
+            return False
         except Exception as e:
-            self.logger.error(f"Failed to post data to {entity_id}: {e}")
+            self.logger.error(f"Failed to post data to {entity_id}: {type(e).__name__}")
             return False
 
+    def _statistics_series(
+        self,
+        rows: list,
+        entity_id: str,
+        window: tuple[pd.Timestamp, pd.Timestamp] | None,
+    ) -> pd.Series:
+        """One sensor's statistics rows as finite floats indexed by their UTC start.
+
+        The value is the row's mean, else its sum, max or min. Rows sharing a start are
+        averaged into one. Left out: rows whose start is not a time in ``window`` (None
+        keeps every time), whose start or value is not a JSON scalar, and values that are
+        not finite numbers. A start is milliseconds since the epoch or an ISO 8601 text.
+        """
+        ms_starts, ms_values, text_starts, text_values = [], [], [], []
+        skipped = 0
+        for stat in rows:
+            if not isinstance(stat, dict):
+                skipped += 1
+                continue
+            start = stat.get("start")
+            value = None
+            for key in ("mean", "sum", "max", "min"):
+                if stat.get(key) is not None:
+                    value = stat[key]
+                    break
+            if value is None:
+                continue
+            if not isinstance(value, _SCALAR_TYPES):
+                skipped += 1
+            elif isinstance(start, int | float):
+                ms_starts.append(_state_as_float(start))
+                ms_values.append(value)
+            elif isinstance(start, str) and len(start) <= _MAX_TIME_TEXT:
+                text_starts.append(start)
+                text_values.append(value)
+            else:
+                skipped += 1
+        # Parsed in bulk: a start that is not a time becomes NaT and is left out below
+        at_ms = pd.to_datetime(
+            np.asarray(ms_starts, dtype="float64"), unit="ms", utc=True, errors="coerce"
+        )
+        at_text = pd.to_datetime(
+            pd.Series(text_starts, dtype=object), utc=True, format="ISO8601", errors="coerce"
+        )
+        starts = pd.DatetimeIndex(at_ms).append(pd.DatetimeIndex(at_text))
+        values = np.array([_state_as_float(v) for v in ms_values + text_values], dtype="float64")
+        in_window = np.asarray(starts.notna())
+        if window is not None:
+            in_window &= np.asarray((starts >= window[0]) & (starts <= window[1]))
+        outside = int((~in_window).sum())
+        if outside:
+            self.logger.warning(
+                f"Left out {outside} of {len(rows)} statistics rows of {entity_id}: "
+                "they are dated outside the requested period."
+            )
+        keep = in_window & np.isfinite(values)
+        if skipped or int((in_window & ~keep).sum()):
+            self.logger.debug(
+                f"Left out statistics rows of {entity_id} that are not a finite number"
+            )
+        series = pd.Series(
+            values[keep], index=starts[keep].rename("timestamp"), name=entity_id, dtype="float64"
+        )
+        return series.groupby(level=0).mean()
+
     def _convert_statistics_to_dataframe(
-        self, stats_data: dict[str, Any], var_list: list[str], forward_fill: bool = True
+        self,
+        stats_data: dict[str, Any],
+        var_list: list[str],
+        forward_fill: bool = True,
+        window: tuple[pd.Timestamp, pd.Timestamp] | None = None,
     ) -> pd.DataFrame:
         r"""
         Convert WebSocket statistics data to DataFrame.
@@ -3553,70 +4231,36 @@ class RetrieveHass:
             is kept as a gap. A time step shorter than the 5-minute statistics \
             period still takes the value of the row whose period it falls in.
         :type forward_fill: bool, optional
+        :param window: The first and last UTC time a row may start at; rows outside \
+            it are left out. get_data_websocket passes the requested period, which \
+            bounds the time steps built here. None keeps every row.
+        :type window: tuple[pd.Timestamp, pd.Timestamp] | None, optional
         :return: Statistics resampled to the time step, indexed in the local \
             time zone. Empty when no entity has usable statistics.
         :rtype: pd.DataFrame
         """
-        import pandas as pd
-
-        # Initialize empty DataFrame
-        df_final = pd.DataFrame()
-
-        # The websocket manager already extracts the 'result' portion
-        # so stats_data should be directly the entity data dictionary
-
+        series = []
         for entity_id in var_list:
             if entity_id not in stats_data:
                 self.logger.warning(f"No statistics data for {entity_id}")
                 continue
-
             entity_stats = stats_data[entity_id]
-
-            if not entity_stats:
+            if isinstance(entity_stats, pd.Series):
+                # Already reduced by get_data_websocket
+                values = entity_stats
+            elif not entity_stats:
                 continue
-
-            # Convert statistics to DataFrame
-            entity_data = []
-            for _i, stat in enumerate(entity_stats):
-                try:
-                    # Handle timestamp from start time (milliseconds or ISO string)
-                    if isinstance(stat["start"], int | float):
-                        # Convert from milliseconds to datetime with UTC timezone
-                        timestamp = pd.to_datetime(stat["start"], unit="ms", utc=True)
-                    else:
-                        # Assume ISO string
-                        timestamp = pd.to_datetime(stat["start"], utc=True)
-
-                    # Use mean, max, min or sum depending on what's available
-                    value = None
-                    if "mean" in stat and stat["mean"] is not None:
-                        value = stat["mean"]
-                    elif "sum" in stat and stat["sum"] is not None:
-                        value = stat["sum"]
-                    elif "max" in stat and stat["max"] is not None:
-                        value = stat["max"]
-                    elif "min" in stat and stat["min"] is not None:
-                        value = stat["min"]
-
-                    if value is not None:
-                        try:
-                            value = float(value)
-                            entity_data.append({"timestamp": timestamp, entity_id: value})
-                        except (ValueError, TypeError):
-                            self.logger.debug(f"Could not convert value to float: {value}")
-
-                except (KeyError, ValueError, TypeError) as e:
-                    self.logger.debug(f"Skipping invalid statistic for {entity_id}: {e}")
-                    continue
-
-            if entity_data:
-                entity_df = pd.DataFrame(entity_data)
-                entity_df.set_index("timestamp", inplace=True)
-
-                if df_final.empty:
-                    df_final = entity_df
-                else:
-                    df_final = df_final.join(entity_df, how="outer")
+            elif not isinstance(entity_stats, list):
+                self.logger.warning(f"Statistics of {entity_id} are not a list of rows, not used")
+                continue
+            else:
+                values = self._statistics_series(entity_stats, entity_id, window)
+            if not values.empty:
+                series.append(values.rename(entity_id))
+        # One value per start in each series, so aligning them is a union of their
+        # starts. (Joining frames with repeated starts would pair every row of one
+        # sensor with every row of another at that start.)
+        df_final = pd.concat(series, axis=1) if series else pd.DataFrame()
 
         # Process the final DataFrame
         if not df_final.empty:
@@ -3635,7 +4279,7 @@ class RetrieveHass:
             try:
                 df_final = df_final.resample(self.freq).mean()
             except Exception as e:
-                self.logger.warning(f"Could not resample data to {self.freq}: {e}")
+                self.logger.warning(f"Could not resample data to {self.freq}: {type(e).__name__}")
 
             # Forward fill missing values. Callers that need to see a stretch with
             # no statistics as a gap pass forward_fill=False: a missing row there
