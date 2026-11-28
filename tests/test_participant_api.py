@@ -5464,3 +5464,65 @@ def test_a_remote_token_with_the_api_tokens_value_is_never_sent_from_the_command
 
     out = asyncio.run(build())
     assert out["retrieve_hass_conf"]["remote_tokens"] == {"shed_api_key": "shed-token-0123456789"}
+
+
+# A text only a server could have put in an error (never written by EMHASS)
+_SERVER_MARKER = "server-marker-9b2d"
+
+
+def test_a_failed_publish_logs_the_type_only(data_path, monkeypatch, caplog):
+    """Publishing the committed plan failed with an error that
+    quotes the server: the log names its type, not its text."""
+    import logging
+
+    import emhass.participant_api as pa
+
+    quiet = logging.getLogger("test_participant_marker")
+    rh = mock.MagicMock()
+    rh.post_data = mock.AsyncMock()
+    rh.close = mock.AsyncMock()
+
+    async def built(*a, **k):
+        return {"rh": rh}
+
+    async def raises(*a, **k):
+        raise ValueError(f"reply said {_SERVER_MARKER}")
+
+    monkeypatch.setattr(pa, "set_input_data_dict", built)
+    monkeypatch.setattr(pa, "publish_data", raises)
+    ec = _conf(data_path)
+    params = _params(ec, **GARAGE)
+    res = pd.DataFrame({"P_deferrable0": 1.0}, index=pd.date_range(_now(), periods=2, freq="30min"))
+    with caplog.at_level(logging.DEBUG, logger="test_participant_marker"):
+        state, why = asyncio.run(pa._publish(ec, params, res, quiet))
+    assert state == "refused"
+    assert _SERVER_MARKER not in caplog.text
+    assert "publishing the committed plan failed: ValueError" in caplog.text
+
+
+def test_a_commit_that_raises_logs_the_type_only(data_path, monkeypatch, caplog):
+    """The commit's own catch-all around publishing logs the error's
+    type, not its text."""
+    import logging
+
+    import emhass.participant_api as pa
+    from emhass.coordinator.interface import Answer
+
+    quiet = logging.getLogger("test_participant_marker")
+    ec = _conf(data_path)
+    params = _params(ec, **GARAGE)
+
+    async def raises(*a, **k):
+        raise RuntimeError(f"Home Assistant said {_SERVER_MARKER}")
+
+    monkeypatch.setattr(pa, "publish_commit", raises)
+    stepper = pa.plan_stepper(ec)
+    monkeypatch.setattr(stepper, "follow", lambda *a, **k: None)
+    monkeypatch.setattr(pa, "_resume", lambda *a, **k: None)
+    service = pa.make_service(ec, params, TOKEN, quiet)
+    res = pd.DataFrame({"P_deferrable0": 1.0}, index=pd.date_range(_now(), periods=2, freq="30min"))
+    with caplog.at_level(logging.DEBUG, logger="test_participant_marker"):
+        out = service._commit(None, Answer(np.zeros(2), 0.0, np.zeros(3), detail=res), "c1")
+    assert out[0] == "partial"
+    assert _SERVER_MARKER not in caplog.text
+    assert "publishing the committed plan failed (RuntimeError)" in caplog.text

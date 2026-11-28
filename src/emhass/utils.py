@@ -38,8 +38,11 @@ from plotly.subplots import make_subplots
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
 from emhass.connection_manager import (
+    HASS_TIMEOUT,
     HASS_URL_UNSET_REFUSED,
+    MAX_SMALL_REPLY_BYTES,
     MIN_CONTAINED_TOKEN,
+    NO_COMPRESSION,
     OLD_PLACEHOLDER_HASS_URL,
     PLACEHOLDER_HASS_URL,
     PLACEHOLDER_URL_REFUSED,
@@ -50,6 +53,7 @@ from emhass.connection_manager import (
     is_supervisor_token_for_another_host,
     is_supervisor_url,
     is_unset_hass_url,
+    read_bounded,
 )
 from emhass.coordinator.site import (
     compile_site,
@@ -60,6 +64,69 @@ from emhass.coordinator.site import (
 
 if TYPE_CHECKING:
     from emhass.machine_learning_forecaster import MLForecaster
+
+SUPERVISOR_CONFIG_UNUSABLE = (
+    "The Supervisor API's /config reply is not a JSON object of at most 1 MiB with a time "
+    "zone and a location, so it is not used. Time zone and location come from the options, "
+    "the environment or the defaults."
+)
+
+SUPERVISOR_REDIRECT_REFUSED = (
+    "The Supervisor API answered /config with a redirect, which is not followed. Time zone "
+    "and location come from the options, the environment or the defaults."
+)
+
+SUPERVISOR_CONFIG_UNREACHABLE = (
+    "The Supervisor API's /config could not be read ({error}; EMHASS waits at most "
+    f"{HASS_TIMEOUT.total:.0f} s). Time zone and location come from the options, the "
+    "environment or the defaults."
+)
+
+# What build_secrets reads from the Supervisor's /config, and the JSON types each may be
+_SUPERVISOR_CONFIG_KEYS = {
+    "time_zone": (str,),
+    "latitude": (int, float),
+    "longitude": (int, float),
+    "elevation": (int, float),
+}
+
+
+def _is_supervisor_config(config) -> bool:
+    """True when ``config`` is an object holding a time zone text and the location as
+    numbers, the keys build_secrets reads without a default."""
+    return isinstance(config, dict) and all(
+        isinstance(config.get(key), types) and not isinstance(config.get(key), bool)
+        for key, types in _SUPERVISOR_CONFIG_KEYS.items()
+    )
+
+
+async def _supervisor_config(url: str, headers: dict, logger: logging.Logger) -> dict | None:
+    """The Supervisor's /config reply, or None when it is not usable (logged).
+
+    :raises TimeoutError, aiohttp.ClientError: when it cannot be read.
+    """
+    async with aiohttp.ClientSession(timeout=HASS_TIMEOUT) as session:
+        # A redirect is not followed: the token goes to the configured host only, and
+        # the configuration is read from its reply.
+        async with session.get(
+            url, headers=headers, allow_redirects=False, timeout=HASS_TIMEOUT
+        ) as response:
+            if 300 <= response.status < 400:
+                logger.warning(SUPERVISOR_REDIRECT_REFUSED)
+                return None
+            if not 200 <= response.status < 300:
+                logger.warning("Error obtaining secrets from Home Assistant Supervisor API")
+                return None
+            body = await read_bounded(response, MAX_SMALL_REPLY_BYTES)
+    try:
+        config = orjson.loads(body) if body else None
+    except orjson.JSONDecodeError:
+        config = None
+    if not _is_supervisor_config(config):
+        logger.warning(SUPERVISOR_CONFIG_UNUSABLE)
+        return None
+    return config
+
 
 pd.options.plotting.backend = "plotly"
 
@@ -2221,8 +2288,17 @@ def update_params_with_ha_config(
         "ZAR": "Rand",
         # Add more as needed
     }
-    if "currency" in ha_config.keys():
-        ha_config["currency"] = currency_to_symbol.get(ha_config["currency"], "Unknown")
+    currency = ha_config.get("currency")
+    if "currency" in ha_config and not isinstance(currency, str):
+        # Home Assistant's configuration is read as it came: a currency that is not a
+        # text (null, a number, a list, an object) is no currency, as if it were not there
+        logging.getLogger(__name__).warning(
+            "Home Assistant's configuration has a currency that is not a text value; "
+            "using the default currency"
+        )
+        currency = None
+    if currency is not None:
+        ha_config["currency"] = currency_to_symbol.get(currency, "Unknown")
     else:
         ha_config["currency"] = "€"
 
@@ -4622,6 +4698,16 @@ _UI_DROP_TABLE_COLS = frozenset(
 )
 
 
+# The mode bar of every chart. "Share chart" (on by default in plotly.js 4) opens
+# cloud.plotly.com and posts the chart's data to it; the web UI keeps its data local.
+PLOTLY_CONFIG = {
+    "responsive": True,
+    "displaylogo": False,
+    "showSendToCloud": False,
+    "modeBarButtonsToRemove": ["sendDataToCloud"],
+}
+
+
 def _fig_to_html(fig: go.Figure, *, include_plotlyjs: bool = False) -> str:
     """Serialize a Plotly figure into responsive HTML suitable for the WebUI."""
     layout_kwargs: dict = {
@@ -4648,7 +4734,7 @@ def _fig_to_html(fig: go.Figure, *, include_plotlyjs: bool = False) -> str:
         full_html=False,
         include_plotlyjs=include_plotlyjs,
         default_width="100%",
-        config={"responsive": True, "displaylogo": False},
+        config=PLOTLY_CONFIG,
     )
 
 
@@ -5938,7 +6024,7 @@ def get_injection_dict_forecast_model_fit(df_fit_pred: pd.DataFrame, mlf: MLFore
     :return: A dictionary containing the graphs and tables in html format
     :rtype: dict
     """
-    fig = df_fit_pred.plot()
+    fig = df_fit_pred.plot(render_mode="svg")
     fig.layout.template = "presentation"
     fig.update_yaxes(title_text=mlf.model_type)
     fig.update_xaxes(title_text="Time")
@@ -6007,7 +6093,7 @@ def get_injection_dict_forecast_calibration(result: dict) -> dict:
     :rtype: dict
     """
     plot_df = result["plot"]
-    fig = plot_df.plot()
+    fig = plot_df.plot(render_mode="svg")
     fig.update_layout(
         title="Load Forecast Calibration — Actual vs Forecast Methods",
         template="presentation",
@@ -6820,7 +6906,10 @@ async def _load_thermal_calibration_frame(
             if not df_ha.empty:
                 return df_ha, "home_assistant"
         except Exception as exc:
-            logger.warning("HA thermal history retrieval failed (%s); using offline demo", exc)
+            # The type only: the error can quote what Home Assistant sent
+            logger.warning(
+                "HA thermal history retrieval failed (%s); using offline demo", type(exc).__name__
+            )
 
     return (
         _build_offline_demo_thermal_frame(
@@ -7463,7 +7552,7 @@ def get_injection_dict_forecast_model_tune(df_pred_optim: pd.DataFrame, mlf: MLF
     :return: A dictionary containing the graphs and tables in html format
     :rtype: dict
     """
-    fig = df_pred_optim.plot()
+    fig = df_pred_optim.plot(render_mode="svg")
     fig.layout.template = "presentation"
     fig.update_yaxes(title_text=mlf.model_type)
     fig.update_xaxes(title_text="Time")
@@ -7908,19 +7997,20 @@ async def build_secrets(
                     headers = {
                         "Authorization": "Bearer " + params_secrets["long_lived_token"],
                         "content-type": "application/json",
+                        **NO_COMPRESSION,
                     }
                     # Obtain secrets from Home Assistant via API
                     logger.debug("Obtaining secrets from Home Assistant Supervisor API")
-                    async with aiohttp.ClientSession() as session:
-                        async with session.get(
-                            params_secrets["hass_url"] + "/config", headers=headers
-                        ) as response:
-                            if response.status < 400:
-                                config_hass = await response.json()
-                            else:
-                                logger.warning(
-                                    "Error obtaining secrets from Home Assistant Supervisor API"
-                                )
+                    try:
+                        config_hass = await _supervisor_config(
+                            params_secrets["hass_url"] + "/config", headers, logger
+                        )
+                    except (TimeoutError, aiohttp.ClientError) as exc:
+                        # As for an HTTP error: start with the options. The type only.
+                        logger.warning(
+                            SUPERVISOR_CONFIG_UNREACHABLE.format(error=type(exc).__name__)
+                        )
+                        config_hass = None
                 else:
                     # The Supervisor token is only for the Supervisor proxy, so it is never sent
                     # to the Home Assistant URL set in the options. Use the options instead.

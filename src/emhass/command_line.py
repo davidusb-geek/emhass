@@ -26,6 +26,7 @@ from emhass import battery_identification, last_run, plan_store, utils
 from emhass.atomic_file import atomic_write
 from emhass.battery_identification import SCHEMA_VERSION as _BATTERY_ID_SCHEMA_VERSION_V1
 from emhass.battery_identification import BatteryIdentification, apply_staleness_fill
+from emhass.connection_manager import error_frames, error_type
 from emhass.forecast import Forecast
 from emhass.forecast_calibration import (
     CALIBRATION_DEFAULT_DAYS,
@@ -39,6 +40,9 @@ from emhass.machine_learning_regressor import MLRegressor
 from emhass.optimization import Optimization
 from emhass.pv_bias_calibration import compute_pv_bias_calibration
 from emhass.retrieve_hass import RetrieveHass
+from emhass.retrieve_hass import publishing as retrieve_hass_publishing
+from emhass.retrieve_hass import read_metadata_text as retrieve_hass_read_metadata_text
+from emhass.retrieve_hass import run_metadata_io as retrieve_hass_run_metadata_io
 from emhass.utils import log_runtime_banner, stage_timer
 
 default_csv_filename = "opt_res_latest.csv"
@@ -931,8 +935,9 @@ async def _retrieve_and_fit_pv_model(
                     "training the PV adjustment on unfiltered data."
                 )
         except Exception as e:
+            # The type only: the error's text can quote Home Assistant's reply
             fcst.logger.info(
-                f"Could not retrieve curtailment history ({type(e).__name__}: {e}), "
+                f"Could not retrieve curtailment history ({error_type(e)}), "
                 "training the PV adjustment on unfiltered data."
             )
     # Call data preparation method
@@ -1781,11 +1786,12 @@ async def identify_battery(
             test_df_literal,
         )
     except Exception as e:
+        # The type only: the error's text can quote Home Assistant's reply
         logger.warning(
-            f"Battery identification failed unexpectedly ({type(e).__name__}: {e}); "
-            "keeping configured battery values.",
-            exc_info=True,
+            f"Battery identification failed unexpectedly ({error_type(e)}); "
+            "keeping configured battery values."
         )
+        logger.debug("Battery identification failed at:\n%s", error_frames(e))
 
 
 async def _identify_battery_impl(
@@ -4229,15 +4235,18 @@ async def _publish_from_saved_entities(
         logger.warning(f"No saved entity json files that match prefix: {publish_prefix}")
         logger.warning("Falling back to opt_res_latest")
         return None
-    opt_res_list = []
-    opt_res_list_names = []
-    for entity in entity_path_contents:
+    # Posted control entities first; the frame keeps the folder's order
+    posted = {}
+    for entity in await _in_publish_order(entity_path_contents, entity_path):
         if publish_prefix == "all" or publish_prefix in entity:
             entity_data = await publish_json(entity, input_data_dict, entity_path, logger)
             if isinstance(entity_data, bool):
                 return None  # Error occurred
-            opt_res_list.append(entity_data)
-            opt_res_list_names.append(entity.replace(".json", ""))
+            posted[entity] = entity_data
+    opt_res_list = [posted[entity] for entity in entity_path_contents if entity in posted]
+    opt_res_list_names = [
+        entity.replace(".json", "") for entity in entity_path_contents if entity in posted
+    ]
     opt_res = pd.concat(opt_res_list, axis=1)
     opt_res.columns = opt_res_list_names
     return opt_res
@@ -4357,28 +4366,41 @@ def _curtailing_inverters(ctx: PublishContext, pv_inverters: set[int]) -> set[in
     return {i for i in pv_inverters if i < len(flags) and flags[i]}
 
 
-async def _publish_per_inverter_sensors(
+@dataclass(frozen=True)
+class _PowerPost:
+    """One power sensor of the forecasts and inverter setpoints: its plan column, entity,
+    unit and name, and whether it is a setpoint (curtailment, hybrid inverter), which a
+    publish posts with the control entities, or a forecast (load, PV, spill)."""
+
+    column: str
+    entity_id: str
+    unit_of_measurement: str
+    friendly_name: str
+    setpoint: bool
+
+
+def _per_inverter_posts(
     ctx: PublishContext,
     opt_res_latest: pd.DataFrame,
     num_inverters: int,
     pv_inverters: set[int],
     curtailing: set[int],
-) -> list[str]:
-    """Publish one sensor per inverter for the per-inverter plan columns (#1150).
+) -> list[_PowerPost]:
+    """One sensor per inverter for the per-inverter plan columns (#1150).
 
     Only inverters 0 to num_inverters - 1 are read, so columns of a stale plan from a
     larger fleet are ignored. A column the topology expects but the plan lacks is
     skipped with a warning; the spill column is optional and never warns. Curtailment
     is published only for an inverter in ``curtailing``.
     """
-    cols: list[str] = []
+    posts: list[_PowerPost] = []
     for i in range(num_inverters):
-        # (sensor, whether the topology expects the column for this inverter)
-        sensors = [(_INVERTER_PV_SENSOR, i in pv_inverters)]
+        # (sensor, whether the topology expects the column for this inverter, setpoint)
+        sensors = [(_INVERTER_PV_SENSOR, i in pv_inverters, False)]
         if i in curtailing:
-            sensors.append((_INVERTER_CURTAILMENT_SENSOR, True))
-        sensors += [(_INVERTER_SPILL_SENSOR, False), (_INVERTER_HYBRID_SENSOR, True)]
-        for (prefix, entity_template, name_template), expected in sensors:
+            sensors.append((_INVERTER_CURTAILMENT_SENSOR, True, True))
+        sensors += [(_INVERTER_SPILL_SENSOR, False, False), (_INVERTER_HYBRID_SENSOR, True, True)]
+        for (prefix, entity_template, name_template), expected, setpoint in sensors:
             column = f"{prefix}_{i}"
             # An expected column that is missing warns; an optional one is just skipped.
             present = (
@@ -4388,52 +4410,38 @@ async def _publish_per_inverter_sensors(
             )
             if not present:
                 continue
-            await ctx.rh.post_data(
-                opt_res_latest[column],
-                ctx.idx,
-                entity_template.format(i=i),
-                "power",
-                "W",
-                name_template.format(i=i),
-                type_var="power",
-                **ctx.common_kwargs,
+            posts.append(
+                _PowerPost(
+                    column,
+                    entity_template.format(i=i),
+                    "W",
+                    name_template.format(i=i),
+                    setpoint,
+                )
             )
-            cols.append(column)
-    return cols
+    return posts
 
 
-async def _publish_standard_forecasts(
-    ctx: PublishContext, opt_res_latest: pd.DataFrame
-) -> list[str]:
-    """Publish PV, Load, Curtailment, and Hybrid Inverter data."""
-    cols = []
-    # Load Forecast
-    custom_load = ctx.params["passed_data"]["custom_load_forecast_id"]
-    await ctx.rh.post_data(
-        opt_res_latest["P_Load"],
-        ctx.idx,
-        custom_load["entity_id"],
-        "power",
-        custom_load["unit_of_measurement"],
-        custom_load["friendly_name"],
-        type_var="power",
-        **ctx.common_kwargs,
+def _custom_power_post(ctx: PublishContext, column: str, key: str, setpoint: bool) -> _PowerPost:
+    """The sensor of ``column`` named by the passed_data entry ``key``."""
+    custom = ctx.params["passed_data"][key]
+    return _PowerPost(
+        column,
+        custom["entity_id"],
+        custom["unit_of_measurement"],
+        custom["friendly_name"],
+        setpoint,
     )
-    cols.append("P_Load")
-    # PV Forecast
+
+
+def _forecast_and_setpoint_posts(
+    ctx: PublishContext, opt_res_latest: pd.DataFrame
+) -> list[_PowerPost]:
+    """The PV, load, curtailment and hybrid inverter sensors to publish, in the summary's
+    column order: load, PV, curtailment, hybrid inverter, then per inverter."""
+    posts = [_custom_power_post(ctx, "P_Load", "custom_load_forecast_id", False)]
     if "P_PV" in opt_res_latest.columns:
-        custom_pv = ctx.params["passed_data"]["custom_pv_forecast_id"]
-        await ctx.rh.post_data(
-            opt_res_latest["P_PV"],
-            ctx.idx,
-            custom_pv["entity_id"],
-            "power",
-            custom_pv["unit_of_measurement"],
-            custom_pv["friendly_name"],
-            type_var="power",
-            **ctx.common_kwargs,
-        )
-        cols.append("P_PV")
+        posts.append(_custom_power_post(ctx, "P_PV", "custom_pv_forecast_id", False))
     num_inverters = _publish_num_inverters(ctx)
     pv_inverters: set[int] = set()
     curtailing: set[int] = set()
@@ -4448,43 +4456,40 @@ async def _publish_standard_forecasts(
         )
         publish_hybrid = _plan_column_present(ctx, opt_res_latest, "P_hybrid_inverter")
     else:
-        publish_curtailment = ctx.plant_conf["compute_curtailment"]
-        publish_hybrid = ctx.plant_conf["inverter_is_hybrid"]
-    # Curtailment
+        # Checked before the first post: a plan made before the option was switched on
+        # lacks the column, and the rest is still published.
+        publish_curtailment = ctx.plant_conf["compute_curtailment"] and _plan_column_present(
+            ctx, opt_res_latest, "P_PV_curtailment"
+        )
+        publish_hybrid = ctx.plant_conf["inverter_is_hybrid"] and _plan_column_present(
+            ctx, opt_res_latest, "P_hybrid_inverter"
+        )
     if publish_curtailment:
-        custom_curt = ctx.params["passed_data"]["custom_pv_curtailment_id"]
-        await ctx.rh.post_data(
-            opt_res_latest["P_PV_curtailment"],
-            ctx.idx,
-            custom_curt["entity_id"],
-            "power",
-            custom_curt["unit_of_measurement"],
-            custom_curt["friendly_name"],
-            type_var="power",
-            **ctx.common_kwargs,
-        )
-        cols.append("P_PV_curtailment")
-    # Hybrid Inverter
+        posts.append(_custom_power_post(ctx, "P_PV_curtailment", "custom_pv_curtailment_id", True))
     if publish_hybrid:
-        custom_inv = ctx.params["passed_data"]["custom_hybrid_inverter_id"]
+        posts.append(
+            _custom_power_post(ctx, "P_hybrid_inverter", "custom_hybrid_inverter_id", True)
+        )
+    if num_inverters > 1:
+        posts += _per_inverter_posts(ctx, opt_res_latest, num_inverters, pv_inverters, curtailing)
+    return posts
+
+
+async def _publish_power_posts(
+    ctx: PublishContext, opt_res_latest: pd.DataFrame, posts: list[_PowerPost]
+) -> None:
+    """Post the power sensors ``posts`` in their order."""
+    for post in posts:
         await ctx.rh.post_data(
-            opt_res_latest["P_hybrid_inverter"],
+            opt_res_latest[post.column],
             ctx.idx,
-            custom_inv["entity_id"],
+            post.entity_id,
             "power",
-            custom_inv["unit_of_measurement"],
-            custom_inv["friendly_name"],
+            post.unit_of_measurement,
+            post.friendly_name,
             type_var="power",
             **ctx.common_kwargs,
         )
-        cols.append("P_hybrid_inverter")
-    if num_inverters > 1:
-        cols.extend(
-            await _publish_per_inverter_sensors(
-                ctx, opt_res_latest, num_inverters, pv_inverters, curtailing
-            )
-        )
-    return cols
 
 
 async def _publish_deferrable_loads(ctx: PublishContext, opt_res_latest: pd.DataFrame) -> list[str]:
@@ -4808,10 +4813,8 @@ async def _publish_battery_data(ctx: PublishContext, opt_res_latest: pd.DataFram
     return cols
 
 
-async def _publish_grid_and_costs(ctx: PublishContext, opt_res_latest: pd.DataFrame) -> list[str]:
-    """Publish Grid Power, Costs, and Optimization Status."""
-    cols = []
-    # Grid
+async def _publish_grid(ctx: PublishContext, opt_res_latest: pd.DataFrame) -> list[str]:
+    """Publish Grid Power."""
     custom_grid = ctx.params["passed_data"]["custom_grid_forecast_id"]
     await ctx.rh.post_data(
         opt_res_latest["P_grid"],
@@ -4823,20 +4826,12 @@ async def _publish_grid_and_costs(ctx: PublishContext, opt_res_latest: pd.DataFr
         type_var="power",
         **ctx.common_kwargs,
     )
-    cols.append("P_grid")
-    # Cost Function
-    custom_cost = ctx.params["passed_data"]["custom_cost_fun_id"]
-    col_cost_fun = [i for i in opt_res_latest.columns if "cost_fun_" in i]
-    await ctx.rh.post_data(
-        opt_res_latest[col_cost_fun],
-        ctx.idx,
-        custom_cost["entity_id"],
-        "monetary",
-        custom_cost["unit_of_measurement"],
-        custom_cost["friendly_name"],
-        type_var="cost_fun",
-        **ctx.common_kwargs,
-    )
+    return ["P_grid"]
+
+
+async def _publish_status_and_costs(ctx: PublishContext, opt_res_latest: pd.DataFrame) -> list[str]:
+    """Publish the Optimization Status, the Costs and the unit prices."""
+    cols = []
     # Optim Status
     custom_status = ctx.params["passed_data"]["custom_optim_status_id"]
     if "optim_status" not in opt_res_latest:
@@ -4854,6 +4849,19 @@ async def _publish_grid_and_costs(ctx: PublishContext, opt_res_latest: pd.DataFr
         **ctx.common_kwargs,
     )
     cols.append("optim_status")
+    # Cost Function
+    custom_cost = ctx.params["passed_data"]["custom_cost_fun_id"]
+    col_cost_fun = [i for i in opt_res_latest.columns if "cost_fun_" in i]
+    await ctx.rh.post_data(
+        opt_res_latest[col_cost_fun],
+        ctx.idx,
+        custom_cost["entity_id"],
+        "monetary",
+        custom_cost["unit_of_measurement"],
+        custom_cost["friendly_name"],
+        type_var="cost_fun",
+        **ctx.common_kwargs,
+    )
     # Unit Costs
     for key, var_name in [
         ("custom_unit_load_cost_id", "unit_load_cost"),
@@ -4874,7 +4882,102 @@ async def _publish_grid_and_costs(ctx: PublishContext, opt_res_latest: pd.DataFr
     return cols
 
 
+# The order a publish of saved entities posts them in, the order _publish_data posts them:
+# by plan column (metadata.json's "name"), battery power and state of charge, grid, the
+# curtailment and hybrid inverter setpoints, deferrable loads, their command states (the
+# same column, type "categorical"), thermal loads; then status, costs and prices; then the
+# forecasts.
+_CONTROL_RANKS = (
+    (("P_batt", "SOC_opt"), None),
+    (("P_grid",), None),
+    (("P_PV_curtailment", "P_hybrid_inverter"), None),
+    (("P_deferrable",), False),
+    (("P_deferrable",), True),
+    (("predicted_temp_heater", "heating_demand_heater"), None),
+)
+_STATUS_AND_COST_TYPES = ("optim_status", "cost_fun", "unit_load_cost", "unit_prod_price")
+
+
+def _publish_rank(entity_metadata) -> int:
+    """The rank of a saved entity in a publish (metadata.json's entry for the entity): 0 to
+    5 for the control entities in _CONTROL_RANKS' order, 6 for status, costs and prices, 7
+    for the rest."""
+    if not isinstance(entity_metadata, dict):
+        return len(_CONTROL_RANKS) + 1
+    name = entity_metadata.get("name")
+    if isinstance(name, str):
+        command_state = entity_metadata.get("type_var") == "categorical"
+        for rank, (prefixes, categorical) in enumerate(_CONTROL_RANKS):
+            if name.startswith(prefixes) and categorical in (None, command_state):
+                return rank
+    if entity_metadata.get("type_var") in _STATUS_AND_COST_TYPES:
+        return len(_CONTROL_RANKS)
+    return len(_CONTROL_RANKS) + 1
+
+
+async def _read_saved_metadata(entity_path: pathlib.Path):
+    """metadata.json of the saved entities, parsed, or None when there is none. Read on
+    retrieve_hass's metadata thread (run_metadata_io), so not while post_data replaces it,
+    and as post_data writes it: text in the platform's encoding (a currency sign is not
+    UTF-8 on Windows). Raises OSError or ValueError for a file that cannot be read or
+    parsed."""
+    content = await retrieve_hass_run_metadata_io(
+        retrieve_hass_read_metadata_text, entity_path / default_metadata_json
+    )
+    if content is None:
+        return None
+    return orjson.loads(content)
+
+
+async def _in_publish_order(entities: list[str], entity_path: pathlib.Path) -> list[str]:
+    """The saved entity files in the publish order (_publish_rank), each rank in the
+    folder's order. Without a readable metadata.json, the folder's order."""
+    try:
+        metadata = await _read_saved_metadata(entity_path)
+    except (OSError, ValueError):
+        return list(entities)
+    if not isinstance(metadata, dict):
+        return list(entities)
+    return sorted(entities, key=lambda name: _publish_rank(metadata.get(name.replace(".json", ""))))
+
+
+@contextlib.contextmanager
+def _one_publish(logger: logging.Logger):
+    """One publish: all its posts together get a bounded time
+    (retrieve_hass._PUBLISH_TOTAL_TIMEOUT), each post its own timeout. Yields the
+    publish's budget; its ``not_posted`` is final when the block ends."""
+    with retrieve_hass_publishing(logger) as publish:
+        yield publish
+
+
 async def publish_data(
+    input_data_dict: dict,
+    logger: logging.Logger,
+    save_data_to_file: bool | None = False,
+    opt_res_latest: pd.DataFrame | None = None,
+    entity_save: bool | None = False,
+    dont_post: bool | None = False,
+) -> pd.DataFrame:
+    """
+    Publish the data obtained from the optimization results.
+
+    All posts of one publish together take at most retrieve_hass._PUBLISH_TOTAL_TIMEOUT
+    seconds, the control entities first; the entities left after that are not posted
+    (not retried). The result's ``attrs["entities_not_posted"]`` is the number of entities
+    not posted or not confirmed: the posts not sent, and a post still running at the
+    deadline (Home Assistant may have received it). No Home Assistant entity carries this
+    number. The parameters are those of :func:`_publish_data`.
+    """
+    with _one_publish(logger) as publish:
+        opt_res = await _publish_data(
+            input_data_dict, logger, save_data_to_file, opt_res_latest, entity_save, dont_post
+        )
+    if opt_res is not None:
+        opt_res.attrs["entities_not_posted"] = publish.not_posted
+    return opt_res
+
+
+async def _publish_data(
     input_data_dict: dict,
     logger: logging.Logger,
     save_data_to_file: bool | None = False,
@@ -4943,14 +5046,26 @@ async def publish_data(
         common_kwargs=common_kwargs,
         logger=logger,
     )
-    # Publish Data Components
-    cols_published = []
-    cols_published.extend(await _publish_standard_forecasts(ctx, opt_res_latest))
-    cols_published.extend(await _publish_deferrable_loads(ctx, opt_res_latest))
-    cols_published.extend(await _publish_deferrable_states(ctx, opt_res_latest))
-    cols_published.extend(await _publish_thermal_loads(ctx, opt_res_latest))
-    cols_published.extend(await _publish_battery_data(ctx, opt_res_latest))
-    cols_published.extend(await _publish_grid_and_costs(ctx, opt_res_latest))
+    # Publish Data Components. The control entities first (battery, grid, the curtailment
+    # and hybrid inverter setpoints, deferrable loads and their command states, thermal
+    # loads), then status, costs and prices, then the forecasts: when Home Assistant is too
+    # slow for the whole publish, what is left out is the forecasts. _publish_rank orders
+    # saved entities the same way. The power sensors are chosen before the first post, so
+    # a plan column they lack is logged and skipped like a missing battery column.
+    power_posts = _forecast_and_setpoint_posts(ctx, opt_res_latest)
+    battery = await _publish_battery_data(ctx, opt_res_latest)
+    grid = await _publish_grid(ctx, opt_res_latest)
+    await _publish_power_posts(ctx, opt_res_latest, [p for p in power_posts if p.setpoint])
+    deferrable = await _publish_deferrable_loads(ctx, opt_res_latest)
+    deferrable_states = await _publish_deferrable_states(ctx, opt_res_latest)
+    thermal = await _publish_thermal_loads(ctx, opt_res_latest)
+    status_and_costs = await _publish_status_and_costs(ctx, opt_res_latest)
+    await _publish_power_posts(ctx, opt_res_latest, [p for p in power_posts if not p.setpoint])
+    forecasts = [post.column for post in power_posts]
+    # The summary's columns, in the order of the groups below
+    cols_published = (
+        forecasts + deferrable + deferrable_states + thermal + battery + grid + status_and_costs
+    )
     # Return Summary DataFrame
     opt_res = opt_res_latest[cols_published].loc[[opt_res_latest.index[idx_closest]]]
     opt_res.attrs["emhass_schema_version"] = EMHASS_SCHEMA_VERSION
@@ -4991,8 +5106,12 @@ async def continual_publish(
             # CancelledError is a BaseException so the broad except below would
             # not catch it anyway; this makes that intent explicit.
             raise
-        except Exception:
-            logger.exception("continual_publish cycle failed; retrying next interval")
+        except Exception as e:
+            # The type only: the error's text can quote Home Assistant's reply
+            logger.error(
+                f"continual_publish cycle failed; retrying next interval ({error_type(e)})"
+            )
+            logger.debug("continual_publish cycle failed at:\n%s", error_frames(e))
     return False
 
 
@@ -5008,28 +5127,26 @@ async def _publish_and_update_freq(input_data_dict, entity_path, logger, current
     # Guard clause: if directory is empty, do nothing
     if not entity_path_contents:
         return current_freq
-    # Loop through all saved entity files
-    for entity in entity_path_contents:
-        # Skip metadata and any in-flight atomic-write temp files: entity and
-        # metadata files are committed via a "<name>.<...>.tmp" + os.replace, and
-        # that temp file can be momentarily visible to this directory listing.
-        if entity != default_metadata_json and not entity.endswith(".tmp"):
-            await publish_json(
-                entity,
-                input_data_dict,
-                entity_path,
-                logger,
-                "continual_publish",
-            )
+    # Loop through all saved entity files, their posts together in a bounded time and the
+    # control entities first
+    with _one_publish(logger):
+        for entity in await _in_publish_order(entity_path_contents, entity_path):
+            # Skip metadata and any in-flight atomic-write temp files: entity and
+            # metadata files are committed via a "<name>.<...>.tmp" + os.replace, and
+            # that temp file can be momentarily visible to this directory listing.
+            if entity != default_metadata_json and not entity.endswith(".tmp"):
+                await publish_json(
+                    entity,
+                    input_data_dict,
+                    entity_path,
+                    logger,
+                    "continual_publish",
+                )
     # Retrieve entity metadata from file
-    metadata_file = entity_path / default_metadata_json
-    if os.path.isfile(metadata_file):
-        async with aiofiles.open(metadata_file) as file:
-            content = await file.read()
-            metadata = orjson.loads(content)
-            # Check if freq should be shorter
-            if metadata.get("lowest_time_step") is not None:
-                return pd.to_timedelta(metadata["lowest_time_step"], "minutes")
+    metadata = await _read_saved_metadata(entity_path)
+    # Check if freq should be shorter
+    if metadata is not None and metadata.get("lowest_time_step") is not None:
+        return pd.to_timedelta(metadata["lowest_time_step"], "minutes")
     return current_freq
 
 
@@ -5073,11 +5190,8 @@ async def publish_json(
 
     """
     # Retrieve entity metadata from file
-    if os.path.isfile(entity_path / default_metadata_json):
-        async with aiofiles.open(entity_path / default_metadata_json) as file:
-            content = await file.read()
-            metadata = orjson.loads(content)
-    else:
+    metadata = await _read_saved_metadata(entity_path)
+    if metadata is None:
         logger.error(f"unable to locate metadata.json in: {entity_path}")
         return False
     # Round current timecode (now)
