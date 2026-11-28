@@ -510,7 +510,8 @@ class TestTokenPageIsNotReadableByScript(AuthSupportBase):
         response = await self.get()
         self.assertEqual(response.status_code, 200)
         # an opaque origin: the parent page's script cannot read a sandboxed document
-        self.assertEqual(response.headers["Content-Security-Policy"], "sandbox")
+        directives = [d.strip() for d in response.headers["Content-Security-Policy"].split(";")]
+        self.assertEqual(directives[0], "sandbox")
         self.assertNotIn("allow-same-origin", response.headers["Content-Security-Policy"])
 
     async def test_a_page_load_is_served_and_a_script_read_is_not(self):
@@ -562,3 +563,90 @@ class TestTokenLink(AuthSupportBase):
         await api_auth.configure(None, None, self.logger, data_dir=self.data)
         page = await self.send("GET", "/", port=8099, peer=SUPERVISOR, headers=ADMIN)
         self.assertNotIn('href="api-token"', await page.get_data(as_text=True))
+
+
+class TestTokenPageDestination(AuthSupportBase):
+    """The token page answers a browser that opens it as a page (a tab, or the ingress frame the
+    key link navigates), and not a request for it as a script, an image or a fetch."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        os.environ[api_auth.INGRESS_PORT_ENV] = "8099"
+        await api_auth.configure(None, None, self.logger, data_dir=self.data)
+
+    async def get(self, mode, dest):
+        headers = {**ADMIN, "Sec-Fetch-Site": "same-origin"}
+        if mode is not None:
+            headers["Sec-Fetch-Mode"] = mode
+        if dest is not None:
+            headers["Sec-Fetch-Dest"] = dest
+        return await self.send("GET", "/api-token", port=8099, peer=SUPERVISOR, headers=headers)
+
+    async def test_destination(self):
+        token = api_auth.current_token()
+        for mode, dest, expected in (
+            ("navigate", "document", 200),
+            ("navigate", "iframe", 200),
+            ("navigate", "frame", 200),
+            ("navigate", "Document", 200),  # header values are compared without case
+            ("navigate", None, 200),  # a browser that sends Mode but not Dest
+            # a navigation passed on by a service worker (fetch(event.request)): page script
+            # cannot build a request with mode "navigate"
+            ("navigate", "empty", 200),
+            ("Navigate", "EMPTY", 200),
+            ("cors", "empty", 403),  # fetch() and XMLHttpRequest
+            ("no-cors", "empty", 403),
+            ("same-origin", "empty", 403),
+            (None, "empty", 403),
+            ("navigate", "script", 403),
+            ("navigate", "image", 403),
+            ("navigate", "object", 403),
+            ("navigate", "embed", 403),
+            ("no-cors", "iframe", 403),
+        ):
+            with self.subTest(mode=mode, dest=dest):
+                response = await self.get(mode, dest)
+                self.assertEqual(response.status_code, expected)
+                if expected == 403:
+                    self.assertNotIn(token, await response.get_data(as_text=True))
+                else:
+                    self.assertEqual(
+                        response.headers["Content-Security-Policy"],
+                        "sandbox; frame-ancestors 'self'",
+                    )
+
+    async def test_framing_rule_holds_whatever_other_pages_allow(self):
+        for value in (None, "http://ha.example:8123", "same-host", "*"):
+            with self.subTest(frame_ancestors=value):
+                if value is None:
+                    os.environ.pop("EMHASS_FRAME_ANCESTORS", None)
+                else:
+                    os.environ["EMHASS_FRAME_ANCESTORS"] = value
+                response = await self.get("navigate", "iframe")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(
+                    response.headers["Content-Security-Policy"], "sandbox; frame-ancestors 'self'"
+                )
+                self.assertEqual(response.headers["X-Frame-Options"], "SAMEORIGIN")
+
+    async def test_a_browser_that_sends_no_fetch_metadata_still_gets_the_page(self):
+        """Home Assistant opened over plain HTTP by a name other than localhost: the browser
+        sends no Sec-Fetch-* headers, and the key link still opens the page, with its own
+        framing rule whatever EMHASS_FRAME_ANCESTORS allows for the other pages."""
+        token = api_auth.current_token()
+        for value in (None, "same-host", "*"):
+            with self.subTest(frame_ancestors=value):
+                if value is None:
+                    os.environ.pop("EMHASS_FRAME_ANCESTORS", None)
+                else:
+                    os.environ["EMHASS_FRAME_ANCESTORS"] = value
+                response = await self.send(
+                    "GET", "/api-token", port=8099, peer=SUPERVISOR, headers=ADMIN
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(await response.get_data(as_text=True), token + "\n")
+                self.assertEqual(
+                    response.headers["Content-Security-Policy"], "sandbox; frame-ancestors 'self'"
+                )
+                self.assertEqual(response.headers["X-Frame-Options"], "SAMEORIGIN")
+                self.assertEqual(response.headers["Referrer-Policy"], "no-referrer")

@@ -4622,6 +4622,16 @@ _UI_DROP_TABLE_COLS = frozenset(
 )
 
 
+# The mode bar of every chart. "Share chart" (on by default in plotly.js 4) opens
+# cloud.plotly.com and posts the chart's data to it; the web UI keeps its data local.
+PLOTLY_CONFIG = {
+    "responsive": True,
+    "displaylogo": False,
+    "showSendToCloud": False,
+    "modeBarButtonsToRemove": ["sendDataToCloud"],
+}
+
+
 def _fig_to_html(fig: go.Figure, *, include_plotlyjs: bool = False) -> str:
     """Serialize a Plotly figure into responsive HTML suitable for the WebUI."""
     layout_kwargs: dict = {
@@ -4648,7 +4658,7 @@ def _fig_to_html(fig: go.Figure, *, include_plotlyjs: bool = False) -> str:
         full_html=False,
         include_plotlyjs=include_plotlyjs,
         default_width="100%",
-        config={"responsive": True, "displaylogo": False},
+        config=PLOTLY_CONFIG,
     )
 
 
@@ -5938,7 +5948,7 @@ def get_injection_dict_forecast_model_fit(df_fit_pred: pd.DataFrame, mlf: MLFore
     :return: A dictionary containing the graphs and tables in html format
     :rtype: dict
     """
-    fig = df_fit_pred.plot()
+    fig = df_fit_pred.plot(render_mode="svg")
     fig.layout.template = "presentation"
     fig.update_yaxes(title_text=mlf.model_type)
     fig.update_xaxes(title_text="Time")
@@ -6007,7 +6017,7 @@ def get_injection_dict_forecast_calibration(result: dict) -> dict:
     :rtype: dict
     """
     plot_df = result["plot"]
-    fig = plot_df.plot()
+    fig = plot_df.plot(render_mode="svg")
     fig.update_layout(
         title="Load Forecast Calibration — Actual vs Forecast Methods",
         template="presentation",
@@ -7463,7 +7473,7 @@ def get_injection_dict_forecast_model_tune(df_pred_optim: pd.DataFrame, mlf: MLF
     :return: A dictionary containing the graphs and tables in html format
     :rtype: dict
     """
-    fig = df_pred_optim.plot()
+    fig = df_pred_optim.plot(render_mode="svg")
     fig.layout.template = "presentation"
     fig.update_yaxes(title_text=mlf.model_type)
     fig.update_xaxes(title_text="Time")
