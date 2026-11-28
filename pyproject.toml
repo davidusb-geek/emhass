@@ -34,7 +34,9 @@ dependencies = [
     "quart",
     "aiofiles",
     "jinja2",
-    "aiohttp",
+    # 3.14.5: a compressed reply is decompressed in bounded pieces, which the size limits
+    # on Home Assistant's replies rely on (connection_manager.read_bounded)
+    "aiohttp>=3.14.5",
     "orjson",
     "websockets>=16.0",
     "uvicorn==0.30.6",

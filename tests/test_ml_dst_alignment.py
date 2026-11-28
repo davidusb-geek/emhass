@@ -478,9 +478,12 @@ class TestRestUnchangedSensorState(unittest.TestCase):
             self._process(rows, is_last_day=False, day="2026-02-19").index[-1],
             pd.Timestamp("2026-02-19 06:00", tz="UTC"),
         )
-        self.assertEqual(
-            self._process(rows, day="2026-02-20").index[-1],
-            pd.Timestamp("2026-02-19 06:00", tz="UTC"),
+        # Rows of another day: the newest is the state carried into the requested day (an
+        # older Home Assistant dates it at its own last_changed, a newer one at the day's
+        # start), and the frame is the one the newer reply gives
+        pd.testing.assert_frame_equal(
+            self._process(rows, day="2026-02-20"),
+            self._process([("520", "2026-02-20T00:00:00+00:00")], day="2026-02-20"),
         )
 
 
@@ -1208,6 +1211,16 @@ class _FakeResponse:
         if self.error:
             raise self.error
         return self.payload
+
+    @property
+    def content(self):
+        # The live state is read as a body of bounded size, chunk by chunk
+        return self
+
+    async def iter_chunked(self, _size):
+        if self.error:
+            raise self.error
+        yield orjson.dumps(self.payload)
 
 
 class _FakeSession:

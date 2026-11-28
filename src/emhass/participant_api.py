@@ -42,10 +42,12 @@ from emhass.command_line import (
     set_input_data_dict,
 )
 from emhass.connection_manager import (
+    MAX_SMALL_REPLY_BYTES,
     PLACEHOLDER_URL_REFUSED,
     SUPERVISOR_TOKEN_REFUSED,
     SUPERVISOR_URLS,
     canonical_supervisor_url,
+    error_type,
     is_refused_placeholder,
     is_supervisor_token_for_another_host,
 )
@@ -73,6 +75,52 @@ async def read_params(emhass_conf: dict) -> dict | None:
     except Exception as exc:  # noqa: BLE001 - whatever a corrupt pickle raises
         raise ConfigUnreadable(f"{PARAMS_FILE} could not be read ({type(exc).__name__})") from exc
     return params
+
+
+# Seconds the whole read of the battery's state may take: connecting, the headers and the
+# body (a socket timeout alone bounds each read, not the call).
+_SOC_TIMEOUT = 10.0
+
+
+def _read_state(opener: urllib.request.OpenerDirector, req: urllib.request.Request, call) -> bytes:
+    """The reply's body, at most MAX_SMALL_REPLY_BYTES, within _SOC_TIMEOUT seconds.
+
+    The request runs in a thread; past the deadline its socket is shut (call: the
+    coordinator's _Call), which ends it, and TimeoutError is raised here.
+    """
+    limit = _SOC_TIMEOUT
+    out: dict[str, Any] = {}
+
+    def read(r, deadline: float) -> bytes:
+        body = bytearray()
+        # read1: what has arrived, so the deadline is checked as the reply trickles in
+        read1 = getattr(r, "read1", r.read)
+        while chunk := read1(2**16):
+            body += chunk
+            # One entity's state is kilobytes: a longer reply is not read to its end
+            if len(body) > MAX_SMALL_REPLY_BYTES:
+                raise ValueError("the reply is larger than an entity's state")
+            if time.monotonic() > deadline:
+                raise TimeoutError("the reply took longer than the timeout")
+        return bytes(body)
+
+    def run() -> None:
+        try:
+            deadline = time.monotonic() + limit
+            with opener.open(req, timeout=limit) as r:  # Home Assistant's own URL
+                out["body"] = read(r, deadline)
+        except BaseException as exc:  # noqa: BLE001 - raised again below
+            out["error"] = exc
+
+    worker = threading.Thread(target=run, name="emhass-soc-read", daemon=True)
+    worker.start()
+    worker.join(limit)
+    if worker.is_alive():
+        call.cancel()
+        raise TimeoutError(f"no answer within {limit:g} s")
+    if "error" in out:
+        raise out["error"]
+    return out["body"]
 
 
 def soc_now(retrieve_hass_conf: dict, logger: logging.Logger) -> float | None:
@@ -106,20 +154,24 @@ def soc_now(retrieve_hass_conf: dict, logger: logging.Logger) -> float | None:
         if retrieve_hass_conf.get("ssl_no_verify")
         else None
     )
-    from emhass.coordinator.remote import _NoRedirect
+    from emhass.coordinator.remote import _Call, _HTTPHandler, _HTTPSHandler, _NoRedirect, _Tracked
 
+    call = _Call()
+    track = _Tracked(call)
+    https = _HTTPSHandler(track)
+    if context is not None:
+        https._context = context
     # Not followed, a redirect is an error: it would carry the token to a
     # host the configuration never named
     # and no proxy from the environment, which would receive the token
     opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), _NoRedirect, urllib.request.HTTPSHandler(context=context)
+        urllib.request.ProxyHandler({}), _NoRedirect, _HTTPHandler(track), https
     )
     try:
         # Built in here: a hass_url with neither a scheme nor a port cannot
         # be asked at all, which is a failure to read the sensor like any other
         req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
-        with opener.open(req, timeout=5) as r:  # Home Assistant's own URL
-            state = json.load(r)
+        state = json.loads(_read_state(opener, req, call))
     except Exception as exc:  # noqa: BLE001 - any failure: the configured target stands in
         # Its type and HTTP status, and for a connection that failed the type of the
         # reason (refused, not found, TLS). Never its text: a header error quotes the
@@ -133,11 +185,14 @@ def soc_now(retrieve_hass_conf: dict, logger: logging.Logger) -> float | None:
     try:
         value = float(state["state"])
     except Exception as exc:  # noqa: BLE001 - not a number: the configured target stands in
-        logger.warning("participant_api: could not read %s (%s)", sensor, exc)
+        # The type only: a conversion error quotes the state Home Assistant sent
+        logger.warning("participant_api: could not read %s (%s)", sensor, type(exc).__name__)
         return None
-    unit = str((state.get("attributes") or {}).get("unit_of_measurement") or "").strip()
-    if unit not in ("%", ""):
-        logger.warning("participant_api: %s is in %r, not %%", sensor, unit)
+    attributes = state.get("attributes")
+    unit = attributes.get("unit_of_measurement") if isinstance(attributes, dict) else None
+    if unit not in (None, "") and not (isinstance(unit, str) and unit.strip() in ("%", "")):
+        # Not the unit itself: it is Home Assistant's text, of any length
+        logger.warning("participant_api: %s is in another unit than %%", sensor)
         return None
     soc = value / 100.0  # never guessed from the value: 0.5 % is 0.005
     if not 0.0 <= soc <= 1.0:
@@ -201,7 +256,12 @@ async def build_session(
     target = params["plant_conf"].get("battery_target_state_of_charge", 0.5)
     if isinstance(target, list):
         target = target[0]
-    soc = soc_now(params["retrieve_hass_conf"], logger) if use_battery else None
+    # In a thread: the read blocks for up to _SOC_TIMEOUT, the event loop does not
+    soc = (
+        await asyncio.to_thread(soc_now, params["retrieve_hass_conf"], logger)
+        if use_battery
+        else None
+    )
     if use_battery:
         if soc is None:
             logger.warning(
@@ -352,7 +412,10 @@ async def _publish(
             out = await publish_data(idd, logger, save_data_to_file=True, opt_res_latest=res)
         except Exception as exc:  # noqa: BLE001 - reported as the commit's outcome
             out = None
-            logger.error(f"participant_api: publishing the committed plan failed: {exc}")
+            # The type only: the error's text can quote Home Assistant's reply
+            logger.error(
+                f"participant_api: publishing the committed plan failed: {error_type(exc)}"
+            )
         if out is None or refused:
             # Home Assistant has no transaction: what was published before the
             # failure stays, until this EMHASS publishes again.
@@ -1021,7 +1084,10 @@ def make_service(
                 )
             )
         except Exception as exc:  # noqa: BLE001 - it may have published part of it
-            logger.warning(f"participant_api: publishing the committed plan failed ({exc})")
+            # The type only: the error's text can quote Home Assistant's reply
+            logger.warning(
+                f"participant_api: publishing the committed plan failed ({error_type(exc)})"
+            )
             state, why = "partial", f"publishing failed ({type(exc).__name__}); published part way"
         if state not in ("accepted", "partial"):
             # refused: nothing published, the plan before it runs on - and its

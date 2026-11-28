@@ -39,7 +39,7 @@ requirements:
     - quart
     - aiofiles
     - jinja2
-    - aiohttp
+    - aiohttp >=3.14.5
     - orjson
     - websockets >=16.0
     - uvicorn==0.30.6

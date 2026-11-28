@@ -146,7 +146,7 @@ Expected: the plan has `P_PV_0` and `P_PV_1`, `P_PV` is their sum, and the senso
 
 ## Step 3: Read the plan per inverter
 
-<!-- source: src/emhass/command_line.py:4037 (_publish_per_inverter_sensors), src/emhass/command_line.py:4372 (_inverter_attribute) -->
+<!-- source: src/emhass/command_line.py:4287 (_per_inverter_posts), src/emhass/command_line.py:4605 (_inverter_attribute) -->
 
 The unsuffixed columns stay site totals. Next to them the plan has one set per inverter `i` and per battery `k`:
 

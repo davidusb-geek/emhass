@@ -1200,9 +1200,11 @@ class TestSupervisorTokenGuard(unittest.IsolatedAsyncioTestCase):
         rh = self._rh("http://ha.test:8123/", "my-own-llat")
         day = pd.Timestamp("2026-11-01", tz="UTC")
         url = rh._build_history_url(day, "sensor.p_pv", "empty", False, False)
-        self.assertTrue(url.endswith("?filter_entity_id=sensor.p_pv"))
+        self.assertTrue(url.endswith("?filter_entity_id=sensor.p_pv&no_attributes"))
         url = rh._build_history_url(day, "sensor.x&end_time=2030-01-01", "empty", False, False)
-        self.assertTrue(url.endswith("?filter_entity_id=sensor.x%26end_time%3D2030-01-01"))
+        self.assertTrue(
+            url.endswith("?filter_entity_id=sensor.x%26end_time%3D2030-01-01&no_attributes")
+        )
         self.assertNotIn("&end_time", url)
 
     def test_database_host_with_a_path_disables_the_integration(self):

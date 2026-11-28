@@ -587,7 +587,7 @@ async def after_serving():
         else:
             app.logger.info("No WebSocket connection to close")
     except Exception as e:
-        app.logger.warning(f"WebSocket shutdown failed: {e}")
+        app.logger.warning(f"WebSocket shutdown failed: {type(e).__name__}")
     app.logger.info("Quart shutdown complete")
 
 
@@ -1703,7 +1703,19 @@ async def _handle_action_dispatch(
     if action_name == "publish-data":
         action_str = " >> Publishing data..."
         logger.info(action_str)
-        _ = await publish_data(input_data_dict, logger)
+        opt_res = await publish_data(input_data_dict, logger)
+        # A count only: the posts Home Assistant had no time left for, or did not confirm
+        # before the deadline
+        not_posted = (
+            opt_res.attrs.get("entities_not_posted", 0) if isinstance(opt_res, pd.DataFrame) else 0
+        )
+        if not_posted:
+            return (
+                "EMHASS >> Action publish-data executed, but Home Assistant took too long "
+                f"to accept all posts: {int(not_posted)} entities were not posted or not "
+                "confirmed... \n",
+                200,
+            )
         return "EMHASS >> Action publish-data executed... \n", 200
 
     # Mapping for optimization actions to their functions

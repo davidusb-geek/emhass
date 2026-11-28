@@ -2772,7 +2772,7 @@ class TestCommandLineAsyncUtils(unittest.IsolatedAsyncioTestCase):
         open_meteo.assert_awaited()
 
     @patch("emhass.command_line.publish_json", new_callable=AsyncMock)
-    @patch("emhass.command_line.aiofiles.open")
+    @patch("emhass.retrieve_hass.open", create=True)
     @patch("os.path.isfile")
     @patch("os.listdir")
     @patch("os.path.exists")
@@ -2804,9 +2804,10 @@ class TestCommandLineAsyncUtils(unittest.IsolatedAsyncioTestCase):
         ]
         mock_isfile.return_value = True
         # Mock reading the metadata.json file
-        mock_file_handle = AsyncMock()
-        mock_file_handle.read.return_value = orjson.dumps({"lowest_time_step": 15})
-        mock_aio_open.return_value.__aenter__.return_value = mock_file_handle
+        # metadata.json is read with open() in a worker thread (read_metadata_text)
+        mock_aio_open.return_value.__enter__.return_value.read.return_value = orjson.dumps(
+            {"lowest_time_step": 15}
+        ).decode()
         res = await _publish_and_update_freq(input_data_dict, entity_path, logger, current_freq)
         # publish_json should only be called for "sensor1.json", NOT
         # "metadata.json" nor the ".tmp" temp file.
@@ -2858,7 +2859,7 @@ class TestCommandLineAsyncUtils(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(res, prefix)
 
     @patch("emhass.command_line.pd.read_json")
-    @patch("emhass.command_line.aiofiles.open")
+    @patch("emhass.retrieve_hass.open", create=True)
     @patch("os.path.isfile")
     @patch("emhass.command_line.datetime")
     async def test_publish_json(self, mock_datetime, mock_isfile, mock_aio_open, mock_read_json):
@@ -2891,9 +2892,10 @@ class TestCommandLineAsyncUtils(unittest.IsolatedAsyncioTestCase):
                 "type_var": "custom",
             }
         }
-        mock_file_handle = AsyncMock()
-        mock_file_handle.read.return_value = orjson.dumps(mock_metadata)
-        mock_aio_open.return_value.__aenter__.return_value = mock_file_handle
+        # metadata.json is read with open() in a worker thread (read_metadata_text)
+        mock_aio_open.return_value.__enter__.return_value.read.return_value = orjson.dumps(
+            mock_metadata
+        ).decode()
         # Setup mocked Pandas DataFrame representing the saved sensor data
         idx = pd.date_range("2024-01-01", periods=3, freq="30min", tz="UTC")
         mock_df = pd.DataFrame({0: [100.0, 200.0, 300.0]}, index=idx)
@@ -2967,12 +2969,13 @@ class TestCommandLineAsyncUtils(unittest.IsolatedAsyncioTestCase):
         # Reaching a second iteration proves the first exception was swallowed
         # and the loop kept running.
         self.assertEqual(count, 2)
-        # The transient failure is logged (with traceback) exactly once, and the
-        # message is pinned so a future refactor cannot silently drop it.
-        logger.exception.assert_called_once()
+        # The transient failure is logged exactly once (its type; the frames at
+        # DEBUG), and the message is pinned so a future refactor cannot silently
+        # drop it.
+        logger.error.assert_called_once()
         self.assertIn(
             "continual_publish cycle failed; retrying next interval",
-            logger.exception.call_args[0][0],
+            logger.error.call_args[0][0],
         )
 
 
