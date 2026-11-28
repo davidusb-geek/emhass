@@ -185,15 +185,20 @@ class TestServerNamesWithAuthOff(GuardBase):
         }
         sent = []
         delivered = []
+        done = asyncio.Event()
 
         async def receive():
-            if delivered:  # the body went out once; then the client just stays connected
-                await asyncio.sleep(3600)
+            if delivered:  # stay connected until the full response body has gone out
+                await done.wait()
+                await asyncio.sleep(0)
+                return {"type": "http.disconnect"}
             delivered.append(1)
             return {"type": "http.request", "body": b"", "more_body": False}
 
         async def send(message):
             sent.append(message)
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                done.set()
 
         await asyncio.wait_for(web_server.app(scope, receive, send), 30)
         self.assertEqual(sent[0]["status"], 200)
@@ -201,6 +206,7 @@ class TestServerNamesWithAuthOff(GuardBase):
         scope["headers"] = [(b"host", b"")]
         sent.clear()
         delivered.clear()
+        done.clear()
         await asyncio.wait_for(web_server.app(scope, receive, send), 30)
         self.assertEqual(sent[0]["status"], 403)
 
