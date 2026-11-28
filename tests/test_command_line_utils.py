@@ -21,6 +21,7 @@ import pandas as pd
 import pytz
 import time_machine
 
+from emhass import forecast as forecast_module
 from emhass import utils
 from emhass.command_line import (
     OptimizationCache,
@@ -53,8 +54,8 @@ from emhass.command_line import (
     weather_forecast_cache,
 )
 from emhass.forecast import Forecast
-from tests.aioresponses_compat import aioresponses
 from tests.fixture_clock import FIXTURE_NOW, fixture_clock
+from tests.http_test_server import HttpTestServer
 
 # The root folder
 root = pathlib.Path(utils.get_root(__file__, num_parent=2))
@@ -5850,15 +5851,20 @@ class TestWeatherCsvShorterThanGrid(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             data = pathlib.Path(tmp) / "data"
             shutil.copytree(emhass_conf["data_path"], data, ignore=shutil.ignore_patterns("*.pkl"))
-            with fixture_clock(), aioresponses() as mocked:
-                mocked.get(re.compile(r"https://api\.forecast\.solar/estimate/.*"), status=429)
-                result = await weather_forecast_cache(
-                    {**emhass_conf, "data_path": data}, params_json, "{}", logger
+            async with HttpTestServer(https=("api.forecast.solar",)) as server:
+                # A JSON body, so only the status tells this apart from a good reply
+                server.get(
+                    re.compile(r"https://api\.forecast\.solar/estimate/.*"),
+                    status=429,
+                    payload={"message": "rate limited"},
                 )
-                requests = sum(len(v) for v in mocked.requests.values())
+                with fixture_clock(), server.intercept(forecast_module):
+                    result = await weather_forecast_cache(
+                        {**emhass_conf, "data_path": data}, params_json, "{}", logger
+                    )
         self.assertIs(result, False)
         # an HTTP error is not retried, unlike a transport failure
-        self.assertEqual(requests, 1)
+        self.assertEqual(len(server.requests), 1)
 
     async def test_weather_forecast_cache_does_not_hide_a_raised_provider_failure(self):
         """A failure the provider raises is not turned into the False result."""
