@@ -8,7 +8,6 @@ import json
 import logging
 import os
 import pathlib
-import pickle
 import re
 import time
 import unittest
@@ -20,7 +19,7 @@ import pandas as pd
 from quart import Quart, Response, websocket
 from werkzeug.datastructures import Headers
 
-from emhass import api_auth, utils, web_server
+from emhass import api_auth, state_files, utils, web_server
 
 from .api_auth_support import ADMIN, BEARER, SUPERVISOR, TOKEN, AuthSupportBase
 
@@ -1670,6 +1669,15 @@ class TestChartsDrawUnderThePolicy(unittest.TestCase):
 class TestResultsStoredBeforeTheUpgrade(GuardBase):
     """A results page stored with WebGL traces is drawn as SVG when it is served."""
 
+    async def store_results(self, stored):
+        """Save the results page as EMHASS keeps it: injection_dict.json in the private
+        folder (state_files), the file / and /template read."""
+        await state_files.write_injection(web_server.emhass_conf, stored)
+        self.assertEqual(
+            await state_files.read_injection(web_server.emhass_conf),
+            {key: str(value) for key, value in stored.items()},
+        )
+
     async def asyncSetUp(self):
         await super().asyncSetUp()
         await self.enable()
@@ -1681,7 +1689,7 @@ class TestResultsStoredBeforeTheUpgrade(GuardBase):
             "title": "<h2>x</h2>",
         }
         self.assertIn('"type":"scattergl"', stored["figure_0"])
-        (self.data / "injection_dict.pkl").write_bytes(pickle.dumps(stored))
+        await self.store_results(stored)
 
     async def test_index_and_template_serve_svg_traces(self):
         for path in ("/", "/template"):
@@ -1868,7 +1876,7 @@ class TestResultsStoredBeforeTheUpgrade(GuardBase):
                 value = mark + tail
                 self.assertEqual(web_server._svg_traces(value), value)
                 stored = {"figure_0": value}
-                (self.data / "injection_dict.pkl").write_bytes(pickle.dumps(stored))
+                await self.store_results(stored)
                 for path in ("/", "/template"):
                     response = await self.send("GET", path, headers=BEARER)
                     self.assertEqual(response.status_code, 200)
@@ -1904,7 +1912,7 @@ class TestResultsStoredBeforeTheUpgrade(GuardBase):
         deep = 'Plotly.newPlot("x", ' + "[" * 100000 + "]" * 100000 + ') "type":"scattergl"'
         self.assertEqual(web_server._svg_traces(deep), deep)
         stored = {"figure_0": deep + self.chart(columns=1)}
-        (self.data / "injection_dict.pkl").write_bytes(pickle.dumps(stored))
+        await self.store_results(stored)
         for path in ("/", "/template"):
             with self.subTest(path=path):
                 response = await self.send("GET", path, headers=BEARER)

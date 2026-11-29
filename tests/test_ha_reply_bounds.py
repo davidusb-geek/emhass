@@ -3999,9 +3999,9 @@ class TestMetadataThreadAcrossLoops(unittest.TestCase):
         reads = []
         read = command_line.retrieve_hass_read_metadata_text
 
-        def counted(path):
+        def counted(path, *args):
             reads.append(path)
-            return read(path)
+            return read(path, *args)
 
         async def cancel_one():
             task = asyncio.ensure_future(self._read())

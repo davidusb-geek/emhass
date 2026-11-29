@@ -33,7 +33,7 @@ import pandas as pd
 import pytest
 import time_machine
 
-from emhass import command_line, last_run, optimization, plan_store, utils, web_server
+from emhass import command_line, last_run, optimization, plan_store, state_files, utils, web_server
 from emhass.command_line import (
     OptimizationCache,
     dayahead_forecast_optim,
@@ -1004,12 +1004,12 @@ def test_the_dry_run_url_refuses_what_it_cannot_do(action, body):
 
 
 def _write_params(data_path: pathlib.Path, configure=None) -> None:
-    """Save params.pkl as the web server does, for _load_params_and_runtime."""
+    """Save params.json as the web server does, for _load_params_and_runtime."""
     params = asyncio.run(_params(data_path))
     if configure is not None:
         configure(params)
     (data_path / web_server.params_file).write_bytes(
-        pickle.dumps((data_path / "config.json", params))
+        state_files.params_content(data_path / "config.json", params)
     )
 
 

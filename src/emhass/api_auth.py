@@ -550,7 +550,8 @@ def _create_token(path: pathlib.Path, logger: logging.Logger) -> tuple[str, str]
     another worker, return that worker's token."""
     token = secrets.token_urlsafe(32)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        # The data folder (DATA_PATH) is private: a folder made here is owner only
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         _remove_stale_temporaries(path.parent)
         created = _publish_exclusively(path, token)
     except OSError as e:

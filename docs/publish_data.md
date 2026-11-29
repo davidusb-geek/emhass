@@ -97,7 +97,7 @@ The entity ids can be overridden at runtime with `custom_deferrable_state_id`
 Due to the flexibility of EMHASS, multiple different approaches to publishing the optimization results have been created. Select an option that best meets your use case:
 
 ### Publish last optimization *(manual)*
-By default, running an optimization in EMHASS will output the results into the CSV file: `data_path/opt_res_latest.csv`  *(overriding the existing data on that file)*. We run the publish command to publish the last optimization saved in the `opt_res_latest.csv`:
+By default, running an optimization in EMHASS will output the results into the CSV file: `data_path/opt_res_latest.csv` (in the private folder `/data` when `data_path` is somewhere else, see [Change data_path](mlregressor.md#change-data-path))  *(overriding the existing data on that file)*. Before the first optimization that file is the example EMHASS ships (the Docker image copies it into `/data`). With `data_path` at `/data` (the default), `publish-data` then posts the example's values, as before, and now logs a warning saying so. With `data_path` somewhere else (`/share/emhass`, say), `publish-data` answers as it did there without a results file: an error, "run an optimization task first" (HTTP 400), and nothing is posted. We run the publish command to publish the last optimization saved in the `opt_res_latest.csv`:
 ```bash
 # RUN dayahead
 curl -H "Authorization: Bearer $EMHASS_API_TOKEN" -i -H 'Content-Type:application/json' -X POST -d {} http://localhost:5000/action/dayahead-optim
@@ -120,7 +120,7 @@ Similarly if you have three deferrable loads where the second load is a thermal 
 ```
 
 ### Continual_publish *(EMHASS Automation)*
-Setting `continual_publish` to `true` in the configuration saves the output of the optimization into the `data_path/entities` folder *(a .json file for each sensor/entity)*. A constant loop (in `optimization_time_step` minutes) will run, observe the .json files in that folder, and publish the saved files periodically (updating the current state of the entity by comparing date.now with the saved data value timestamps). 
+Setting `continual_publish` to `true` in the configuration saves the output of the optimization into EMHASS's `entities` folder *(a .json file for each sensor/entity)*: `data_path/entities`, or `/data/entities` when `data_path` is somewhere else, such as `/share/emhass` (see [Where your files are](mlregressor.md#where-your-files-are)). A constant loop (in `optimization_time_step` minutes) will run, observe the .json files in that folder, and publish the saved files periodically (updating the current state of the entity by comparing date.now with the saved data value timestamps).
 
 For users that wish to run multiple different optimizations, you can set the runtime parameter: `publish_prefix` to something like: `"mpc_"` or `"dh_"`. This will generate unique entity_id names per optimization and save these unique entities as separate files in the folder. All the entity files will then be updated when the next loop iteration runs. If a different `optimization_time_step` integer was passed as a runtime parameter in an optimization, the `continual_publish` loop will be based on the lowest `optimization_time_step` saved. An example:
 
@@ -151,7 +151,7 @@ curl -H "Authorization: Bearer $EMHASS_API_TOKEN" -i -H 'Content-Type:applicatio
 # Publish MPC output
 curl -H "Authorization: Bearer $EMHASS_API_TOKEN" -i -H 'Content-Type:application/json' -X POST -d {} http://localhost:5000/action/publish-data
 ```
-This example saves the dayahead optimization into `data_path/entities` as .json files, being included in the `continutal_publish` loop (publishing every 30 minutes). The MPC optimization will not be saved in `data_path/entities`, and therefore only into `data_path/opt_res_latest.csv`. Requiring a publish-data action to be run manually (or via a Home Assistant) Automation for the MPC results. 
+This example saves the dayahead optimization into the `entities` folder as .json files, being included in the `continutal_publish` loop (publishing every 30 minutes). The MPC optimization will not be saved in the `entities` folder, and therefore only into `opt_res_latest.csv`. Both are in `data_path`, or in the private folder `/data` when `data_path` is somewhere else (see [Where your files are](mlregressor.md#where-your-files-are)). Requiring a publish-data action to be run manually (or via a Home Assistant) Automation for the MPC results.
 
 ### Manual *(Home Assistant Automation for Publish)*
 
