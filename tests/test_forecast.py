@@ -2,6 +2,7 @@
 
 import _pickle as cPickle
 import bz2
+import contextlib
 import copy
 import glob
 import hashlib
@@ -49,6 +50,14 @@ logger, ch = utils.get_logger(__name__, emhass_conf, save_to_file=False)
 # Sentinel marking "leave the weather_forecast_pv_quantile_bias param unset" in the
 # Solcast-bias test helpers, distinct from any real (including 0.0/falsy) bias value.
 _BIAS_UNSET = object()
+
+
+@contextlib.asynccontextmanager
+async def _https_server(host):
+    """Serve ``host`` over HTTPS to ``emhass.forecast`` from a loopback test server."""
+    async with HttpTestServer(https=(host,)) as server:
+        with server.intercept(forecast_module):
+            yield server
 
 
 class TestForecast(unittest.IsolatedAsyncioTestCase):
@@ -1618,8 +1627,8 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
 
         get_url = "https://api.solcast.com.au/rooftop_sites/123456/forecasts?hours=24"
 
-        with aioresponses() as mocked:
-            mocked.get(get_url, payload=data)
+        async with _https_server("api.solcast.com.au") as server:
+            server.get(get_url, payload=data)
 
             df_weather_scrap = await self.fcst.get_weather_forecast(method="solcast")
 
@@ -1656,11 +1665,19 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         test_data_path = str(emhass_conf["data_path"] / "test_response_solcast_get_method.json")
         async with aiofiles.open(test_data_path, "rb") as f:
             data = orjson.loads(await f.read())
-        with aioresponses() as mocked:
+        async with _https_server("api.solcast.com.au") as server:
             for roof_id in roof_ids:
                 get_url = f"https://api.solcast.com.au/rooftop_sites/{roof_id}/forecasts?hours=24"
-                mocked.get(get_url, payload=data)
+                server.get(get_url, payload=data)
             df_weather_scrap = await self.fcst.get_weather_forecast(method="solcast")
+            # Every rooftop is fetched once, in any order.
+            self.assertCountEqual(
+                [request.url for request in server.requests],
+                [
+                    f"https://api.solcast.com.au/rooftop_sites/{roof_id}/forecasts?hours=24"
+                    for roof_id in roof_ids
+                ],
+            )
             self.assertIsInstance(df_weather_scrap, type(pd.DataFrame()))
             self.assertIsInstance(df_weather_scrap.index, pd.core.indexes.datetimes.DatetimeIndex)
             self.assertIsInstance(
@@ -1730,8 +1747,8 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         days_solcast = int(len(self.fcst.forecast_dates) * self.fcst.freq.seconds / 3600)
         get_url = f"https://api.solcast.com.au/rooftop_sites/123456/forecasts?hours={days_solcast}"
 
-        with aioresponses() as mocked:
-            mocked.get(get_url, payload=data)
+        async with _https_server("api.solcast.com.au") as server:
+            server.get(get_url, payload=data)
             df_weather_scrap = await self.fcst.get_weather_forecast(method="solcast")
 
             self.assertIsInstance(df_weather_scrap, type(pd.DataFrame()))
@@ -1815,7 +1832,7 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         self.fcst.retrieve_hass_conf["solcast_rooftop_id"] = roof_ids_csv
         roof_ids = re.split(r"[,\s]+", roof_ids_csv.strip())
         days_solcast = int(len(self.fcst.forecast_dates) * self.fcst.freq.seconds / 3600)
-        with aioresponses() as mocked:
+        async with _https_server("api.solcast.com.au") as server:
             for rid in roof_ids:
                 payload = (
                     payload_by_roof[rid]
@@ -1825,7 +1842,7 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
                 get_url = (
                     f"https://api.solcast.com.au/rooftop_sites/{rid}/forecasts?hours={days_solcast}"
                 )
-                mocked.get(get_url, payload=payload)
+                server.get(get_url, payload=payload)
             return await self.fcst.get_weather_forecast(method="solcast")
 
     # A / B / C / K: finer-or-equal grids — each timestep wholly inside a
@@ -2059,16 +2076,14 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         # would fail whenever it runs after the counter hits its 8-call cap).
         from unittest.mock import patch
 
-        with (
-            patch.object(fcst, "_solcast_rate_limit_ok", return_value=True),
-            aioresponses() as mocked,
-        ):
-            mocked.get(
-                re.compile(r"https://api\.solcast\.com\.au/.*"),
-                payload=solcast_data,
-            )
+        with patch.object(fcst, "_solcast_rate_limit_ok", return_value=True):
+            async with _https_server("api.solcast.com.au") as server:
+                server.get(
+                    re.compile(r"https://api\.solcast\.com\.au/.*"),
+                    payload=solcast_data,
+                )
 
-            df_result = await fcst.get_weather_forecast(method="solcast")
+                df_result = await fcst.get_weather_forecast(method="solcast")
 
         # --- 9. ASSERT (a): no truncation — full 2-day window returned ---
         self.assertIsInstance(df_result, pd.DataFrame)
@@ -2146,17 +2161,15 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         async with aiofiles.open(test_data_path, "rb") as f:
             payload = orjson.loads(await f.read())
 
-        with (
-            patch.object(self.fcst, "_solcast_rate_limit_ok", return_value=True),
-            aioresponses() as mocked,
-        ):
-            mocked.get(
-                re.compile(r"https://api\.solcast\.com\.au/.*"),
-                payload=payload,
-            )
-            df_weather = await self.fcst.get_weather_forecast(method="solcast")
-            # The incompatible cache was discarded and the forecast was fetched
-            self.assertEqual(sum(len(calls) for calls in mocked.requests.values()), 1)
+        with patch.object(self.fcst, "_solcast_rate_limit_ok", return_value=True):
+            async with _https_server("api.solcast.com.au") as server:
+                server.get(
+                    re.compile(r"https://api\.solcast\.com\.au/.*"),
+                    payload=payload,
+                )
+                df_weather = await self.fcst.get_weather_forecast(method="solcast")
+                # The incompatible cache was discarded and the forecast was fetched
+                self.assertEqual(len(server.requests), 1)
         self.assertFalse(cache_path.exists())
 
         # The incompatible cache must NOT be served verbatim: the refetched
@@ -2177,7 +2190,7 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         async with aiofiles.open(test_data_path, "rb") as f:
             data = orjson.loads(await f.read())
 
-        with aioresponses() as mocked:
+        async with _https_server("api.forecast.solar") as server:
             for i in range(len(self.plant_conf["pv_module_model"])):
                 get_url = (
                     "https://api.forecast.solar/estimate/"
@@ -2191,7 +2204,7 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
                     + "/"
                     + str(5)
                 )
-                mocked.get(get_url, payload=data)
+                server.get(get_url, payload=data)
                 df_weather_solarforecast = await self.fcst.get_weather_forecast(
                     method="solar.forecast"
                 )
@@ -2233,9 +2246,9 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         # Linear ramp: 100 W at 05:00 up to 1600 W at 20:00. A 15-minute slot between two
         # source hours must sit on the straight line between them.
         watts = {f"2026-08-22 {h:02d}:00:00": 100.0 * (h - 4) for h in range(5, 21)}
-        with aioresponses() as mocked:
+        async with _https_server("api.forecast.solar") as server:
             for _ in range(len(self.plant_conf["pv_module_model"])):
-                mocked.get(
+                server.get(
                     re.compile(r"https://api\.forecast\.solar/estimate/.*"),
                     payload={"result": {"watts": watts}},
                     repeat=True,
@@ -2270,8 +2283,8 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
             "2026-10-29 08:00:00": 364,
             "2026-10-29 08:30:00": 512,
         }
-        with aioresponses() as mocked:
-            mocked.get(
+        async with _https_server("api.forecast.solar") as server:
+            server.get(
                 re.compile(r"https://api\.forecast\.solar/estimate/.*"),
                 payload={"result": {"watts": watts}},
                 repeat=True,
@@ -2318,8 +2331,8 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
             "2026-08-22 13:00:00": 400,
             "2026-08-22 14:00:00": 500,
         }
-        with aioresponses() as mocked:
-            mocked.get(
+        async with _https_server("api.forecast.solar") as server:
+            server.get(
                 re.compile(r"https://api\.forecast\.solar/estimate/.*"),
                 payload={"result": {"watts": watts}},
                 repeat=True,
@@ -2384,8 +2397,8 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
             "2026-08-22 07:00:00": 600,
             "2026-08-22 08:00:00": 400,
         }
-        with aioresponses() as mocked:
-            mocked.get(
+        async with _https_server("api.forecast.solar") as server:
+            server.get(
                 re.compile(r"https://api\.forecast\.solar/estimate/.*"),
                 payload={"result": {"watts": watts}},
                 repeat=True,
@@ -2413,9 +2426,9 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         self.plant_conf["pv_module_model"] = ["module"] * n_plants
         self.plant_conf["surface_tilt"] = [30] * n_plants
         self.plant_conf["surface_azimuth"] = [180] * n_plants
-        with aioresponses() as mocked:
+        async with _https_server("api.forecast.solar") as server:
             for watts in watts_per_array:
-                mocked.get(
+                server.get(
                     re.compile(r"https://api\.forecast\.solar/estimate/.*"),
                     payload={"result": {"watts": watts}},
                 )
@@ -3829,23 +3842,32 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         # counter so the status-code assertions see a real request.
         self._isolate_solcast_counter_dir()
         # Test 429 (Too Many Requests)
-        with aioresponses() as mocked:
-            # We mock ANY URL starting with solcast
-            mocked.get(re.compile(r"https://api\.solcast\.com\.au/.*"), status=429)
+        async with _https_server("api.solcast.com.au") as server:
+            # We mock ANY URL starting with solcast. The body is a usable forecast, so only
+            # the status makes these replies fail.
+            server.get(
+                re.compile(r"https://api\.solcast\.com\.au/.*"),
+                status=429,
+                payload=self._three_period_payload(),
+            )
             res = await self.fcst.get_weather_forecast(method="solcast")
             self.assertFalse(res)
             self.assertEqual(
-                sum(len(v) for v in mocked.requests.values()),
+                len(server.requests),
                 1,
                 "a Solcast quota response must not be retried",
             )
         # Test 500 (Server Error)
-        with aioresponses() as mocked:
-            mocked.get(re.compile(r"https://api\.solcast\.com\.au/.*"), status=500)
+        async with _https_server("api.solcast.com.au") as server:
+            server.get(
+                re.compile(r"https://api\.solcast\.com\.au/.*"),
+                status=500,
+                payload=self._three_period_payload(),
+            )
             res = await self.fcst.get_weather_forecast(method="solcast")
             self.assertFalse(res)
             self.assertEqual(
-                sum(len(v) for v in mocked.requests.values()),
+                len(server.requests),
                 1,
                 "an HTTP error from Solcast must not be retried",
             )
@@ -3993,14 +4015,14 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
                 }
             ]
         }
-        with aioresponses() as mocked:
+        async with _https_server("api.solcast.com.au") as server:
             for rid in ("111111", "222222"):
-                mocked.get(
+                server.get(
                     f"https://api.solcast.com.au/rooftop_sites/{rid}/forecasts?hours=24",
                     payload=payload,
                 )
             res = await self.fcst.get_weather_forecast(method="solcast")
-            return res, len(mocked.requests)
+            return res, len(server.requests)
 
     # (initial reserved count, roof count) -> allowed?, final count, actual
     # HTTP requests. Covers 1/2-roof reservation, the 6+2->8 boundary, 7+2
@@ -4127,10 +4149,10 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
                 self.fcst.retrieve_hass_conf["solcast_api_key"] = "k"
                 self.fcst.retrieve_hass_conf["solcast_rooftop_id"] = bad
                 self._isolate_weather_cache_dir()  # never serve or remove a cache in the data dir
-                with aioresponses() as mocked:
+                async with _https_server("api.solcast.com.au") as server:
                     res = await self.fcst.get_weather_forecast(method="solcast")
                 self.assertFalse(res)
-                self.assertEqual(len(mocked.requests), 0)
+                self.assertEqual(len(server.requests), 0)
                 self.assertFalse(
                     self._solcast_counter_paths(),
                     "no quota counter file must be created",
@@ -4670,8 +4692,8 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
             self.fcst.optim_conf.pop("weather_forecast_pv_quantile_bias", None)
         else:
             self.fcst.optim_conf["weather_forecast_pv_quantile_bias"] = bias_value
-        with aioresponses() as mocked:
-            mocked.get(get_url, payload=payload)
+        async with _https_server("api.solcast.com.au") as server:
+            server.get(get_url, payload=payload)
             return await self.fcst.get_weather_forecast(method="solcast")
 
     # Test weather_forecast_pv_quantile_bias blending (Phase 1 — forecast side only)
