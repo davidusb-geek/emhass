@@ -2587,6 +2587,13 @@ async def _action_call_logged(action_name: str):
         await asyncio.to_thread(slot.close)
 
 
+def _saved_continual_publish(params: str) -> bool:
+    """Whether continual_publish is on in the saved configuration (params.json, as
+    _load_params returns it), whatever a request sets at runtime."""
+    saved = orjson.loads(params).get("retrieve_hass_conf") or {}
+    return bool(saved.get("continual_publish", False))
+
+
 async def _action_call_unlocked(action_name: str):
     """Existing action dispatch, called with the live-optimization slot if needed."""
     global continual_publish_thread
@@ -2649,16 +2656,21 @@ async def _action_call_unlocked(action_name: str):
     if not input_data_dict:
         return await make_response(await grab_log(action_str), 400)
 
-    # Handle Continual Publish Threading
+    # Handle Continual Publish Threading. The loop only starts when continual_publish
+    # is on in the saved configuration; a runtime false still skips it for this run.
     rh_handed_to_thread = False
-    if len(continual_publish_thread) == 0 and input_data_dict["retrieve_hass_conf"].get(
-        "continual_publish", False
-    ):
-        rh_handed_to_thread = True
-        continual_loop = app.add_background_task(
-            continual_publish, input_data_dict, entity_path, app.logger
-        )
-        continual_publish_thread.append(continual_loop)
+    if input_data_dict["retrieve_hass_conf"].get("continual_publish", False):
+        if not _saved_continual_publish(params):
+            app.logger.info(
+                "continual_publish is set for this run only: the background loop "
+                "starts only when it is enabled in the saved configuration"
+            )
+        elif len(continual_publish_thread) == 0:
+            rh_handed_to_thread = True
+            continual_loop = app.add_background_task(
+                continual_publish, input_data_dict, entity_path, app.logger
+            )
+            continual_publish_thread.append(continual_loop)
 
     # Execute Action
     try:
