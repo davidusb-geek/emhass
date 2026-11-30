@@ -14,7 +14,6 @@ import tempfile
 import unittest
 import unittest.mock
 from datetime import UTC, datetime
-from urllib.parse import quote
 
 import aiofiles
 import aiohttp
@@ -22,7 +21,6 @@ import numpy as np
 import orjson
 import pandas as pd
 import time_machine
-from aioresponses.core import normalize_url
 
 from emhass import forecast as forecast_module
 from emhass import utils
@@ -31,7 +29,6 @@ from emhass.forecast import Forecast
 from emhass.machine_learning_forecaster import MLForecaster
 from emhass.optimization import Optimization
 from emhass.retrieve_hass import RetrieveHass
-from tests.aioresponses_compat import aioresponses
 from tests.fixture_clock import fixture_clock
 from tests.http_test_server import HttpTestServer
 
@@ -58,6 +55,27 @@ async def _https_server(host):
     async with HttpTestServer(https=(host,)) as server:
         with server.intercept(forecast_module):
             yield server
+
+
+@contextlib.contextmanager
+def _get_outcomes(*outcomes):
+    """Fail chosen ``ClientSession.get`` calls before they are sent, and count every call.
+
+    One outcome per call, in order: an exception is raised, ``None`` lets the request
+    go to the test server, as does any call past the last outcome.
+    """
+    real_get = aiohttp.ClientSession.get
+    remaining = iter(outcomes)
+
+    def get(session, *args, **kwargs):
+        if (error := next(remaining, None)) is not None:
+            raise error
+        return real_get(session, *args, **kwargs)
+
+    with unittest.mock.patch.object(
+        aiohttp.ClientSession, "get", autospec=True, side_effect=get
+    ) as mocked_get:
+        yield mocked_get
 
 
 class TestForecast(unittest.IsolatedAsyncioTestCase):
@@ -371,6 +389,8 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         lat = self.retrieve_hass_conf["Latitude"]
         lon = self.retrieve_hass_conf["Longitude"]
         # The default 3-day horizon is requested; the query mirrors the production request.
+        # The test server records the URL decoded, so the time zone is written unencoded here
+        # (the production request percent-encodes it).
         get_url = (
             "https://api.open-meteo.com/v1/forecast?"
             + "latitude="
@@ -388,7 +408,7 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
             + "direct_normal_irradiance_instant"
             + "&forecast_days=3"
             + "&timezone="
-            + quote(str(self.fcst.time_zone), safe="")
+            + str(self.fcst.time_zone)
             + "&timeformat=unixtime"
         )
 
@@ -412,13 +432,13 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(list(tmp_data_path.iterdir()), [])
 
-        with aioresponses() as mocked:
-            mocked.get(get_url, payload=data)
+        async with _https_server("api.open-meteo.com") as server:
+            server.get(get_url, payload=data)
 
             # Test dataframe output from get weather forecast
             df_weather_openmeteo = await self.fcst.get_weather_forecast(method="open-meteo")
-            # The forecast came from the mocked request, not from a cached response
-            self.assertEqual(len(mocked.requests[("GET", normalize_url(get_url))]), 1)
+            # The forecast came from the served request, not from a cached response
+            self.assertEqual(len(server.requests), 1)
             self.assertTrue((tmp_data_path / "cached-open-meteo-forecast-b.json").is_file())
             self.assertFalse(df_weather_openmeteo.isna().any().any())
             self.assertIsInstance(df_weather_openmeteo, type(pd.DataFrame()))
@@ -480,7 +500,7 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(p_pv_forecast.index.tz, self.fcst.time_zone)
             self.assertEqual(len(df_weather_openmeteo), len(p_pv_forecast))
             # The second forecast is served from the temporary cache: still one request
-            self.assertEqual(len(mocked.requests[("GET", normalize_url(get_url))]), 1)
+            self.assertEqual(len(server.requests), 1)
 
         # None of those files was created, removed or modified
         self.assertEqual(self._sha256_files(repo_data_path, guarded), repo_digests_before)
@@ -1197,16 +1217,18 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         span = pd.date_range("2026-01-28", "2026-02-20 23:45", freq="15min", tz=tz)
         payload = self._covariates_payload([int(t.timestamp()) for t in span], [15.0] * len(span))
         with tempfile.TemporaryDirectory() as tmp_dir:
-            with (
-                patch.dict(self.fcst.emhass_conf, {"data_path": pathlib.Path(tmp_dir)}),
-                patch("emhass.forecast.replace_file", AsyncMock(side_effect=OSError("disk full"))),
-                aioresponses() as mocked,
-            ):
-                mocked.get(
+            async with _https_server("historical-forecast-api.open-meteo.com") as server:
+                server.get(
                     re.compile(r"^https://historical-forecast-api\.open-meteo\.com/"),
                     payload=payload,
                 )
-                with self.assertLogs(self.fcst.logger, level="WARNING") as logs:
+                with (
+                    patch.dict(self.fcst.emhass_conf, {"data_path": pathlib.Path(tmp_dir)}),
+                    patch(
+                        "emhass.forecast.replace_file", AsyncMock(side_effect=OSError("disk full"))
+                    ),
+                    self.assertLogs(self.fcst.logger, level="WARNING") as logs,
+                ):
                     result = await self.fcst._fetch_open_meteo_historical_covariates_json(
                         "2026-01-28", "2026-02-20"
                     )
@@ -1240,13 +1262,12 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         with unittest.mock.patch.object(forecast_module, "open_meteo_backoff_seconds", (0, 0, 0)):
             with tempfile.TemporaryDirectory() as tmp_dir:
                 with patch.dict(self.fcst.emhass_conf, {"data_path": pathlib.Path(tmp_dir)}):
-                    with aioresponses() as mocked:
-                        mocked.get(url_pattern, exception=aiohttp.ClientConnectionError("boom"))
-                        mocked.get(url_pattern, payload=payload)
-                        result = await self.fcst._fetch_open_meteo_covariates_json(1, 1)
-                        total_calls = sum(len(v) for v in mocked.requests.values())
+                    async with _https_server("api.open-meteo.com") as server:
+                        server.get(url_pattern, payload=payload)
+                        with _get_outcomes(aiohttp.ClientConnectionError("boom")) as get:
+                            result = await self.fcst._fetch_open_meteo_covariates_json(1, 1)
             self.assertEqual(result, payload)
-            self.assertEqual(total_calls, 2, "a successful attempt must not be fetched again")
+            self.assertEqual(get.call_count, 2, "a successful attempt must not be fetched again")
 
     async def test_covariate_http_error_is_not_retried(self):
         """A non-2xx covariate response is terminal. It is not a transport failure."""
@@ -1329,14 +1350,15 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
             captured["timeout"] = kwargs.get("timeout")
             return real_session(*args, **kwargs)
 
-        url_pattern = re.compile(r"https://api\.open-meteo\.com/.*")
+        timeouts = [TimeoutError()] * forecast_module.open_meteo_max_attempts
         with unittest.mock.patch.object(forecast_module, "open_meteo_backoff_seconds", (0, 0, 0)):
             with tempfile.TemporaryDirectory() as tmp_dir:
                 with patch.dict(self.fcst.emhass_conf, {"data_path": pathlib.Path(tmp_dir)}):
-                    with patch.object(aiohttp, "ClientSession", _capture_session):
-                        with aioresponses() as mocked:
-                            for _ in range(forecast_module.open_meteo_max_attempts):
-                                mocked.get(url_pattern, exception=TimeoutError())
+                    async with _https_server("api.open-meteo.com"):
+                        with (
+                            _get_outcomes(*timeouts),
+                            patch.object(aiohttp, "ClientSession", _capture_session),
+                        ):
                             result = await self.fcst._fetch_open_meteo_covariates_json(1, 1)
             self.assertIsNone(result)
             self.assertIsInstance(captured.get("timeout"), aiohttp.ClientTimeout)
@@ -2201,24 +2223,22 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         }
         self.fcst.retrieve_hass_conf["solcast_api_key"] = "123456"
         self.fcst.retrieve_hass_conf["solcast_rooftop_id"] = "123456"
-        with (
-            patch.object(self.fcst, "_solcast_rate_limit_ok", return_value=True),
-            aioresponses() as mocked,
-        ):
-            mocked.get(
-                re.compile(r"https://api\.solcast\.com\.au/.*"), payload=payload, repeat=True
-            )
-            first = await self.fcst.get_weather_forecast(method="solcast")
-            # signed as another kind: the tag does not match
-            cache_path.write_bytes(
-                state_files.dumps_signed(
-                    first, state_files.KIND_MLFORECASTER, self.fcst.emhass_conf
+        with patch.object(self.fcst, "_solcast_rate_limit_ok", return_value=True):
+            async with _https_server("api.solcast.com.au") as server:
+                server.get(
+                    re.compile(r"https://api\.solcast\.com\.au/.*"), payload=payload, repeat=True
                 )
-            )
-            for _ in range(4):
-                frame = await self.fcst.get_weather_forecast(method="solcast")
-                self.assertIsInstance(frame, pd.DataFrame)
-            calls = sum(len(c) for c in mocked.requests.values())
+                first = await self.fcst.get_weather_forecast(method="solcast")
+                # signed as another kind: the tag does not match
+                cache_path.write_bytes(
+                    state_files.dumps_signed(
+                        first, state_files.KIND_MLFORECASTER, self.fcst.emhass_conf
+                    )
+                )
+                for _ in range(4):
+                    frame = await self.fcst.get_weather_forecast(method="solcast")
+                    self.assertIsInstance(frame, pd.DataFrame)
+                calls = len(server.requests)
         # one call for the first run (no cache), one after the refusal, then the cache
         self.assertEqual(calls, 2)
         content = cache_path.read_bytes()
@@ -2678,34 +2698,32 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         with unittest.mock.patch.object(
             forecast_module, "forecast_solar_backoff_seconds", (0, 0, 0)
         ):
-            with aioresponses() as mocked:
-                mocked.get(url_pattern, payload=first)
-                mocked.get(url_pattern, exception=aiohttp.ClientConnectionError("boom"))
-                mocked.get(url_pattern, payload=second)
-                df_weather = await self.fcst._get_weather_solar_forecast(cache_path)
-                total_calls = sum(len(v) for v in mocked.requests.values())
+            async with _https_server("api.forecast.solar") as server:
+                server.get(url_pattern, payload=first)
+                server.get(url_pattern, payload=second)
+                error = aiohttp.ClientConnectionError("boom")
+                with _get_outcomes(None, error) as get:
+                    df_weather = await self.fcst._get_weather_solar_forecast(cache_path)
             self.assertIsInstance(df_weather, pd.DataFrame)
             # 100 from the first array plus 40 from the second, each counted once.
             self.assertAlmostEqual(df_weather.loc[ts, "yhat"], 140.0)
-            self.assertEqual(total_calls, 3)
+            self.assertEqual(get.call_count, 3)
 
     async def test_solar_forecast_transport_error_all_attempts_returns_false(self):
         """A forecast.solar outage returns False after retries and does not write the cache."""
         self._solar_forecast_plants(1)
         self.fcst.params["passed_data"]["weather_forecast_cache"] = True
-        url_pattern = re.compile(r"https://api\.forecast\.solar/estimate/.*")
         with unittest.mock.patch.object(
             forecast_module, "forecast_solar_backoff_seconds", (0, 0, 0)
         ):
             with tempfile.TemporaryDirectory() as tmp_dir:
                 cache_path = os.path.join(tmp_dir, "weather_forecast_data.pkl")
-                with aioresponses() as mocked:
-                    for _ in range(forecast_module.forecast_solar_max_attempts):
-                        mocked.get(url_pattern, exception=TimeoutError())
-                    res = await self.fcst._get_weather_solar_forecast(cache_path)
-                    total_calls = sum(len(v) for v in mocked.requests.values())
+                timeouts = [TimeoutError()] * forecast_module.forecast_solar_max_attempts
+                async with _https_server("api.forecast.solar"):
+                    with _get_outcomes(*timeouts) as get:
+                        res = await self.fcst._get_weather_solar_forecast(cache_path)
                 self.assertFalse(res)
-                self.assertEqual(total_calls, forecast_module.forecast_solar_max_attempts)
+                self.assertEqual(get.call_count, forecast_module.forecast_solar_max_attempts)
                 self.assertFalse(
                     os.path.exists(cache_path),
                     "a failed forecast.solar fetch must not be cached",
@@ -3376,10 +3394,10 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         self._isolate_weather_cache_dir(fcst)
         payload = self._openmeteo_unixtime_payload(await self._load_openmeteo_mock_payload())
         open_meteo_url = re.compile(r"^https://api\.open-meteo\.com/v1/forecast\?")
-        with aioresponses() as mocked:
-            mocked.get(open_meteo_url, payload=payload)
+        async with _https_server("api.open-meteo.com") as server:
+            server.get(open_meteo_url, payload=payload)
             p_pv_forecast = await fcst.get_weather_forecast()
-        self.assertEqual(sum(len(calls) for calls in mocked.requests.values()), 1)
+        self.assertEqual(len(server.requests), 1)
         df_input_data.index = p_pv_forecast.index
         df_input_data.index.freq = rh.df_final.index.freq
         # Get load cost forecast with list, check values from output
@@ -3949,18 +3967,17 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         }
         url_pattern = re.compile(r"https://api\.solcast\.com\.au/.*")
         with unittest.mock.patch.object(forecast_module, "solcast_backoff_seconds", (0, 0, 0)):
-            with aioresponses() as mocked:
-                mocked.get(url_pattern, exception=aiohttp.ClientConnectionError("boom"))
-                mocked.get(url_pattern, exception=aiohttp.ClientConnectionError("boom"))
-                mocked.get(url_pattern, payload=payload)
-                res = await self.fcst.get_weather_forecast(method="solcast")
-                total_calls = sum(len(v) for v in mocked.requests.values())
+            async with _https_server("api.solcast.com.au") as server:
+                server.get(url_pattern, payload=payload)
+                errors = [aiohttp.ClientConnectionError("boom") for _ in range(2)]
+                with _get_outcomes(*errors) as get:
+                    res = await self.fcst.get_weather_forecast(method="solcast")
             self.assertIsInstance(res, pd.DataFrame)
             self.assertIn("yhat", res.columns)
             self.assertGreater(
                 res.loc[mid, "yhat"], 0, "successful response must contribute nonzero yhat"
             )
-            self.assertEqual(total_calls, forecast_module.solcast_max_attempts)
+            self.assertEqual(get.call_count, forecast_module.solcast_max_attempts)
             # One reservation up front, plus one per retry before the success.
             self.assertEqual(self._read_solcast_counter(), forecast_module.solcast_max_attempts)
 
@@ -3969,29 +3986,25 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         self._solcast_retry_setup()
         # The live fetch reserves the 8th call. The retry does not fit.
         self.assertTrue(self.fcst._solcast_rate_limit_ok(required_calls=7))
-        url_pattern = re.compile(r"https://api\.solcast\.com\.au/.*")
         with unittest.mock.patch.object(forecast_module, "solcast_backoff_seconds", (0, 0, 0)):
-            with aioresponses() as mocked:
-                mocked.get(url_pattern, exception=aiohttp.ClientConnectionError("boom"))
-                mocked.get(url_pattern, payload={"forecasts": []})
-                res = await self.fcst.get_weather_forecast(method="solcast")
-                total_calls = sum(len(v) for v in mocked.requests.values())
+            async with _https_server("api.solcast.com.au"):
+                # No response is declared: a retry that is sent fails the block.
+                with _get_outcomes(aiohttp.ClientConnectionError("boom")) as get:
+                    res = await self.fcst.get_weather_forecast(method="solcast")
             self.assertFalse(res)
-            self.assertEqual(total_calls, 1)
+            self.assertEqual(get.call_count, 1)
             self.assertEqual(self._read_solcast_counter(), 8)
 
     async def test_solcast_transport_error_all_attempts_returns_false(self):
         """Every transport attempt failing returns False so callers follow the failure path."""
         self._solcast_retry_setup()
-        url_pattern = re.compile(r"https://api\.solcast\.com\.au/.*")
         with unittest.mock.patch.object(forecast_module, "solcast_backoff_seconds", (0, 0, 0)):
-            with aioresponses() as mocked:
-                for _ in range(forecast_module.solcast_max_attempts):
-                    mocked.get(url_pattern, exception=TimeoutError())
-                res = await self.fcst.get_weather_forecast(method="solcast")
-                total_calls = sum(len(v) for v in mocked.requests.values())
+            timeouts = [TimeoutError()] * forecast_module.solcast_max_attempts
+            async with _https_server("api.solcast.com.au"):
+                with _get_outcomes(*timeouts) as get:
+                    res = await self.fcst.get_weather_forecast(method="solcast")
             self.assertFalse(res)
-            self.assertEqual(total_calls, forecast_module.solcast_max_attempts)
+            self.assertEqual(get.call_count, forecast_module.solcast_max_attempts)
             self.assertEqual(self._read_solcast_counter(), forecast_module.solcast_max_attempts)
 
     # --- Multi-rooftop Solcast quota accounting + UTC quota day ---
@@ -4222,14 +4235,16 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
                 self.fcst.retrieve_hass_conf["solcast_api_key"] = "k"
                 self.fcst.retrieve_hass_conf["solcast_rooftop_id"] = bad
                 self._isolate_weather_cache_dir()  # never serve or remove a cache in the data dir
-                with (
-                    self.assertLogs(self.fcst.logger, level="ERROR") as logs,
-                    aioresponses() as mocked,
-                ):
-                    mocked.get(re.compile(r"https://api\.solcast\.com\.au/.*"), status=500)
-                    res = await self.fcst.get_weather_forecast(method="solcast")
+                async with _https_server("api.solcast.com.au") as server:
+                    server.get(
+                        re.compile(r"https://api\.solcast\.com\.au/.*"),
+                        status=500,
+                        payload={"error": "unexpected request"},
+                    )
+                    with self.assertLogs(self.fcst.logger, level="ERROR") as logs:
+                        res = await self.fcst.get_weather_forecast(method="solcast")
                 self.assertFalse(res)
-                self.assertEqual(len(mocked.requests), 0)
+                self.assertEqual(len(server.requests), 0)
                 self.assertFalse(
                     self._solcast_counter_paths(),
                     "no quota counter file must be created",
@@ -4357,12 +4372,12 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
                 self.fcst, "cloud_cover_to_irradiance", wraps=self.fcst.cloud_cover_to_irradiance
             )
         )
-        with aioresponses() as mocked:
-            mocked.get(re.compile(r"https://api\.open-meteo\.com/.*"), payload=data)
+        async with _https_server("api.open-meteo.com") as server:
+            server.get(re.compile(r"https://api\.open-meteo\.com/.*"), payload=data)
             # Call with legacy=True
             df = await self.fcst.get_weather_forecast(method="open-meteo", use_legacy_pvlib=True)
-            # The forecast came from the mocked request, not from a cached response
-            self.assertEqual(sum(len(calls) for calls in mocked.requests.values()), 1)
+            # The forecast came from the served request, not from a cached response
+            self.assertEqual(len(server.requests), 1)
             # The legacy branch estimated the irradiance from the cloud cover
             irradiance.assert_called_once()
             self.assertIsInstance(df, pd.DataFrame)
@@ -4480,20 +4495,18 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         url_pattern = re.compile(r"https://api\.open-meteo\.com/.*")
         # Patch the backoff to zero so the test does not actually sleep.
         with unittest.mock.patch.object(forecast_module, "open_meteo_backoff_seconds", (0, 0, 0)):
-            with aioresponses() as mocked:
+            async with _https_server("api.open-meteo.com") as server:
                 # Two transient failures (a 504 then a connection error), then success.
-                mocked.get(url_pattern, status=504)
-                mocked.get(url_pattern, exception=aiohttp.ClientConnectionError("boom"))
-                mocked.get(url_pattern, payload=payload)
-                result = await self.fcst.get_cached_open_meteo_forecast_json()
+                # The 504 has a JSON body, so only its status marks it as a failure.
+                server.get(url_pattern, status=504, payload={"reason": "gateway"})
+                server.get(url_pattern, payload=payload)
+                with _get_outcomes(None, aiohttp.ClientConnectionError("boom")) as get:
+                    result = await self.fcst.get_cached_open_meteo_forecast_json()
             # The successful third attempt must return the payload...
             self.assertIsInstance(result, dict)
             self.assertIn("minutely_15", result)
             # ...and it must have been retried exactly three times.
-            requests_made = [k for k in mocked.requests if k[0] == "GET"]
-            total_calls = sum(len(v) for v in mocked.requests.values())
-            self.assertEqual(total_calls, 3, "Cold start must retry up to 3 times")
-            self.assertTrue(requests_made, "Open-Meteo GET should have been issued")
+            self.assertEqual(get.call_count, 3, "Cold start must retry up to 3 times")
             # The freshly fetched data must be persisted to the cache file, and
             # the persisted content must round-trip to the same payload (proving
             # we wrote complete, valid JSON rather than a partial/corrupt file).
@@ -4508,14 +4521,13 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         json_path = self._isolate_weather_cache_dir() / "cached-open-meteo-forecast-b.json"
         url_pattern = re.compile(r"https://api\.open-meteo\.com/.*")
         with unittest.mock.patch.object(forecast_module, "open_meteo_backoff_seconds", (0, 0, 0)):
-            with aioresponses() as mocked:
+            async with _https_server("api.open-meteo.com") as server:
                 for _ in range(forecast_module.open_meteo_max_attempts):
-                    mocked.get(url_pattern, status=502)
+                    server.get(url_pattern, status=502, payload={"reason": "gateway"})
                 result = await self.fcst.get_cached_open_meteo_forecast_json()
-                total_calls = sum(len(v) for v in mocked.requests.values())
             # No cache + all attempts failed -> None, and nothing written to disk.
             self.assertIsNone(result)
-            self.assertEqual(total_calls, forecast_module.open_meteo_max_attempts)
+            self.assertEqual(len(server.requests), forecast_module.open_meteo_max_attempts)
             self.assertFalse(
                 os.path.exists(json_path),
                 "Failed cold-start fetch must not create a cache file",
@@ -4539,17 +4551,18 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         # Guard against accidental sleeping: any retry would be a test failure,
         # but zero the backoff regardless so a regression cannot stall the suite.
         with unittest.mock.patch.object(forecast_module, "open_meteo_backoff_seconds", (0, 0, 0)):
-            with aioresponses() as mocked:
-                # Only register a SINGLE failing response.  If the code retried,
-                # the second attempt would raise (no mock left) and the test fails.
-                mocked.get(url_pattern, status=504)
+            async with _https_server("api.open-meteo.com") as server:
+                # Only declare a SINGLE failing response.  If the code retried,
+                # the second attempt would find none and the test fails.
+                server.get(url_pattern, status=504, payload={"reason": "gateway"})
                 # max_age=0 forces a refresh attempt while the cache is on disk.
                 result = await self.fcst.get_cached_open_meteo_forecast_json(max_age=0)
-                total_calls = sum(len(v) for v in mocked.requests.values())
             # Fell back to the cached payload (a dict), exactly one attempt made.
             self.assertIsInstance(result, dict)
             self.assertIn("minutely_15", result)
-            self.assertEqual(total_calls, 1, "A present cache must NOT trigger retries on failure")
+            self.assertEqual(
+                len(server.requests), 1, "A present cache must NOT trigger retries on failure"
+            )
             # The cache file must be untouched (never overwritten on failure).
             async with aiofiles.open(json_path) as json_file:
                 self.assertEqual(await json_file.read(), cache_content)
@@ -4575,13 +4588,14 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
             captured["timeout"] = kwargs.get("timeout")
             return real_session(*args, **kwargs)
 
-        url_pattern = re.compile(r"https://api\.open-meteo\.com/.*")
+        # Simulate a hanging request that aiohttp surfaces as a timeout.
+        timeouts = [TimeoutError()] * forecast_module.open_meteo_max_attempts
         with unittest.mock.patch.object(forecast_module, "open_meteo_backoff_seconds", (0, 0, 0)):
-            with unittest.mock.patch.object(aiohttp, "ClientSession", _capture_session):
-                with aioresponses() as mocked:
-                    # Simulate a hanging request that aiohttp surfaces as a timeout.
-                    for _ in range(forecast_module.open_meteo_max_attempts):
-                        mocked.get(url_pattern, exception=TimeoutError())
+            async with _https_server("api.open-meteo.com"):
+                with (
+                    _get_outcomes(*timeouts),
+                    unittest.mock.patch.object(aiohttp, "ClientSession", _capture_session),
+                ):
                     result = await self.fcst.get_cached_open_meteo_forecast_json()
             # The timeout is handled gracefully (no cache -> None after retries).
             self.assertIsNone(result)
