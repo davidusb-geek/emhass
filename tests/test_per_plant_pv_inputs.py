@@ -19,7 +19,6 @@ import pandas as pd
 
 from emhass import utils
 from tests import test_forecast_validity_contract as validity
-from tests.aioresponses_compat import aioresponses
 from tests.test_per_plant_pv import PerPlantBase, logger
 
 TZ = "Europe/Paris"
@@ -896,9 +895,7 @@ class TestSolcastRooftopCount(MultiInverterBase):
 
     async def fetch(self, roof_ids):
         self.fcst.retrieve_hass_conf["solcast_rooftop_id"] = roof_ids
-        with aioresponses() as mocked:
-            result = await self.fcst.get_weather_forecast(method="solcast")
-            return result, mocked
+        return await self.fcst.get_weather_forecast(method="solcast")
 
     async def test_a_count_that_differs_from_the_plants_is_an_error_before_any_request(self):
         self.set_inverters(2, [0, 1])
@@ -906,9 +903,9 @@ class TestSolcastRooftopCount(MultiInverterBase):
         for roof_ids in ("a,b,c", "a", "a b c d"):
             with self.subTest(roof_ids=roof_ids):
                 with self.assertLogs(logger, level="ERROR") as captured:
-                    result, mocked = await self.fetch(roof_ids)
+                    result = await self.fetch(roof_ids)
                 self.assertIs(result, False)
-                self.assertEqual(mocked.requests, {})
+                self.assertEqual(self.server.requests, [])
                 self.fcst._solcast_rate_limit_ok.assert_not_called()
                 text = "\n".join(captured.output)
                 self.assertIn("solcast_rooftop_id", text)
@@ -920,10 +917,9 @@ class TestSolcastRooftopCount(MultiInverterBase):
         self.fcst.retrieve_hass_conf["solcast_rooftop_id"] = "a,b"
         self.write_cache(self.cache_frame({"yhat": 30.0, "yhat_plant0": 10.0, "yhat_plant1": 20.0}))
         before = self.cache_path.read_bytes()
-        with aioresponses() as mocked:
-            with self.assertLogs(logger, level="ERROR") as captured:
-                result = await self.fcst.get_weather_forecast(method="solcast")
-            self.assertEqual(mocked.requests, {})
+        with self.assertLogs(logger, level="ERROR") as captured:
+            result = await self.fcst.get_weather_forecast(method="solcast")
+        self.assertEqual(self.server.requests, [])
         self.assertIs(result, False)
         self.assertEqual(self.cache_path.read_bytes(), before)
         assert_error_says(
@@ -949,10 +945,9 @@ class TestSolcastRooftopCount(MultiInverterBase):
         )
         before = self.cache_path.read_bytes()
         self.fcst._solcast_rate_limit_ok = unittest.mock.Mock(return_value=True)
-        with aioresponses() as mocked:
-            with self.assertLogs(logger, level="ERROR") as captured:
-                result = await self.fcst.get_weather_forecast(method="solcast")
-            self.assertEqual(mocked.requests, {})
+        with self.assertLogs(logger, level="ERROR") as captured:
+            result = await self.fcst.get_weather_forecast(method="solcast")
+        self.assertEqual(self.server.requests, [])
         self.assertIs(result, False)
         self.fcst._solcast_rate_limit_ok.assert_not_called()
         self.assertTrue(self.cache_path.exists(), "the check must not drop the cache")
@@ -965,9 +960,8 @@ class TestSolcastRooftopCount(MultiInverterBase):
         self.set_inverters(2, [0, 1])
         self.fcst.retrieve_hass_conf["solcast_rooftop_id"] = "a,b"
         self.write_cache(self.cache_frame({"yhat": 30.0, "yhat_plant0": 10.0, "yhat_plant1": 20.0}))
-        with aioresponses() as mocked:
-            frame = await self.fcst.get_weather_forecast(method="solcast")
-            self.assertEqual(mocked.requests, {})
+        frame = await self.fcst.get_weather_forecast(method="solcast")
+        self.assertEqual(self.server.requests, [])
         self.assertIsNot(frame, False)
         self.assertIn("yhat_plant1", frame.columns)
 
@@ -976,9 +970,8 @@ class TestSolcastRooftopCount(MultiInverterBase):
         self.set_inverters(1, [0, 1])
         self.fcst.retrieve_hass_conf["solcast_rooftop_id"] = "a,b,c"
         self.write_cache(self.cache_frame({"yhat": 30.0}))
-        with aioresponses() as mocked:
-            frame = await self.fcst.get_weather_forecast(method="solcast")
-            self.assertEqual(mocked.requests, {})
+        frame = await self.fcst.get_weather_forecast(method="solcast")
+        self.assertEqual(self.server.requests, [])
         self.assertIsNot(frame, False)
         self.assertIsNotNone(frame)
 
@@ -1008,9 +1001,9 @@ class TestSolcastRooftopCount(MultiInverterBase):
         self.plant_conf["pv_module_model"] = self.plant_conf["pv_module_model"][0]
         self.set_inverters(2, [0])
         with self.assertLogs(logger, level="ERROR") as captured:
-            result, mocked = await self.fetch("a,b")
+            result = await self.fetch("a,b")
         self.assertIs(result, False)
-        self.assertEqual(mocked.requests, {})
+        self.assertEqual(self.server.requests, [])
         assert_error_says(self, captured, "solcast_rooftop_id")
 
 
