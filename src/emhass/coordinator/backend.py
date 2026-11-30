@@ -1102,6 +1102,10 @@ def _write_remote_commits(
             try:
                 try:
                     current = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+                    if not isinstance(current, dict):
+                        # a list, or any other root, is not a record of commits:
+                        # kept aside, as JSON that is not a record is
+                        raise ValueError("not a record of commits")
                 except ValueError:
                     # not JSON, so it never will be: kept aside for diagnosis, and
                     # a new record started (else no commit would be recorded again)

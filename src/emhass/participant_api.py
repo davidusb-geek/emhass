@@ -428,13 +428,18 @@ async def _publish(
             logger.error(
                 f"participant_api: publishing the committed plan failed: {error_type(exc)}"
             )
-        if out is None or refused:
+        # a time budget that ran out leaves entities unposted, without a
+        # refusal: Home Assistant may still hold the plan from before them
+        unposted = (
+            out.attrs.get("entities_not_posted", 0) if isinstance(out, pd.DataFrame) else 0
+        )
+        if out is None or refused or unposted:
             # Home Assistant has no transaction: what was published before the
             # failure stays, until this EMHASS publishes again.
             why = (
                 f"Home Assistant did not take {', '.join(refused)}"
                 if refused
-                else "publishing failed"
+                else "publishing failed or the time budget ran out"
             )
             if not posted:
                 return "refused", f"{why}; nothing was published"
@@ -1140,22 +1145,57 @@ def _horizon_live(record: dict) -> bool:
     return pd.Timestamp.now(tz="UTC") < end
 
 
+def _ran_whole_before(log, commit_id: str):
+    """The latest accepted or partial plan before `commit_id` that was not cut
+    off before it published. What Home Assistant holds when `commit_id` never
+    published. None when none did, or when `commit_id` is not in the log."""
+    before = []
+    found = False
+    for r in log.records():
+        if r.get("commit_id") == commit_id:
+            found = True
+            break
+        before.append(r)
+    if not found:
+        return None
+    for r in reversed(before):
+        if (
+            r.get("state") in ("accepted", "partial")
+            and not r.get("interrupted")
+            and not r.get("superseded")
+        ):
+            return r
+    return None
+
+
 def _known_active_commit(emhass_conf: dict, log, stepper: PlanStepper):
     """_active_commit, or CommitUnknown while a commit that may run is not
     known (its plan not read back, or lost from its record) and its plan still
     covers now: a coordinator then holds what it saved of this remote, never
-    takes it for one that runs nothing. Once its plan is over, Home Assistant
-    holds its last value, and that is no reason to keep a coordinator out."""
+    takes it for one that runs nothing.
+
+    A commit still interrupted was cut off before a publish was confirmed.
+    That is not settled by its horizon ending: while the horizon is live the
+    answer is unknown, and once it is over the commit is not reported as the
+    held plan (Home Assistant never got it). The plan that ran whole before
+    it is reported instead, or none, so a replacement commit is not blocked
+    and this one is not carried. A plan that was published is still reported
+    after its horizon: that is the value Home Assistant holds."""
     from emhass.coordinator.remote import CommitUnknown
 
     # pending sampled before the record too: a resume that follows the commit
     # and ends between the two reads would otherwise read as "runs none"
     pending = resume_pending(emhass_conf)
     record = _active_commit(log, stepper, emhass_conf["data_path"])
-    if record is not None and record.get("interrupted") and _horizon_live(record):
+    if record is not None and record.get("interrupted"):
         # resumed after a stop, but not yet published again: Home Assistant may
-        # still hold the plan before it
-        raise CommitUnknown("what it runs cannot be told now: its plan is not published again yet")
+        # still hold the plan before it. Not known while the horizon is live;
+        # not this plan once it is over.
+        if _horizon_live(record):
+            raise CommitUnknown(
+                "what it runs cannot be told now: its plan is not published again yet"
+            )
+        return _ran_whole_before(log, record["commit_id"])
     if record is not None and record.get("plan_lost"):
         if _horizon_live(record):
             raise CommitUnknown("what it runs cannot be told now: its record has lost its plan")
@@ -1177,10 +1217,13 @@ def _known_active_commit(emhass_conf: dict, log, stepper: PlanStepper):
                 raise CommitUnknown(
                     "what it runs cannot be told now: its committed plan is not read back"
                 )
-            # its plan is over: reported as its record has it (its plan file is
-            # only needed to step it), so a coordinator holds its final value
-            # (or held_slot) - its best knowledge of what Home Assistant holds,
-            # not "runs none"
+            if last.get("interrupted"):
+                # never confirmed published: not the held plan, horizon or not
+                return _ran_whole_before(log, last["commit_id"])
+            # published, and its plan is over: reported as its record has it
+            # (its plan file is only needed to step it), so a coordinator holds
+            # its final value (or held_slot) - what Home Assistant holds, not
+            # "runs none"
             return last
     return record
 

@@ -5189,6 +5189,12 @@ def test_a_corrupt_commit_file_is_kept_aside_and_recorded_anew(tmp_path):
     assert json.loads(path.read_text()) == {"shed": {"state": "committed"}}
     aside = list(tmp_path.glob("coordinator_remote_commits.json.corrupt-*"))
     assert len(aside) == 1 and aside[0].read_text() == '{"garage": {"state": "committed"'
+    # a list at the root is JSON, and not a record of commits: kept aside too
+    path.write_text("[]")
+    backend._write_remote_commits(opt, {"shed": {"state": "committed"}})
+    assert json.loads(path.read_text()) == {"shed": {"state": "committed"}}
+    aside = list(tmp_path.glob("coordinator_remote_commits.json.corrupt-*"))
+    assert len(aside) == 2 and "[]" in {a.read_text() for a in aside}
 
 
 def test_a_participants_commit_log_is_never_written_over_when_unreadable(tmp_path, monkeypatch):
@@ -6474,6 +6480,78 @@ def test_a_resumed_commit_is_unknown_until_it_is_published_again(tmp_path, monke
     assert participant_api._known_active_commit(conf, log, stepper)["commit_id"] == "c1"
 
 
+def _ended_horizon():
+    """A horizon of two slots that ended an hour ago."""
+    start = pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=2)
+    return {"step_minutes": 30.0, "slots": 2, "start": start.isoformat()}
+
+
+def test_an_interrupted_commit_past_its_horizon_is_not_the_held_plan(tmp_path, monkeypatch):
+    """A commit cut off before it published, its horizon over: not reported as
+    what runs (Home Assistant never got it), so a coordinator does not carry
+    it. The plan that ran whole before it is reported, and with none before
+    it the answer is none: a replacement commit is not blocked by 503. A plan
+    that did publish is still reported after its horizon."""
+    import types
+
+    from emhass.coordinator import backend
+    from emhass.coordinator.remote import CommitLog, commit_view
+
+    conf = {"data_path": str(tmp_path)}
+    horizon = _ended_horizon()
+    log = CommitLog()
+    log.begin("a", [2.0, 2.0], horizon)
+    assert log.started("a")
+    log.end("a", "accepted", "")
+    log.begin("b", [7.0, 9.0], horizon)
+    assert log.started("b")
+    log.end("b", "partial", "EMHASS stopped while it was publishing this plan", {"interrupted": True})
+    stepper = participant_api.PlanStepper()
+    stepper.following, stepper.resumed = "b", b"key"
+    monkeypatch.setattr(participant_api, "plan_stepper", lambda c: stepper)
+    monkeypatch.setattr(participant_api, "_active_commit", lambda *a: log.get("b"))
+    held = participant_api._known_active_commit(conf, log, stepper)
+    assert held["commit_id"] == "a" and held["plan_kw"] == [2.0, 2.0]
+    url = "http://garage:5000/participant"
+    rp = types.SimpleNamespace(
+        key="garage",
+        url=url,
+        active_commit=commit_view(held),
+        features=["plan_steps"],
+        max_power_kw=10.0,
+    )
+    # a window after the plan ended: Home Assistant keeps the last published value
+    window = _at((pd.Timestamp(horizon["start"]) + pd.Timedelta(hours=2)).isoformat(), 2)
+    saved, running = {}, {}
+    backend._heard(mock.MagicMock(fed_dry_run=True), running, saved, rp, window)
+    assert saved["garage"]["commit_id"] == "a" and saved["garage"]["plan_kw"] == [2.0, 2.0]
+    assert running["garage"].tolist() == [2.0, 2.0]  # the plan that was published, not b's 9
+
+    # nothing ran whole before it: not reported, and not a 503
+    only = CommitLog()
+    only.begin("b", [7.0, 9.0], horizon)
+    assert only.started("b")
+    only.end("b", "partial", "", {"interrupted": True})
+    monkeypatch.setattr(participant_api, "_active_commit", lambda *a: only.get("b"))
+    assert participant_api._known_active_commit(conf, only, stepper) is None
+
+    # its plan file cannot be read, and the commit was never confirmed published
+    stepper.resumed = None
+    monkeypatch.setattr(participant_api, "_active_commit", lambda *a: None)
+    assert participant_api._known_active_commit(conf, only, stepper) is None
+    monkeypatch.setattr(participant_api, "_active_commit", lambda *a: log.get("b"))
+    stepper.resumed = b"key"
+    assert participant_api._known_active_commit(conf, log, stepper)["commit_id"] == "a"
+
+    # a plan that did publish is still the held plan after its horizon
+    published = CommitLog()
+    published.begin("a", [2.0, 2.0], horizon)
+    assert published.started("a")
+    published.end("a", "accepted", "")
+    monkeypatch.setattr(participant_api, "_active_commit", lambda *a: published.get("a"))
+    assert participant_api._known_active_commit(conf, published, stepper)["commit_id"] == "a"
+
+
 @pytest.mark.parametrize("slots", [4, 1])  # 1: its current slot is its last
 def test_a_settle_that_cannot_be_saved_is_tried_again_within_its_slot(data_path, slots):
     """on_published returning False (its record not saved) is called again
@@ -6615,6 +6693,20 @@ def test_publish_reports_the_row_publish_data_returned(data_path, monkeypatch):
     row_at = []
     out = asyncio.run(pa._publish(case.ec, case.params, case.res, logger, row_at=row_at))
     assert out[0] == "refused" and row_at == []
+    # the time budget ran out after a post: the row came back, entities were
+    # not all posted, and that is not an accepted publish
+    late = case.res.iloc[[2]]
+    late.attrs["entities_not_posted"] = 3
+    rh.post_data = mock.AsyncMock(return_value=mock.Mock(ok=True))
+
+    async def budget_ran_out(idd, *a, **k):
+        await idd["rh"].post_data()
+        return late
+
+    monkeypatch.setattr(pa, "publish_data", budget_ran_out)
+    row_at = []
+    out = asyncio.run(pa._publish(case.ec, case.params, case.res, logger, row_at=row_at))
+    assert out[0] == "partial" and row_at == []
 
 
 def test_a_settle_never_holds_up_the_next_slots_publish(data_path):
