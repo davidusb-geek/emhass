@@ -559,11 +559,14 @@ class PlanStepper:
 
         def settle_within(slot_end: pd.Timestamp) -> None:
             # a settle not saved is tried again within its slot, less and less
-            # often, so one in the plan's final slot is not left undone
+            # often, but never waiting past half the time left: tried until
+            # shortly before the slot ends (two retries' time, kept clear for
+            # the next publish), so one in the plan's final slot, or a store
+            # that recovers late in it, is not left undone
             delay = self.RETRY_S
             while first["pending"]:
                 left = (slot_end - pd.Timestamp.now(tz="UTC")).total_seconds()
-                if left <= delay or wake.wait(delay):
+                if left <= 2 * self.RETRY_S or wake.wait(min(delay, left / 2)):
                     return
                 settle()
                 delay = min(2 * delay, max(self.RETRY_S, step.total_seconds() / 4))

@@ -6652,6 +6652,48 @@ def test_a_settle_never_holds_up_the_next_slots_publish(data_path):
     assert second.is_set() and pubs[1] >= nxt  # the next slot, after its boundary
 
 
+def test_a_settle_is_tried_again_late_in_its_slot(data_path):
+    """Its backoff grown longer than the slot's time left, a settle still
+    not saved is tried again before the slot ends (a store that recovers
+    late in the slot), never by publishing again."""
+    from emhass.participant_api import PlanStepper
+
+    case, stamp = _stepping_now(data_path)
+    nxt = pd.Timestamp.now(tz="UTC") + pd.Timedelta(seconds=5)
+    case.res.index = pd.date_range(nxt - pd.Timedelta("30min"), periods=4, freq="30min")
+    stepper = PlanStepper()
+    stepper.RETRY_S = 0.5  # backoff 0.5, 1, 2, 4 s: longer than what is left
+    pubs, calls, done = [], [], threading.Event()
+
+    def publish(*a):
+        pubs.append(pd.Timestamp.now(tz="UTC"))
+        return "accepted", ""
+
+    def settle():
+        calls.append(pd.Timestamp.now(tz="UTC"))
+        if len(calls) >= 5:  # the store recovers late in the slot
+            done.set()
+            return True
+        return False
+
+    stepper.follow(
+        "a",
+        stamp,
+        case.ec,
+        case.params,
+        case.res,
+        logger,
+        publish=publish,
+        now_first=True,
+        on_published=settle,
+    )
+    done.wait(6)
+    stepper.stop()
+    assert stepper.join(5)
+    assert done.is_set() and calls[4] < nxt  # within the slot
+    assert len(pubs) == 1 or pubs[1] >= nxt  # not published again for it
+
+
 def test_a_service_that_cannot_be_started_is_logged_out_of_the_action_log(data_path, monkeypatch):
     """The participant API's own start-up failure is logged through its child
     logger, so it never reaches the action log."""
