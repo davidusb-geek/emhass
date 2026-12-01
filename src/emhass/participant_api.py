@@ -66,7 +66,12 @@ async def read_params(emhass_conf: dict) -> dict | None:
     """The configuration EMHASS runs with (params.pkl), or None if there is none.
 
     Raises ConfigUnreadable when the file exists but cannot be read, so a
-    corrupt save is not reported as the participant API being off."""
+    corrupt save is not reported as the participant API being off. Read in a
+    thread: a stalled data volume never blocks the web server's event loop."""
+    return await asyncio.to_thread(_read_params_now, emhass_conf)
+
+
+def _read_params_now(emhass_conf: dict) -> dict | None:
     path = pathlib.Path(emhass_conf["data_path"]) / PARAMS_FILE
     if not path.exists():
         return None
@@ -371,24 +376,31 @@ async def _publish(
     logger: logging.Logger,
     get_data_from_file: bool = False,
     published=None,
+    row_at: list | None = None,
 ) -> tuple[str, str]:
     """Publish `res`'s value for the current slot to Home Assistant, under
     `participant_api.publish_prefix`, as publish-data does; then, if given,
     `await published(input_data_dict)`. Returns (state, reason): "accepted";
-    "refused", nothing published; "partial", published part way."""
+    "refused", nothing published; "partial", published part way. `row_at`,
+    if given, gets the time of the row publish-data posted (its own clock
+    picks it)."""
     conf = params["optim_conf"].get("participant_api") or {}
     runtime = {"publish_prefix": str(conf.get("publish_prefix", ""))}
     passed = copy.deepcopy(params)
     passed["passed_data"] = runtime
-    idd = await set_input_data_dict(
-        emhass_conf,
-        params["optim_conf"].get("costfun", "profit"),
-        orjson.dumps(passed).decode(),
-        orjson.dumps(runtime).decode(),
-        "publish-data",
-        logger,
-        get_data_from_file=get_data_from_file,
-    )
+    try:
+        idd = await set_input_data_dict(
+            emhass_conf,
+            params["optim_conf"].get("costfun", "profit"),
+            orjson.dumps(passed).decode(),
+            orjson.dumps(runtime).decode(),
+            "publish-data",
+            logger,
+            get_data_from_file=get_data_from_file,
+        )
+    except Exception as exc:  # noqa: BLE001 - before any post: nothing published
+        logger.warning(f"participant_api: the publish could not be set up ({exc})")
+        return "refused", f"EMHASS could not set up the publish ({type(exc).__name__})"
     if not idd:
         return "refused", "EMHASS could not build its inputs to publish"
     # publish_data logs an entity Home Assistant did not take and goes on; a
@@ -416,17 +428,22 @@ async def _publish(
             logger.error(
                 f"participant_api: publishing the committed plan failed: {error_type(exc)}"
             )
-        if out is None or refused:
+        # a time budget that ran out leaves entities unposted, without a
+        # refusal: Home Assistant may still hold the plan from before them
+        unposted = out.attrs.get("entities_not_posted", 0) if isinstance(out, pd.DataFrame) else 0
+        if out is None or refused or unposted:
             # Home Assistant has no transaction: what was published before the
             # failure stays, until this EMHASS publishes again.
             why = (
                 f"Home Assistant did not take {', '.join(refused)}"
                 if refused
-                else "publishing failed"
+                else "publishing failed or the time budget ran out"
             )
             if not posted:
                 return "refused", f"{why}; nothing was published"
             return "partial", f"{why}; published part way, see the log"
+        if row_at is not None and isinstance(out, pd.DataFrame) and len(out.index):
+            row_at.append(out.index[0])
         if published is not None:
             await published(idd)
         return "accepted", ""
@@ -488,6 +505,7 @@ class PlanStepper:
         self.stamp: str | None = None  # the saved plan its commit was made over
         self.superseded = False  # this EMHASS saved a plan of its own since
         self.resumed: bytes | None = None  # the params it last resumed with
+        self.resume_lock = threading.Lock()  # one resume at a time (never under _lock)
         self._warned = -1  # the plan whose missing prefix was logged
         self._threads: list[threading.Thread] = []  # its loops, to wait for
         self._published: tuple[int, int] | None = None  # (generation, slot) last published
@@ -504,25 +522,57 @@ class PlanStepper:
         publish=None,
         now_first: bool = False,
         expect_gen: int | None = None,
-    ) -> None:
+        on_published=None,
+    ) -> bool:
         """Step through `res` instead of any plan before (`now_first`: publish
         the current slot at once, as after a restart; `expect_gen`: only if no
-        other commit was followed since - a resume yields to a commit)."""
-        with self._lock:
-            if expect_gen is not None and self._gen != expect_gen:
-                return
-            self._gen += 1
-            gen = self._gen
-            self._wake.set()  # a stepper waiting for its next slot ends now
-            self._wake = threading.Event()
-            wake = self._wake
-            self.following, self.stamp, self.superseded = commit_id, stamp, False
+        other commit was followed since - a resume yields to a commit).
+        Whether it now steps it (False: another commit was followed since).
+        `on_published`: called once a slot of it has been published, and
+        again while it returns False (what it records not saved): within that
+        slot, and at each later try."""
+        # what can fail, before anything changes: a failure leaves the plan
+        # it follows as it was, never one taken for followed that nothing steps
         index = _utc_index(res)
         step = _step(params)
         # the slot Home Assistant holds: the commit's own publish (the current
         # slot) when it was accepted; not known when resumed or published part way
         rounding = params["retrieve_hass_conf"].get("method_ts_round", "nearest")
         held = None if now_first else _slot_of(index, pd.Timestamp.now(tz="UTC"), rounding)
+        with self._lock:
+            if expect_gen is not None and self._gen != expect_gen:
+                return False
+            self._gen += 1
+            gen = self._gen
+            self._wake.set()  # a stepper waiting for its next slot ends now
+            self._wake = threading.Event()
+            wake = self._wake
+            self.following, self.stamp, self.superseded = commit_id, stamp, False
+
+        first = {"pending": on_published is not None}
+
+        def settle() -> None:
+            try:
+                # False: what it records could not be saved: tried again,
+                # never by publishing again
+                first["pending"] = on_published() is False
+            except Exception as exc:  # noqa: BLE001 - noted, not the plan
+                first["pending"] = False
+                logger.warning(f"participant_api: after its first publish: {exc}")
+
+        def settle_within(slot_end: pd.Timestamp) -> None:
+            # a settle not saved is tried again within its slot, less and less
+            # often, but never waiting past half the time left: tried until
+            # shortly before the slot ends (two retries' time, kept clear for
+            # the next publish), so one in the plan's final slot, or a store
+            # that recovers late in it, is not left undone
+            delay = self.RETRY_S
+            while first["pending"]:
+                left = (slot_end - pd.Timestamp.now(tz="UTC")).total_seconds()
+                if left <= 2 * self.RETRY_S or wake.wait(min(delay, left / 2)):
+                    return
+                settle()
+                delay = min(2 * delay, max(self.RETRY_S, step.total_seconds() / 4))
 
         def attempt(slot_end: pd.Timestamp, last: bool = False) -> bool:
             # publish this slot, retrying while the slot is busy; False: stop
@@ -546,9 +596,14 @@ class PlanStepper:
                     logger.warning(f"participant_api: stepping the committed plan failed: {exc}")
                     return True
                 with self._lock:
-                    if self._published is not None and self._published[0] == gen:
+                    published = self._published is not None and self._published[0] == gen
+                    if published:
                         held = self._published[1]
+                if published and first["pending"]:
+                    settle()
                 if out != "busy":
+                    if published and (out == "published" or last):
+                        settle_within(slot_end)
                     return out != "stop"
                 # busy, or not (all) published: again within the slot, less
                 # and less often (Home Assistant refusing an entity for good
@@ -575,7 +630,16 @@ class PlanStepper:
 
         def loop() -> None:
             now = pd.Timestamp.now(tz="UTC")
-            if now_first and not attempt(now + step, last=True):
+            # its own slot's end, the next boundary: retries within it never
+            # run into the next slot's publish
+            upcoming = index[index > now]
+            if len(upcoming):
+                first_end = upcoming[0]
+            elif len(index) and now < index[-1] + step:
+                first_end = index[-1] + step  # its final slot: the plan's end
+            else:
+                first_end = now + step
+            if now_first and not attempt(first_end, last=True):
                 if over():
                     ended()  # an ended plan published once (after a restart)
                 return
@@ -596,8 +660,14 @@ class PlanStepper:
 
         thread = threading.Thread(target=loop, name="participant-plan-steps", daemon=True)
         with self._lock:  # started under the lock: join never sees one unstarted
-            thread.start()
+            try:
+                thread.start()
+            except BaseException:
+                if self._gen == gen:
+                    self.following = None  # nothing steps it: never taken for followed
+                raise
             self._threads = [t for t in self._threads if t.is_alive()] + [thread]
+        return True
 
     def generation(self) -> int:
         with self._lock:
@@ -724,16 +794,22 @@ class PlanStepper:
             if saved != stamp and not self._own(origin, gen):
                 self._end(gen)
                 return "stop"
-            state, why = (publish or _publish_now)(emhass_conf, params, res, logger)
+            row_at: list = []
+            if publish is None:
+                state, why = _publish_now(emhass_conf, params, res, logger, row_at)
+            else:
+                state, why = publish(emhass_conf, params, res, logger)
             if state != "accepted":
                 # not (all) published: this slot is tried again
                 logger.warning(f"participant_api: stepping the committed plan: {state} ({why})")
                 return "busy"
+            # the row publish-data posted, by its own clock: a slot boundary
+            # passed while it was set up moves it on from `now`'s
+            slot = _row_slot(index, row_at[0]) if row_at else None
+            if slot is None:
+                slot = _slot_of(index, now, params["retrieve_hass_conf"].get("method_ts_round"))
             with self._lock:
-                self._published = (
-                    gen,
-                    _slot_of(index, now, params["retrieve_hass_conf"].get("method_ts_round")),
-                )
+                self._published = (gen, slot)
             return "stop" if ended else "published"
         finally:
             if release is not None:
@@ -753,6 +829,19 @@ def _slot_of(index: pd.DatetimeIndex, now: pd.Timestamp, rounding: str | None = 
     if k == -1:
         k = int(idx.get_indexer([at], method="nearest")[0])
     return min(max(k, 0), len(idx) - 1)
+
+
+def _row_slot(index: pd.DatetimeIndex, at) -> int | None:
+    """The slot of `index` at row time `at`, or None if it is not one."""
+    try:
+        t = pd.Timestamp(at)
+        idx = pd.DatetimeIndex(index)
+        if (t.tzinfo is None) != (idx.tz is None):
+            return None
+        k = int(idx.get_indexer([t])[0])
+    except (TypeError, ValueError):
+        return None
+    return k if k >= 0 else None
 
 
 _UNREADABLE = object()
@@ -816,8 +905,8 @@ def _utc_index(res: pd.DataFrame) -> pd.DatetimeIndex:
     return pd.DatetimeIndex(pd.to_datetime(res.index, utc=True))
 
 
-def _publish_now(emhass_conf, params, res, logger) -> tuple[str, str]:
-    return asyncio.run(_publish(emhass_conf, params, res, logger))
+def _publish_now(emhass_conf, params, res, logger, row_at=None) -> tuple[str, str]:
+    return asyncio.run(_publish(emhass_conf, params, res, logger, row_at=row_at))
 
 
 _steppers: dict[pathlib.Path, PlanStepper] = {}
@@ -887,84 +976,125 @@ def _resume(emhass_conf: dict, params: dict, logger, stepper: PlanStepper, begin
     from the current slot at once, if no plan of this EMHASS's own was saved
     since - the plan kept for that very commit."""
     key = orjson.dumps(params, option=orjson.OPT_SORT_KEYS, default=str)
+    with stepper.resume_lock:  # one at a time: each sees the last one's outcome
+        _resume_once(emhass_conf, params, logger, stepper, begin, key)
+
+
+def _resume_once(
+    emhass_conf: dict, params: dict, logger, stepper: PlanStepper, begin, key: bytes
+) -> None:
     if stepper.resumed == key:
         return
     stepper.resumed = key
-    gen = stepper.generation()  # a commit followed while this resumes wins
-    log = commit_log(emhass_conf)
-    stepper.log = log  # an end it sees is recorded, served or not
-    while True:
-        last = log.latest(running=True)
-        if last is None or last.get("state") not in ("accepted", "partial"):
-            return
-        if committed_plan_path(emhass_conf, last["commit_id"]).exists():
-            break
-        # Cut off before its plan was kept - before anything was published,
-        # which comes after: nothing of it ran. The commit before it runs.
-        log.end(last["commit_id"], "refused", "EMHASS stopped before it published this plan")
-    _, following, _, superseded = stepper.view()
-    if following == last["commit_id"] and not superseded:
-        return  # stepping it already
-    # published under the prefix it was committed with, if switched off since
-    params = _with_participant_conf(
-        params, {"optim_conf": {"participant_api": last.get("participant_api")}}
-    )
-    if last.get("superseded"):
-        return  # a plan of its own replaced it: it never runs again
-    if params["retrieve_hass_conf"].get("continual_publish"):
-        # its loop publishes this EMHASS's own plan: this one ends, for good
-        stepper.mark(last["commit_id"], last.get("plan_stamp"), True)
-        log.annotate(last["commit_id"], {"superseded": True})
-        return
     try:
-        res = pd.read_csv(
-            committed_plan_path(emhass_conf, last["commit_id"]), index_col="timestamp"
+        gen = stepper.generation()  # a commit followed while this resumes wins
+        log = commit_log(emhass_conf)
+        stepper.log = log  # an end it sees is recorded, served or not
+        log.pinned = lambda: stepper.following  # its plan kept whole while followed
+        while True:
+            last, readable = log.latest_known(running=True)
+            if not readable:
+                stepper.resumed = None  # its records cannot be read now: next time
+                return
+            if last is not None and last.get("state") == "running":
+                stepper.resumed = None  # decided once it ends (it may be refused)
+                return
+            if last is None or last.get("state") not in ("accepted", "partial"):
+                return
+            if committed_plan_path(emhass_conf, last["commit_id"]).exists():
+                break
+            # Cut off before its plan was kept - before anything was published,
+            # which comes after: nothing of it ran. The commit before it runs.
+            log.end(last["commit_id"], "refused", "EMHASS stopped before it published this plan")
+        _, following, _, superseded = stepper.view()
+        if following == last["commit_id"] and not superseded:
+            return  # stepping it already
+        # published under the prefix it was committed with, if switched off since
+        params = _with_participant_conf(
+            params, {"optim_conf": {"participant_api": last.get("participant_api")}}
         )
-        res.index = _utc_index(res)
-    except Exception as exc:  # noqa: BLE001 - not now: tried again next time
-        logger.warning(f"participant_api: the committed plan cannot be read back ({exc})")
-        stepper.resumed = None
-        return
-    # the stamp and what made it, from the same read: a commit saving its own
-    # plan between two reads would be taken for that one under another's stamp
-    saved, origin = _latest_saved(emhass_conf)
-    if saved is _UNREADABLE:
-        stepper.resumed = None  # the plan store cannot be read now: next time
-        return
-    if "plan_stamp" not in last:
-        # cut off by a restart while publishing: made over the plan saved now,
-        # if none of this EMHASS's own came since - kept, so a later resume
-        # never takes a newer plan of its own for that one
-        log.annotate(last["commit_id"], {"plan_stamp": saved})
-        last = {**last, "plan_stamp": saved}
-    stamp = last["plan_stamp"]
-    if saved != stamp and origin == _origin(last["commit_id"]):
-        # The plan saved is this commit's own (it says so): saved before its
-        # stamp could be noted (a stop, a record that could not be saved)
-        log.annotate(last["commit_id"], {"plan_stamp": saved})
-        stamp = saved
-    if last.get("interrupted"):
-        log.annotate(last["commit_id"], {"interrupted": False})  # settled
-    if saved != stamp:
-        stepper.mark(last["commit_id"], stamp, True, expect_gen=gen)  # a commit since wins
-        log.annotate(last["commit_id"], {"superseded": True})
-        return  # its own plan runs now
-    stepper.follow(
-        last["commit_id"],
-        stamp,
-        emhass_conf,
-        params,
-        res,
-        logger,
-        begin=begin,
-        now_first=True,
-        expect_gen=gen,  # a commit followed meanwhile wins
-    )
+        if last.get("superseded"):
+            return  # a plan of its own replaced it: it never runs again
+        if params["retrieve_hass_conf"].get("continual_publish"):
+            # its loop publishes this EMHASS's own plan: this one ends, for good
+            stepper.mark(last["commit_id"], last.get("plan_stamp"), True, expect_gen=gen)
+            log.annotate(last["commit_id"], {"superseded": True})
+            return
+        # the stamp and what made it, from the same read: a commit saving its own
+        # plan between two reads would be taken for that one under another's stamp
+        saved, origin = _latest_saved(emhass_conf)
+        if saved is _UNREADABLE:
+            stepper.resumed = None  # the plan store cannot be read now: next time
+            return
+        if "plan_stamp" not in last:
+            # cut off by a restart while publishing: made over the plan saved now,
+            # if none of this EMHASS's own came since - kept, so a later resume
+            # never takes a newer plan of its own for that one
+            log.annotate(last["commit_id"], {"plan_stamp": saved})
+            last = {**last, "plan_stamp": saved}
+        stamp = last["plan_stamp"]
+        if saved != stamp and origin == _origin(last["commit_id"]):
+            # The plan saved is this commit's own (it says so): saved before its
+            # stamp could be noted (a stop, a record that could not be saved)
+            log.annotate(last["commit_id"], {"plan_stamp": saved})
+            stamp = saved
+        if saved != stamp:
+            if last.get("interrupted"):
+                log.annotate(last["commit_id"], {"interrupted": False})  # never runs again
+            stepper.mark(last["commit_id"], stamp, True, expect_gen=gen)  # a commit since wins
+            log.annotate(last["commit_id"], {"superseded": True})
+            return  # its own plan runs now
+        # its plan read back only now that it is to run: a plan of this
+        # EMHASS's own since ends it whether or not this file can be read
+        try:
+            res = pd.read_csv(
+                committed_plan_path(emhass_conf, last["commit_id"]), index_col="timestamp"
+            )
+            res.index = _utc_index(res)
+        except Exception as exc:  # noqa: BLE001 - not now: tried again next time
+            logger.warning(f"participant_api: the committed plan cannot be read back ({exc})")
+            stepper.resumed = None
+            return
+        cid = last["commit_id"]
+        stepper.follow(
+            cid,
+            stamp,
+            emhass_conf,
+            params,
+            res,
+            logger,
+            begin=begin,
+            now_first=True,
+            expect_gen=gen,  # a commit followed meanwhile wins
+            # cut off by a stop: settled once a slot of it is published again,
+            # until then the plan Home Assistant holds is the one before it
+            on_published=(
+                (lambda: log.annotate(cid, {"interrupted": False}))
+                if last.get("interrupted")
+                else None
+            ),
+        )
+    except BaseException:
+        stepper.resumed = None  # not resumed: tried again next time
+        raise
 
 
 def resume_steps(emhass_conf: dict, params: dict, logger, begin=None) -> None:
     """Resume stepping the committed plan if it stopped (see _resume)."""
     _resume(emhass_conf, params, logger, plan_stepper(emhass_conf), begin)
+
+
+# Set by the web server: called (from any thread) when a commit leaves its
+# resume pending, so it is retried in the background even if no request comes
+resume_pending_hook = None
+
+
+def resume_pending(emhass_conf: dict) -> bool:
+    """Whether what this EMHASS runs is not settled: the last resume could
+    not read what it needed and is to be tried again, or a resume is under
+    way (it has not yet followed the commit, nor found it superseded)."""
+    stepper = plan_stepper(emhass_conf)
+    return stepper.resumed is None or stepper.resume_lock.locked()
 
 
 def _active_commit(log, stepper: PlanStepper, data_path=None):
@@ -982,6 +1112,9 @@ def _active_commit(log, stepper: PlanStepper, data_path=None):
         saved, origin = _latest_saved({"data_path": data_path})  # one read
         if saved is not _UNREADABLE and saved != stamp and origin != _origin(following):
             if stepper.supersede(gen, stamp):
+                # in its record too, as the stepper's own end writes it: never
+                # taken for one that may still run
+                log.annotate(following, {"superseded": True})
                 return None  # a plan of its own replaced the one it follows
             # a commit followed meanwhile, over what was saved then: that one
             _, following, _, superseded = stepper.view()
@@ -991,6 +1124,106 @@ def _active_commit(log, stepper: PlanStepper, data_path=None):
     if record is None or record.get("superseded"):
         return None
     return record if record["state"] in ("accepted", "partial") else None
+
+
+def _horizon_live(record: dict) -> bool:
+    """Whether a commit's plan still covers now: what it runs then matters.
+    A horizon that cannot be read is taken as over."""
+    from emhass.coordinator.remote import PlanWindow
+
+    try:
+        window = PlanWindow.from_dict(record.get("horizon"))
+        start = pd.Timestamp(window.start)
+        if pd.isna(start):
+            return False
+        start = start if start.tzinfo else start.tz_localize("UTC")
+        end = start + pd.Timedelta(minutes=window.step_minutes * window.slots)
+    except (ValueError, TypeError):
+        return False
+    return pd.Timestamp.now(tz="UTC") < end
+
+
+def _ran_whole_before(log, commit_id: str):
+    """The latest accepted or partial plan before `commit_id` that was not cut
+    off before it published. What Home Assistant holds when `commit_id` never
+    published. None when none did, or when `commit_id` is not in the log."""
+    before = []
+    found = False
+    for r in log.records():
+        if r.get("commit_id") == commit_id:
+            found = True
+            break
+        before.append(r)
+    if not found:
+        return None
+    for r in reversed(before):
+        if (
+            r.get("state") in ("accepted", "partial")
+            and not r.get("interrupted")
+            and not r.get("superseded")
+        ):
+            return r
+    return None
+
+
+def _known_active_commit(emhass_conf: dict, log, stepper: PlanStepper):
+    """_active_commit, or CommitUnknown while a commit that may run is not
+    known (its plan not read back, or lost from its record) and its plan still
+    covers now: a coordinator then holds what it saved of this remote, never
+    takes it for one that runs nothing.
+
+    A commit still interrupted was cut off before a publish was confirmed.
+    That is not settled by its horizon ending: while the horizon is live the
+    answer is unknown, and once it is over the commit is not reported as the
+    held plan (Home Assistant never got it). The plan that ran whole before
+    it is reported instead, or none, so a replacement commit is not blocked
+    and this one is not carried. A plan that was published is still reported
+    after its horizon: that is the value Home Assistant holds."""
+    from emhass.coordinator.remote import CommitUnknown
+
+    # pending sampled before the record too: a resume that follows the commit
+    # and ends between the two reads would otherwise read as "runs none"
+    pending = resume_pending(emhass_conf)
+    record = _active_commit(log, stepper, emhass_conf["data_path"])
+    if record is not None and record.get("interrupted"):
+        # resumed after a stop, but not yet published again: Home Assistant may
+        # still hold the plan before it. Not known while the horizon is live;
+        # not this plan once it is over.
+        if _horizon_live(record):
+            raise CommitUnknown(
+                "what it runs cannot be told now: its plan is not published again yet"
+            )
+        return _ran_whole_before(log, record["commit_id"])
+    if record is not None and record.get("plan_lost"):
+        if _horizon_live(record):
+            raise CommitUnknown("what it runs cannot be told now: its record has lost its plan")
+        # its plan over: reported, marked plan_lost, so a coordinator keeps
+        # what it saved of it (Home Assistant may hold its last value) and
+        # can still commit this participant a new plan
+        return record
+    if record is None and (pending or resume_pending(emhass_conf)):
+        last, _ = log.latest_known(running=True)
+        _, following, _, superseded = stepper.view()
+        if last is not None and following == last["commit_id"] and superseded:
+            return None  # its stepper knows it ended, recorded or not
+        if (
+            last is not None
+            and last.get("state") in ("accepted", "partial")
+            and not last.get("superseded")
+        ):
+            if _horizon_live(last):
+                raise CommitUnknown(
+                    "what it runs cannot be told now: its committed plan is not read back"
+                )
+            if last.get("interrupted"):
+                # never confirmed published: not the held plan, horizon or not
+                return _ran_whole_before(log, last["commit_id"])
+            # published, and its plan is over: reported as its record has it
+            # (its plan file is only needed to step it), so a coordinator holds
+            # its final value (or held_slot) - what Home Assistant holds, not
+            # "runs none"
+            return last
+    return record
 
 
 def make_service(
@@ -1025,6 +1258,7 @@ def make_service(
     stepper = plan_stepper(emhass_conf)
     log = commit_log(emhass_conf)
     stepper.log = log
+    log.pinned = lambda: stepper.following
 
     def commit(participant, answer, commit_id):
         res = answer.detail
@@ -1032,6 +1266,19 @@ def make_service(
         if before is _UNREADABLE:
             # what it would be made over is not known: never published
             return "refused", "its plan store cannot be read now; nothing was published"
+        # What it is made over, and the prefix it is published under, in its
+        # record first - before its plan is kept, so a plan a restart can
+        # resume always has the stamp to compare against (a plan of this
+        # EMHASS's own saved meanwhile is never taken for the one it was made
+        # over) - and before anything is published.
+        kept_record = log.annotate(
+            commit_id,
+            {"plan_stamp": before, "participant_api": params["optim_conf"].get("participant_api")},
+        )
+        if kept_record is False:
+            # a restart would not know what it was made over: never published
+            return "refused", "its record could not be saved; nothing was published"
+
         # Its plan, kept first and under its own commit's name: a restart part
         # way through publishing still knows what it was publishing, and a
         # refused commit leaves the plan that runs as it was. Not kept, it is
@@ -1052,20 +1299,6 @@ def make_service(
             _keep_plans_of(emhass_conf, kept | ({stepper.following} - {None}))
         except Exception as exc:  # noqa: BLE001 - old plans left behind, nothing more
             logger.warning(f"participant_api: older committed plans not removed ({exc})")
-        # what it is made over, and the prefix it is published under, in its
-        # record before anything is published: a restart part way through
-        # leaves it the right stamp, and a later resume the right prefix
-        kept_record = log.annotate(
-            commit_id,
-            {"plan_stamp": before, "participant_api": params["optim_conf"].get("participant_api")},
-        )
-        if kept_record is False:
-            # A restart would not know what it was made over: never published.
-            # Nor kept: its record may still read running on disk, and a
-            # restart then finds no plan of it, so knows nothing of it ran.
-            _not_kept(path, "its record could not be saved")
-            return "refused", "its record could not be saved; nothing was published"
-
         confirmed: dict = {}
 
         def recorded(stamp):  # the plan saved as its own: its stamp at once
@@ -1116,9 +1349,19 @@ def make_service(
             )
         except Exception as exc:  # noqa: BLE001 - published all the same
             logger.warning(f"participant_api: the committed plan will not be stepped ({exc})")
+            with stepper.resume_lock:  # after any resume in flight, which could set it back
+                stepper.resumed = None  # the next resume steps it
+            if resume_pending_hook is not None:
+                try:
+                    resume_pending_hook()  # its host retries it, request or not
+                except Exception as hook_exc:  # noqa: BLE001 - the next request retries it
+                    logger.warning(f"participant_api: retry not scheduled ({hook_exc})")
         return state, why, {"plan_stamp": stamp}
 
-    _resume(emhass_conf, params, logger, stepper, begin)
+    try:
+        _resume(emhass_conf, params, logger, stepper, begin)
+    except Exception as exc:  # noqa: BLE001 - still pending: tried again, served meanwhile
+        logger.warning(f"participant_api: the committed plan was not resumed ({exc})")
 
     return ParticipantService(
         describe,
@@ -1128,5 +1371,5 @@ def make_service(
         begin=begin,
         log=log,
         current=current_slot_check(params),
-        active=lambda: _active_commit(log, stepper, emhass_conf["data_path"]),
+        active=lambda: _known_active_commit(emhass_conf, log, stepper),
     )
