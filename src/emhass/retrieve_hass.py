@@ -27,7 +27,7 @@ import numpy as np
 import orjson
 import pandas as pd
 
-from emhass import state_files
+from emhass import server_pins, state_files
 from emhass.connection_manager import (
     HASS_HISTORY_TIMEOUT,
     HASS_REDIRECT_REFUSED,
@@ -65,6 +65,7 @@ from emhass.utils import (
     is_valid_db_port,
     is_valid_entity_id,
     set_df_index_freq,
+    stored_db_logins,
     warn_if_unverified_ssl,
 )
 
@@ -1125,6 +1126,21 @@ class RetrieveHass:
         self._session: aiohttp.ClientSession | None = None
         self._session_lock = asyncio.Lock()
 
+    async def _server_pin_refusal(self) -> str | None:
+        """Why the database get_data would read now may not get its stored login, or
+        None: InfluxDB before VictoriaMetrics, as get_data picks them, and only when a
+        login is stored for it."""
+        if self.use_influxdb:
+            kind = "influxdb"
+        elif self.use_victoriametrics:
+            kind = "victoriametrics"
+        else:
+            return None
+        conf = self.params.get("retrieve_hass_conf", {}) or {}
+        if not any(prefix == kind for _, prefix, _ in stored_db_logins(conf)):
+            return None
+        return await asyncio.to_thread(server_pins.refusal, self.emhass_conf, kind, conf)
+
     @staticmethod
     def _post_timeout() -> aiohttp.ClientTimeout | None:
         """The timeout of the next post: HASS_TIMEOUT, cut to what is left of the publish
@@ -1415,6 +1431,11 @@ class RetrieveHass:
         self.bucket_last_state = {}
         self.bucket_row_count = {}
         self.marker_buckets = {}
+        # A stored database login goes only to a server confirmed for it (server_pins)
+        held = await self._server_pin_refusal()
+        if held:
+            self.logger.error(held)
+            return False
         # Use InfluxDB if configured (Prioritize over WebSocket/REST for history)
         if self.use_influxdb:
             return await self._get_data_influxdb_off_loop(days_list, var_list)

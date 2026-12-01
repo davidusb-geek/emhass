@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 import numpy as np
 import numpy.typing as npt
 
-from emhass import state_files
+from emhass import server_pins, state_files
 from emhass.coordinator.interface import Answer, Query
 from emhass.coordinator.master import Column, DWCoordinator, DWResult, RunOptions
 from emhass.coordinator.model import (
@@ -1572,12 +1572,31 @@ def optimize(
                     participants.append(_Held(key, running[key]))
                     remote_status[key] += " (its last plan is held)"
                 continue
+            # The token as it is sent, and only to a server confirmed for it (server_pins)
+            tok = server_pins.token_value(tokens.get(secret)) if secret else None
+            held = (
+                server_pins.refusal(
+                    getattr(opt, "emhass_conf", None),
+                    "remote",
+                    g["config"].get("url"),
+                    token_name=secret,
+                )
+                if tok is not None
+                else None
+            )
+            if held:
+                log.warning(f"site: the remote solver {key!r}: {held}")
+                remote_status[key] = "declined: its server is not confirmed (see the log)"
+                if key in running:
+                    participants.append(_Held(key, running[key]))
+                    remote_status[key] = f"{remote_status[key]} (its last plan is held)"[:200]
+                continue
             try:
                 rp = RemoteParticipant(
                     key,
                     g["config"]["url"],
                     window,
-                    token=tokens.get(secret) if secret else None,
+                    token=tok,
                     timeout=REMOTE_TIMEOUT_S,
                     commit_wait_s=REMOTE_COMMIT_WAIT_S,
                     trusted_network=bool(g["config"].get("trusted_network", False)),
