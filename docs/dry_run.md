@@ -60,7 +60,7 @@ A dry run reads every cache, model and file a live run reads, and writes none of
 - the weather caches (the Open-Meteo JSON caches and `weather_forecast_data.pkl`) are not saved, refreshed or deleted. A live run replaces them whole, so a dry run reading one at the same moment sees the old file or the new one;
 - a stale adjusted-PV model is refitted in memory, as the live run would refit it, and not saved. Each dry run refits it again until the next live run saves a new one. A live run writes the model, and the ML forecaster's, whole, so a dry run loading one at the same moment never reads half of it;
 - battery identification does not run;
-- the page's results table (`injection_dict.pkl`) is not saved;
+- the page's results table (`injection_dict.json`) is not saved;
 - its log records do not go to the action log. They go to the console and to the response.
 
 ## What it does not cover

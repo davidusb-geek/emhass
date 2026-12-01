@@ -19,7 +19,7 @@ import warnings
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, MagicMock, mock_open, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
 import aiofiles
@@ -2932,56 +2932,36 @@ class TestRetrieveHass(unittest.IsolatedAsyncioTestCase):
         self.assertIn("unit_load_cost_forecasts", data["attributes"])
         self.assertTrue(response.ok)
 
-        # Test save_entities=True
-        # Save old path to restore later
+        # Test save_entities=True, in a folder of the test's own
         original_path = self.rh.emhass_conf["data_path"]
-        try:
-            self.rh.emhass_conf["data_path"] = pathlib.Path("/tmp")
-
-            # Mock os.path.isfile to return False (triggers new metadata file creation)
-            with patch("os.path.isfile", return_value=False):
-                # Mock pathlib.Path.mkdir to avoid file system errors, and
-                # os.replace since aiofiles.open (the entity file) and open() (the
-                # metadata, written in a worker thread) are mocked: no real temp file
-                # is written for the atomic commits to move into place.
-                metadata_open = mock_open()
-                with (
-                    patch("pathlib.Path.mkdir"),
-                    patch("os.replace") as mock_replace,
-                    patch("emhass.retrieve_hass.open", metadata_open, create=True),
-                ):
-                    # FIX: Pass dont_post=True to bypass network failure and force response_ok=True
-                    # This ensures the save_entities logic block is actually reached
-                    response, data = await self.rh.post_data(
-                        data_df,
-                        idx,
-                        entity_id,
-                        "power",
-                        "W",
-                        "PV",
-                        "power",
-                        save_entities=True,
-                        dont_post=True,
-                    )
-                    # Both the entity data file and metadata.json are committed
-                    # atomically: each is os.replace'd from a temp file into
-                    # place (never an in-place write). Exactly two replaces, one
-                    # per file; the relative order is not significant.
-                    self.assertEqual(mock_replace.call_count, 2)
-                    replaced = {}
-                    for call in mock_replace.call_args_list:
-                        tmp_src, dest = call.args
-                        self.assertTrue(str(tmp_src).endswith(".tmp"))
-                        replaced[pathlib.Path(dest).name] = str(tmp_src)
-                    self.assertIn("metadata.json", replaced)
-                    self.assertIn(entity_id + ".json", replaced)
-        finally:
-            # Restore path to prevent polluting other tests
-            self.rh.emhass_conf["data_path"] = original_path
-
-        # Verify file write called (once for data, once for metadata)
-        self.assertTrue(mock_f.write.called)
-        self.assertTrue(metadata_open().write.called)
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                self.rh.emhass_conf["data_path"] = pathlib.Path(tmp)
+                # FIX: Pass dont_post=True to bypass network failure and force response_ok=True
+                # This ensures the save_entities logic block is actually reached
+                response, data = await self.rh.post_data(
+                    data_df,
+                    idx,
+                    entity_id,
+                    "power",
+                    "W",
+                    "PV",
+                    "power",
+                    save_entities=True,
+                    dont_post=True,
+                )
+                # Both the entity data file and metadata.json are committed whole
+                # (a temp file moved into place); no temp file is left behind.
+                entities = pathlib.Path(tmp) / "entities"
+                names = sorted(p.name for p in entities.iterdir())
+                self.assertEqual(names, sorted(["metadata.json", entity_id + ".json"]))
+                metadata = orjson.loads((entities / "metadata.json").read_bytes())
+                self.assertEqual(metadata[entity_id]["friendly_name"], "PV")
+                self.assertIn("lowest_time_step", metadata)
+                self.assertTrue(orjson.loads((entities / (entity_id + ".json")).read_bytes()))
+            finally:
+                # Restore path to prevent polluting other tests
+                self.rh.emhass_conf["data_path"] = original_path
 
         # Test Error Handling (response_ok = False): the next POST gets a 503. post_data reports
         # 500 for any transport exception, so a 503 can only come from the mocked response.

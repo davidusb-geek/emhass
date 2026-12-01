@@ -9,7 +9,6 @@ import hmac
 import json
 import logging
 import os
-import pickle
 import platform
 import re
 import time
@@ -33,7 +32,7 @@ from werkzeug.exceptions import HTTPException
 from yaml.composer import ComposerError
 from yaml.events import AliasEvent
 
-from emhass import api_auth, browser_guard, last_run, plan_store
+from emhass import api_auth, browser_guard, last_run, plan_store, state_files, utils
 from emhass.command_line import (
     EMHASS_SCHEMA_VERSION,
     continual_publish,
@@ -220,8 +219,9 @@ action_log_str = "action_logs.txt"
 # ACTION_LOG_MAX_BYTES (_ActionLogHandler).
 ACTION_LOG_MAX_BYTES = 4 * 1024 * 1024
 ACTION_LOG_KEEP_BYTES = 1024 * 1024
-injection_dict_file = "injection_dict.pkl"
-params_file = "params.pkl"
+# Both in the private folder, as JSON (state_files)
+injection_dict_file = state_files.INJECTION_FILE
+params_file = state_files.PARAMS_FILE
 # What orjson cannot write back, for the 400 a request body that hits it gets.
 ORJSON_LIMITS = (
     "Whole numbers must fit in 64 bits, objects and lists can be nested at most "
@@ -284,6 +284,138 @@ def _not_from_a_dry_run(record: logging.LogRecord) -> bool:
 
 _dry_run_handler = _DryRunLog()
 app.logger.addHandler(_dry_run_handler)
+
+
+class _RequestLog:
+    """The action log lines of one /action request, for its own status and error body.
+
+    The action log file is shared by every request, so reading a request's status
+    or error lines back from it mixed in the lines of requests running at the same
+    time: their runtime parameters in the body, their errors in the status. These
+    lines are this request's alone. They are kept up to REQUEST_LOG_MAX_CHARS;
+    after that only ERROR lines and action (" >> ") lines are kept, cut to
+    REQUEST_LOG_LINE_MAX characters, up to REQUEST_LOG_MAX_EXTRA of them (then the
+    latest one replaces the last), so the status stays right. Sizes are in characters."""
+
+    __slots__ = ("records", "chars", "extra", "closed")
+
+    def __init__(self) -> None:
+        self.records: list[str] = []
+        self.chars = 0
+        self.extra = 0
+        self.closed = False
+
+    def add(self, levelname: str, text: str) -> None:
+        if self.closed:
+            return  # a background task started by the request outlives it
+        if self.chars + len(text) <= REQUEST_LOG_MAX_CHARS:
+            self.records.append(text)
+            self.chars += len(text)
+        elif levelname == "ERROR" or " >> " in text:
+            if self.extra < REQUEST_LOG_MAX_EXTRA:
+                self.records.append(text[:REQUEST_LOG_LINE_MAX])
+                self.extra += 1
+            else:
+                # Full: the latest such line takes the last place, so a late error is kept
+                self.records[-1] = text[:REQUEST_LOG_LINE_MAX]
+
+    def lines(self) -> list[str]:
+        return "\n".join(self.records).splitlines()
+
+
+REQUEST_LOG_MAX_CHARS = 1 << 20
+REQUEST_LOG_LINE_MAX = 1000
+REQUEST_LOG_MAX_EXTRA = 1000
+_request_log: contextvars.ContextVar[_RequestLog | None] = contextvars.ContextVar(
+    "emhass_request_log", default=None
+)
+
+
+class _RequestLogHandler(logging.Handler):
+    """Copies app.logger's records, as the action log file has them, to the
+    _RequestLog of the /action request that logged them."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFormatter(logging.Formatter("%(levelname)s - %(name)s - %(message)s"))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        log = _request_log.get()
+        if log is None or not self.filter(record):
+            return
+        try:
+            log.add(record.levelname, self.format(record))
+        except Exception:  # noqa: BLE001 - a log call must not fail the request
+            log.add("ERROR", "ERROR - emhass.web_server - A log record could not be formatted")
+
+
+_request_log_handler = _RequestLogHandler()
+_request_log_handler.addFilter(_not_from_a_dry_run)
+app.logger.addHandler(_request_log_handler)
+
+# The actions /action/<name> runs; any other name is refused before it is logged
+WEB_ACTIONS = frozenset(
+    {
+        "perfect-optim",
+        "dayahead-optim",
+        "naive-mpc-optim",
+        "publish-data",
+        "weather-forecast-cache",
+        "export-influxdb-to-csv",
+        "pv-bias-calibration",
+        "thermal-model-calibration",
+        "forecast-model-fit",
+        "forecast-model-predict",
+        "forecast-model-tune",
+        "forecast-calibration",
+        "regressor-model-fit",
+        "regressor-model-predict",
+    }
+)
+
+# A runtime parameter whose name holds one of these is logged as "***"
+_SECRET_NAME_PARTS = (
+    "token",
+    "password",
+    "passwd",
+    "api_key",
+    "apikey",
+    "secret",
+    "username",
+    "authorization",
+    "credential",
+    "bearer",
+)
+
+
+# Masked on the configuration page but not secret in a log line
+_LOGGED_IN_CLEAR = frozenset({"time_zone", "solar_forecast_kwp"})
+
+
+def _redacted_params(value, depth: int = 0):
+    """Runtime parameters for a log line: the values of credentials and of the
+    location (the settings the configuration page masks, less time_zone and
+    solar_forecast_kwp, and any name that looks like a credential) are replaced by
+    "***", in nested objects and lists too."""
+    if depth > 8:
+        return "***"  # nested deeper than any setting: not logged
+    if isinstance(value, list):
+        return [_redacted_params(item, depth + 1) for item in value]
+    if not isinstance(value, dict):
+        return value
+    from emhass.utils import get_keys_to_mask
+
+    masked = (set(get_keys_to_mask()) - _LOGGED_IN_CLEAR) | {api_auth.SETTING_NAME}
+    out = {}
+    for key, item in value.items():
+        name = str(key)
+        if name in masked or any(part in name.lower() for part in _SECRET_NAME_PARTS):
+            out[key] = "***"
+        else:
+            out[key] = _redacted_params(item, depth + 1)
+    return out
+
+
 # Mask the API token by value in every log record this process makes.
 api_auth.install_log_masking()
 
@@ -299,6 +431,23 @@ async def _refuse_cross_site_writes():
         return None
     if request.headers.get("Sec-Fetch-Site", "").strip().lower() == "cross-site":
         return await make_response("EMHASS >> ERROR: Cross-site requests are refused.\n", 403)
+    return None
+
+
+# What a conf that keeps EMHASS's own files in a shared data folder must not serve or
+# run (state_files.layout_unsettled): actions, publishing, plans and the run record
+_REFUSED_WHILE_UNSETTLED = ("/action/", "/api/", "/participant/", "/healthz")
+
+
+@app.before_request
+async def _refuse_while_unsettled():
+    """Fail closed: while the data folder is shared and the conf was never settled
+    (a start that failed before settle_layout), nothing that reads or writes EMHASS's
+    own files runs: 503 with a fixed text."""
+    if request.path.startswith(_REFUSED_WHILE_UNSETTLED) and state_files.layout_unsettled(
+        emhass_conf
+    ):
+        return await make_response("EMHASS >> " + state_files.LAYOUT_UNSETTLED_TEXT + "\n", 503)
     return None
 
 
@@ -342,6 +491,18 @@ def _dry_run_slot() -> Path:
     return private_temp_dir(emhass_conf["data_path"]) / f"emhass-dry-run-{key[:16]}.lock"
 
 
+# A configuration save refused because config.json is a link into EMHASS's private
+# folder, a folder or its folder is missing (or, written in place, a link, not a regular
+# file, a hard link, read-only, not there, or replaced on the host). The reason follows
+# in the answer and the log.
+CONFIG_NOT_SAVED_TEXT = (
+    "config.json was not saved: it is a link into EMHASS's private folder or a folder, or "
+    "its folder is not there; or, where it has to be written in place (a file mounted on "
+    "its own), it is a link, not a regular file, a file with a second name (a hard "
+    "link), read-only, not there, or was replaced on the host (restart the container). "
+    "Nothing was saved"
+)
+
 # How long a configuration save waits for another one to finish writing. Writing the
 # two files takes milliseconds, so this only runs out if a save is stuck.
 CONFIG_SAVE_LOCK_WAIT_S = 5.0
@@ -349,7 +510,7 @@ CONFIG_SAVE_LOCK_WAIT_S = 5.0
 
 def _config_save_slot() -> Path:
     """The lock file that lets one configuration save at a time write config.json and
-    params.pkl, across all Gunicorn workers. Placed and named like the dry run's."""
+    params.json, across all Gunicorn workers. Placed and named like the dry run's."""
     key = hashlib.sha256(str(Path(emhass_conf["data_path"]).resolve()).encode()).hexdigest()
     return private_temp_dir(emhass_conf["data_path"]) / f"emhass-config-save-{key[:16]}.lock"
 
@@ -358,14 +519,37 @@ async def _write_config_json(path: Path, content: str) -> None:
     """Replace config.json whole, or write it in place where it cannot be replaced: a
     config.json bind-mounted on its own (docker run -v ./config.json:...) is a mount
     point, and renaming over it fails with EBUSY. The content is built before this runs,
-    so only the write itself is left to fail there."""
+    so only the write itself is left to fail there. In place, a link at config.json is
+    refused and never followed (state_files.write_in_place_outside_private).
+
+    SharedFolderWrite (answered with CONFIG_NOT_SAVED_TEXT and its reason) when
+    config.json is a link into the private folder, a folder, its folder is not there,
+    or, in place, a link, not a regular file, a hard link, read-only, replaced on the
+    host or no longer there."""
     try:
         await replace_file(path, content)
+    except state_files.SharedFolderWrite:
+        raise
     except OSError as e:
+        if os.path.isdir(path):  # EISDIR (Windows: EACCES); nothing was written
+            raise state_files.SharedFolderWrite("config.json was not written: a folder") from e
+        if isinstance(e, FileNotFoundError) and not os.path.isdir(
+            os.path.dirname(os.path.abspath(path))
+        ):
+            # a missing file is made, so this is its folder gone (anything else: as before)
+            raise state_files.SharedFolderWrite(
+                "config.json was not written: its folder is not there"
+            ) from e
         if e.errno not in (errno.EBUSY, errno.EXDEV):
             raise
-        async with aiofiles.open(str(path), "w") as f:
-            await f.write(content)
+        try:
+            await asyncio.to_thread(
+                state_files.write_in_place_outside_private, path, content.encode("utf-8")
+            )
+        except FileNotFoundError as exc:
+            there = os.path.isdir(os.path.dirname(os.path.abspath(path)))
+            reason = "not there" if there else "its folder is not there"
+            raise state_files.SharedFolderWrite(f"config.json was not written: {reason}") from exc
 
 
 async def _wait_for_lock(slot, timeout_s: float) -> bool:
@@ -475,12 +659,19 @@ async def before_serving():
         # A YAML error's text quotes the offending line of the file, which can be
         # a secret, so only its type is logged.
         detail = type(e).__name__ if isinstance(e, yaml.YAMLError) else e
+        if isinstance(e, PrivateFolderUnusable):
+            app.logger.error("%s", e)  # the cause, said plainly (a fixed text)
         app.logger.warning(
             f"Full initialization failed (this is normal in test environments): {detail}"
         )
         app.logger.info("Continuing without WebSocket connection...")
         # The initialize() function already sets up all necessary components except WebSocket
         # So we can continue serving requests even if WebSocket connection fails
+        # A start that stopped before the layout was settled: settled now, or refused
+        _settle_layout_now()
+    if state_files.layout_unsettled(emhass_conf):
+        app.logger.error(state_files.LAYOUT_UNSETTLED_TEXT)
+        return  # no participant plan is resumed either
     try:
         await _resume_participant_steps()
         await _participant_service_for_params()
@@ -603,7 +794,12 @@ async def check_file_log(ref_string: str | None = None) -> bool:
     """
     log_array: list[str] = []
 
-    if ref_string is not None:
+    if _request_log.get() is not None:
+        # an /action request: its own lines only, never the shared file
+        log_array = (
+            await grab_log(ref_string) if ref_string is not None else _request_log.get().lines()
+        )
+    elif ref_string is not None:
         if _cut_from_the_action_log("lost_error", ref_string):
             return True  # this action logged an error, and the log has been cut past it since
         log_array = await grab_log(
@@ -638,6 +834,12 @@ async def grab_log(ref_string: str | None = None) -> list[str]:
     """
     is_found = []
     output = []
+    request_log = _request_log.get()
+    if request_log is not None:
+        # an /action request: its own lines only, never the shared file
+        log_array = request_log.lines()
+        is_found = [x for x in range(len(log_array)) if re.search(ref_string, log_array[x])]
+        return log_array[is_found[-1] :] if is_found else []
     if (emhass_conf["data_path"] / action_log_str).exists():
         async with aiofiles.open(
             str(emhass_conf["data_path"] / action_log_str), errors="replace"
@@ -677,9 +879,16 @@ async def clear_file_log():
     Clear the contents of the log file
 
     """
-    if (emhass_conf["data_path"] / action_log_str).exists():
-        async with aiofiles.open(str(emhass_conf["data_path"] / action_log_str), "w") as fp:
-            await fp.write("")
+    path = emhass_conf["data_path"] / action_log_str
+    try:
+        if state_files.shared_layout(emhass_conf):
+            # a shared layout: never through a link (state_files)
+            await asyncio.to_thread(state_files.empty_log_file, path)
+        elif path.exists():
+            async with aiofiles.open(str(path), "w") as fp:
+                await fp.write("")
+    except OSError as exc:  # a folder in its place, say: logged, start-up goes on
+        app.logger.error("The action log could not be emptied (%s)", type(exc).__name__)
 
 
 def _charts_without_webgl(injection_dict):
@@ -749,18 +958,14 @@ async def index():
     app.logger.info("EMHASS server online, serving index.html...")
 
     # Load cached dict (if exists), to present generated plot tables
-    if (emhass_conf["data_path"] / injection_dict_file).exists():
-        async with aiofiles.open(str(emhass_conf["data_path"] / injection_dict_file), "rb") as fid:
-            content = await fid.read()
-            try:
-                injection_dict = pickle.loads(content)
-            except (EOFError, pickle.UnpicklingError, UnicodeDecodeError):
-                app.logger.warning(
-                    "The data container file is empty or incomplete (possible write race condition). "
-                    "Please launch an optimization task."
-                )
-                injection_dict = {}
-    else:
+    try:
+        injection_dict = await state_files.read_injection(emhass_conf)
+    except (state_files.StateFileUnreadable, OSError):
+        app.logger.warning(
+            "The data container file is unreadable or incomplete. Please launch an optimization task."
+        )
+        injection_dict = {}
+    if injection_dict is None:
         app.logger.info(
             "The data container dictionary is empty... Please launch an optimization task"
         )
@@ -804,14 +1009,9 @@ async def configuration():
     app.logger.info("serving configuration.html...")
 
     # get params
-    if (emhass_conf["data_path"] / params_file).exists():
-        async with aiofiles.open(str(emhass_conf["data_path"] / params_file), "rb") as fid:
-            content = await fid.read()
-            try:
-                _, params = pickle.loads(content)  # Don't overwrite emhass_conf["config_path"]
-            except (EOFError, pickle.UnpicklingError, UnicodeDecodeError):
-                params = {}
-    else:
+    try:
+        params = await state_files.read_params(emhass_conf) or {}
+    except (state_files.StateFileUnreadable, OSError):
         params = {}
 
     template = templates.get_template("configuration.html")
@@ -835,19 +1035,15 @@ async def template_action():
     # last line holding it, so this line would hide a failing action's errors.
     app.logger.info("Sending rendered template data")
 
-    if (emhass_conf["data_path"] / injection_dict_file).exists():
-        async with aiofiles.open(str(emhass_conf["data_path"] / injection_dict_file), "rb") as fid:
-            content = await fid.read()
-            try:
-                injection_dict = pickle.loads(content)
-            except (EOFError, pickle.UnpicklingError, UnicodeDecodeError):
-                app.logger.warning(
-                    "The data container file is empty or incomplete (possible write race condition). "
-                    "Please launch an optimization task."
-                )
-                injection_dict = {}
-    else:
-        app.logger.warning("Unable to obtain plot data from {injection_dict_file}")
+    try:
+        injection_dict = await state_files.read_injection(emhass_conf)
+    except (state_files.StateFileUnreadable, OSError):
+        app.logger.warning(
+            "The data container file is unreadable or incomplete. Please launch an optimization task."
+        )
+        injection_dict = {}
+    if injection_dict is None:
+        app.logger.warning(f"Unable to obtain plot data from {injection_dict_file}")
         app.logger.warning("Try running an launch an optimization task")
         injection_dict = {}
 
@@ -984,7 +1180,7 @@ SAVED_PARAMS_UNREADABLE = (
 
 
 async def _read_saved_params() -> dict | None:
-    """The params in params.pkl, or None when it is missing or cannot be read, or its
+    """The params in params.json, or None when it is missing or cannot be read, or its
     retrieve_hass_conf is not a dict."""
     from emhass import participant_api
 
@@ -1008,12 +1204,18 @@ def _ca_paths(conf) -> dict[str, str]:
     }
 
 
+async def _read_config_json(path) -> bytes:
+    """config.json's bytes, read as a regular file only and opened without blocking, so a
+    FIFO in its place cannot hold a save (state_files.read_regular_file). A link is
+    followed, as build_config reads it. OSError (NotARegularFile) otherwise."""
+    return await asyncio.to_thread(state_files.read_regular_file, path, nofollow=False)
+
+
 async def _config_json_ca_paths() -> dict[str, str] | None:
     """The CA paths written in config.json; None when it cannot be read, or holds no
     JSON object, which says nothing about them."""
     try:
-        async with aiofiles.open(str(emhass_conf["config_path"]), "rb") as fp:
-            written = orjson.loads(await fp.read())
+        written = orjson.loads(await _read_config_json(emhass_conf["config_path"]))
     except (OSError, orjson.JSONDecodeError):
         return None
     if not isinstance(written, dict):
@@ -1022,20 +1224,20 @@ async def _config_json_ca_paths() -> dict[str, str] | None:
 
 
 def _config_json_is_newer() -> bool:
-    """True when config.json was written after params.pkl: edited by hand since the last
+    """True when config.json was written after params.json: edited by hand since the last
     start or save, which write config.json first."""
     try:
         written = os.stat(emhass_conf["config_path"]).st_mtime_ns
-        built = os.stat(emhass_conf["data_path"] / params_file).st_mtime_ns
+        built = os.stat(state_files.params_path(emhass_conf)).st_mtime_ns
     except OSError:
         return False
     return written > built
 
 
 async def _saved_ca_paths(saved: dict | None) -> dict[str, str]:
-    """The CA paths a save keeps: those in params.pkl (``saved``), or in config.json when
-    params.pkl cannot be read or config.json was edited by hand after it. A config.json
-    that cannot be read or parsed says nothing about them: the params.pkl ones are kept,
+    """The CA paths a save keeps: those in params.json (``saved``), or in config.json when
+    params.json cannot be read or config.json was edited by hand after it. A config.json
+    that cannot be read or parsed says nothing about them: the params.json ones are kept,
     so a typo in a hand edit does not turn a pinned CA into the default CAs."""
     if saved is None or _config_json_is_newer():
         written = await _config_json_ca_paths()
@@ -1073,7 +1275,7 @@ def _keep_saved_ca_paths(saved_paths: dict[str, str], config: dict, new_params: 
     the path, so each save from it sends true. Taking that as "the default CAs" would
     drop the path the operator wrote into config.json. A save that sends false still
     turns the check off. ``saved_paths`` is from _saved_ca_paths. Changes ``config``
-    (config.json) and ``new_params`` (params.pkl) in place; True when it kept one.
+    (config.json) and ``new_params`` (params.json) in place; True when it kept one.
     """
     new_conf = new_params.get("retrieve_hass_conf")
     if not isinstance(new_conf, dict):
@@ -1143,8 +1345,7 @@ async def _current_config() -> dict | None:
     path = emhass_conf.get("config_path")
     try:
         if path and Path(path).is_file():
-            async with aiofiles.open(str(path), "rb") as data:
-                current = orjson.loads(await data.read())
+            current = orjson.loads(await _read_config_json(path))
             return current if isinstance(current, dict) else None
     except (OSError, orjson.JSONDecodeError):
         return None
@@ -1205,7 +1406,7 @@ async def _current_shape(current, defaults, new_topology, new_compiled):
 @app.route("/set-config", methods=["POST"])
 async def parameter_set():
     """
-    Receive JSON config, and save config to file (config.json and param.pkl)
+    Receive JSON config, and save config to file (config.json and params.json)
 
     """
     config = {}
@@ -1327,7 +1528,9 @@ async def parameter_set():
     # configuration saved now, as the page was served it, is the reference.
     await _take_resent_ca_paths_as_true(request_data)
     current = await _served_config()
-    inverter_faults += config_value_faults(request_data, config, current)
+    inverter_faults += config_value_faults(
+        request_data, config, current, saved_model_type=await _saved_model_type()
+    )
     # Every run builds one entry per load and solves loads x time steps: the loads, the
     # groups and that product, a heat_topology's included, are held to their bounds
     if not inverter_faults:
@@ -1384,7 +1587,7 @@ async def parameter_set():
         return await make_response(["Unable to save params file, missing data_path"], 500)
 
     # Build both files' contents before writing either, so a failure here leaves the
-    # saved pair as it was instead of a new config.json next to an empty params.pkl.
+    # saved pair as it was instead of a new config.json next to an empty params.json.
     try:
         saved_params = await build_params(emhass_conf, params_secrets, config, app.logger)
     except (ValueError, TypeError, KeyError, AttributeError, IndexError) as e:
@@ -1393,11 +1596,11 @@ async def parameter_set():
     if type(saved_params) is bool and not saved_params:
         return await make_response([error_msg_associations_file], 500)
     config_content = orjson.dumps(config, option=orjson.OPT_INDENT_2).decode()
-    params_content = pickle.dumps((emhass_conf["config_path"], saved_params))
+    params_content = state_files.params_content(emhass_conf["config_path"], saved_params)
 
-    # Each file is replaced whole, so an action reading params.pkl meanwhile sees the
+    # Each file is replaced whole, so an action reading params.json meanwhile sees the
     # old file or the new one. The lock keeps two saves, on this worker or another,
-    # from leaving config.json from one next to params.pkl from the other.
+    # from leaving config.json from one next to params.json from the other.
     async with _open_lock_slot(_config_save_slot()) as slot:
         if not await _wait_for_lock(slot, CONFIG_SAVE_LOCK_WAIT_S):
             app.logger.error("Another configuration save is running. Nothing was saved")
@@ -1412,7 +1615,9 @@ async def parameter_set():
             saved = await _read_saved_params()
             if _keep_saved_ca_paths(await _saved_ca_paths(saved), config, saved_params):
                 config_content = orjson.dumps(config, option=orjson.OPT_INDENT_2).decode()
-                params_content = pickle.dumps((emhass_conf["config_path"], saved_params))
+                params_content = state_files.params_content(
+                    emhass_conf["config_path"], saved_params
+                )
             refused = await _db_server_change_refusal(saved_params, saved)
             if refused is not None:
                 return refused
@@ -1421,13 +1626,21 @@ async def parameter_set():
             # first, so when it fails neither file has changed
             try:
                 await _write_config_json(emhass_conf["config_path"], config_content)
+            except state_files.SharedFolderWrite as exc:
+                # The reason is one of EMHASS's fixed texts (a file name at most, no
+                # folder, nothing of the content)
+                reason = str(exc)
+                app.logger.error("%s (%s)", CONFIG_NOT_SAVED_TEXT, reason)
+                return await make_response([CONFIG_NOT_SAVED_TEXT, reason], 403)
             except OSError as e:
                 app.logger.error("Config save failed: config.json: %s", type(e).__name__)
                 return await make_response(["Unable to save config file"], 500)
             try:
-                await replace_file(emhass_conf["data_path"] / params_file, params_content)
+                await state_files.write_private(
+                    state_files.params_path(emhass_conf), params_content
+                )
             except OSError as e:
-                app.logger.error("Config save failed: params.pkl: %s", type(e).__name__)
+                app.logger.error("Config save failed: %s: %s", params_file, type(e).__name__)
                 return await make_response(["Unable to save params file"], 500)
         finally:
             unlock_file(slot)
@@ -1437,7 +1650,8 @@ async def parameter_set():
 
 
 def _runtime_params_for_log(runtimeparams: dict) -> str:
-    """The runtime parameters as JSON for a log line, with the API token masked.
+    """The runtime parameters as JSON for a log line, with credentials, the location
+    and the API token masked (_redacted_params).
 
     JSON rather than a Python dict, so the line can be pasted back into the web UI
     to replay a run (#468). As with ``repr()`` before, a string value cannot break
@@ -1448,18 +1662,28 @@ def _runtime_params_for_log(runtimeparams: dict) -> str:
     spelling the log filter does not recognise.
     """
     try:
-        text = api_auth.mask_text(json.dumps(api_auth.redacted(runtimeparams), ensure_ascii=False))
+        text = api_auth.mask_text(json.dumps(_redacted_params(runtimeparams), ensure_ascii=False))
     except (TypeError, ValueError, RecursionError):
-        return str(api_auth.redacted(runtimeparams))
+        return str(_redacted_params(runtimeparams))
     return "".join(
         char if char.isprintable() else "\\u007f" if char == "\x7f" else json.dumps(char)[1:-1]
         for char in text
     )
 
 
+async def _saved_model_type():
+    """The model_type in the saved params, or None, for /set-config: a configuration
+    saved back as /get-config returned it keeps its model_type."""
+    try:
+        saved = await state_files.read_params(emhass_conf)
+    except (state_files.StateFileUnreadable, OSError):
+        return None
+    return ((saved or {}).get("optim_conf") or {}).get("model_type")
+
+
 async def _load_params_and_runtime(request, emhass_conf, logger):
     """
-    Loads configuration parameters from pickle and runtime parameters from the request.
+    Loads configuration parameters from params.json and runtime parameters from the request.
     Returns a tuple (params, costfun, runtimeparams) or raises an exception/returns None on failure.
     A body that is JSON but not an object raises RuntimeParamError.
     """
@@ -1497,32 +1721,23 @@ async def _load_params_and_runtime(request, emhass_conf, logger):
 
 
 async def _load_params(emhass_conf, logger):
-    """Load the configuration parameters saved in params.pkl.
+    """Load the configuration parameters saved in params.json.
 
     Returns (params as a JSON string, costfun), or (None, None) on failure.
     """
-    params = None
     costfun = "profit"
-    params_path = emhass_conf["data_path"] / params_file
-
-    if params_path.exists():
-        async with aiofiles.open(str(params_path), "rb") as fid:
-            content = await fid.read()
-            try:
-                _, params = pickle.loads(content)  # Don't overwrite emhass_conf["config_path"]
-            except (EOFError, pickle.UnpicklingError, UnicodeDecodeError):
-                logger.error(
-                    "params.pkl is corrupted or truncated (race condition); cannot proceed"
-                )
-                return None, None
-            # Set local costfun variable
-            if params.get("optim_conf") is not None:
-                costfun = params["optim_conf"].get("costfun", "profit")
-            params = orjson.dumps(params).decode()
-    else:
-        logger.error("Unable to find params.pkl file")
+    try:
+        params = await state_files.read_params(emhass_conf)
+    except (state_files.StateFileUnreadable, OSError):
+        logger.error(f"{params_file} is unreadable; cannot proceed")
         return None, None
-    return params, costfun
+    if params is None:
+        logger.error(f"Unable to find {params_file} file")
+        return None, None
+    # Set local costfun variable
+    if isinstance(params.get("optim_conf"), dict):
+        costfun = params["optim_conf"].get("costfun", "profit")
+    return orjson.dumps(params).decode(), costfun
 
 
 def _attach_ui_metadata(
@@ -1828,10 +2043,8 @@ async def _handle_ml_actions(action_name, input_data_dict, emhass_conf, logger):
 
 
 async def _save_injection_dict(injection_dict, data_path):
-    """Helper to save injection dict to pickle."""
-    async with aiofiles.open(str(data_path / injection_dict_file), "wb") as fid:
-        content = pickle.dumps(injection_dict)
-        await fid.write(content)
+    """Helper to save the results page's parts (JSON, in the private folder)."""
+    await state_files.write_injection({**emhass_conf, "data_path": data_path}, injection_dict)
 
 
 @app.route("/api/v1/last-run", methods=["GET"])
@@ -2313,7 +2526,26 @@ async def action_call(action_name: str):
 
     The non-blocking file lock also protects against another Gunicorn worker.
     publish-data and dry runs are not locked; atomic result files remain readable.
+    An action name EMHASS does not know is refused first, without logging it.
+    The request's status and error body come from its own log lines (_RequestLog).
     """
+    if action_name not in WEB_ACTIONS:
+        app.logger.error("ERROR: passed action is not valid")
+        return await make_response("EMHASS >> ERROR: Passed action is not valid... \n", 400)
+    request_log = _RequestLog()
+    token = _request_log.set(request_log)
+    try:
+        return await _action_call_logged(action_name)
+    except state_files.InputFileRefused:
+        # set_input_data_dict answers these with a 400 already; any other reader too
+        app.logger.error(state_files.INPUT_REFUSED_TEXT)
+        return await make_response("EMHASS >> ERROR: " + state_files.INPUT_REFUSED_TEXT + "\n", 400)
+    finally:
+        request_log.closed = True
+        _request_log.reset(token)
+
+
+async def _action_call_logged(action_name: str):
     if action_name not in {"naive-mpc-optim", "dayahead-optim", "perfect-optim"}:
         return await _action_call_unlocked(action_name)
 
@@ -2479,6 +2711,12 @@ async def _setup_paths() -> tuple[Path, Path, Path, Path, Path, Path]:
     emhass_conf["associations_path"] = associations_path
     emhass_conf["legacy_config_path"] = legacy_config_path
     emhass_conf["data_path"] = data_path
+    # The folder DATA_PATH names stays private when options.json moves data_path
+    # (to /share, say): the API token, params.json and the signing key live there.
+    emhass_conf["private_path"] = data_path
+    # Known now, before anything can fail: no write from outside it lands in it
+    state_files.register_private(data_path)
+    emhass_conf.pop("input_path", None)  # settled again from these paths (settle_layout)
     emhass_conf["root_path"] = root_path
     return (
         config_path,
@@ -2551,39 +2789,79 @@ async def _setup_secrets(args: dict | None, options_path: Path) -> str:
     return params_secrets.get("server_ip", "0.0.0.0")
 
 
+PRIVATE_FOLDER_UNUSABLE_TEXT = (
+    "The folder DATA_PATH names does not exist and could not be made, so EMHASS has nowhere "
+    "to keep its own files, params.json and the data signing key (it never keeps them in a "
+    "data_path set by options.json). Create that folder, or set DATA_PATH to a folder only "
+    "EMHASS can write"
+)
+
+
+class PrivateFolderUnusable(OSError):
+    """The private folder (DATA_PATH) is missing and cannot be made."""
+
+
+def _settle_layout_now() -> None:
+    """settle_layout on the server's conf, never raising: a conf it cannot settle is
+    refused by _refuse_while_unsettled instead."""
+    try:
+        state_files.settle_layout(emhass_conf)
+    except Exception:  # noqa: BLE001 - logged; the requests are refused (fail closed)
+        app.logger.error(state_files.LAYOUT_UNSETTLED_TEXT)
+
+
 def _validate_data_path(root_path: Path) -> None:
     """Helper to validate and create the data path if necessary."""
-    # Check if data path exists
-    if not os.path.isdir(emhass_conf["data_path"]):
+    # Check if data path exists. In a settled shared layout data_path is the private
+    # folder: it is made below, never replaced by another folder
+    settled_shared = emhass_conf.get("input_path") is not None
+    if not settled_shared and not os.path.isdir(emhass_conf["data_path"]):
         app.logger.warning("Unable to find data_path: " + str(emhass_conf["data_path"]))
+        # The data folder was the private folder (DATA_PATH, not moved by options.json):
+        # the folder taking its place is private too, as it was before
+        moved_together = state_files.unsigned_allowed(emhass_conf)
         if os.path.isdir(Path("/data/")):
             emhass_conf["data_path"] = Path("/data/")
         else:
             Path(root_path / "data/").mkdir(parents=True, exist_ok=True)
             emhass_conf["data_path"] = root_path / "data/"
+        if moved_together:
+            emhass_conf["private_path"] = emhass_conf["data_path"]
         app.logger.info("data_path has been set to " + str(emhass_conf["data_path"]))
+    private = emhass_conf.get("private_path")
+    if private is not None and not os.path.isdir(private):
+        # Never the data folder in its place (it may be shared): the folder is made, owner
+        # only, as a pip install's data folder would be; if that fails, start-up stops here
+        try:
+            Path(private).mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError as exc:
+            raise PrivateFolderUnusable(PRIVATE_FOLDER_UNUSABLE_TEXT) from exc
+        app.logger.warning(
+            "The folder DATA_PATH names did not exist; EMHASS made it (owner only) to keep its "
+            "own files, params.json and the data signing key there"
+        )
+    # A data folder that is not the private folder is input only: EMHASS keeps its own
+    # files in the private folder from here on (state_files.settle_layout)
+    if state_files.settle_layout(emhass_conf):
+        app.logger.info(
+            "The data folder is used for input files only; EMHASS keeps its own files in "
+            + str(emhass_conf["data_path"])
+        )
 
 
 async def _load_injection_dict() -> dict | None:
     """Helper to load the injection dictionary."""
-    # Initialize this global dict
-    if (emhass_conf["data_path"] / injection_dict_file).exists():
-        async with aiofiles.open(str(emhass_conf["data_path"] / injection_dict_file), "rb") as fid:
-            content = await fid.read()
-            try:
-                return pickle.loads(content)
-            except (EOFError, pickle.UnpicklingError, UnicodeDecodeError):
-                # File truncated due to write race condition; treat as not yet available
-                return None
-    else:
-        return None
+    try:
+        return await state_files.read_injection(emhass_conf)
+    except (state_files.StateFileUnreadable, OSError):
+        return None  # treat as not yet available
 
 
 async def _build_and_save_params(
     config: dict, costfun: str, logging_level: str, config_path: Path
 ) -> dict:
-    """Helper to build parameters and save them to a pickle file."""
-    # Build params from config and param_secrets (migrate params to correct config catagories), save result to params.pkl
+    """Helper to build parameters and save them to params.json."""
+    # Build params from config and param_secrets (migrate params to correct config catagories), save result to params.json
     params = await build_params(emhass_conf, params_secrets, config, app.logger)
     if type(params) is bool:
         raise Exception("A error has occurred while building params")
@@ -2594,16 +2872,14 @@ async def _build_and_save_params(
     # Replaced whole: every Gunicorn worker writes this file as it starts, while the
     # others may already be reading it.
     if os.path.exists(str(emhass_conf["data_path"])):
-        await replace_file(
-            emhass_conf["data_path"] / params_file,
-            pickle.dumps((emhass_conf["config_path"], params)),
-        )
+        await state_files.write_params(emhass_conf, emhass_conf["config_path"], params)
+        state_files.remove_legacy_files(emhass_conf, app.logger)
     else:
         raise Exception("missing: " + str(emhass_conf["data_path"]))
     return params
 
 
-class _ActionLogHandler(logging.FileHandler):
+class _ActionLogHandler(state_files.DataFolderFileHandler):
     """The action log's file handler. It appends as logging.FileHandler does, and
     once the file has grown past ACTION_LOG_MAX_BYTES it keeps only the last
     ACTION_LOG_KEEP_BYTES of it, from the first whole line on. It never cuts into
@@ -2625,7 +2901,11 @@ class _ActionLogHandler(logging.FileHandler):
     append is a seek then a write, it can leave NUL bytes where it would have
     been, and each process knows only of its own cuts, so a cut by another can
     take an action's error unnoticed. A reader that overlaps the cut can see old
-    and new bytes spliced, so the readers decode with errors="replace"."""
+    and new bytes spliced, so the readers decode with errors="replace".
+
+    It opens the file as state_files.DataFolderFileHandler does, for appending and for
+    the cut (open_for_update): in a shared layout never through a link, and only a
+    regular file."""
 
     # Where in the file the newest action's " >> " line is, and the first ERROR
     # logged after it: None while there is none, -1 once it has been cut away.
@@ -2635,6 +2915,10 @@ class _ActionLogHandler(logging.FileHandler):
     _action_line_at: int | None = None
     _error_at: int | None = None
     action_line = ""  # the newest action's line itself, which a reader's ref must match
+
+    def __init__(self, filename, no_follow: bool = True, **kwargs):
+        # _configure_logging passes no_follow for the layout (state_files.log_file_handler)
+        super().__init__(filename, no_follow, **kwargs)
 
     @property
     def lost_action_line(self) -> bool:
@@ -2689,7 +2973,7 @@ class _ActionLogHandler(logging.FileHandler):
         size = os.fstat(self.stream.fileno()).st_size
         if size <= ACTION_LOG_MAX_BYTES:
             return 0
-        with open(self.baseFilename, "rb+") as fp:
+        with self.open_for_update() as fp:
             if newest is None or not 0 <= newest < size:
                 # not measured: take the last line for the newest record
                 newest = fp.read().rfind(b"\n", 0, size - 1) + 1
@@ -2732,7 +3016,13 @@ async def _configure_logging(logging_level: str) -> None:
     ]:
         app.logger.removeHandler(old)
         old.close()
-    file_logger = _ActionLogHandler(action_log_path)
+    # In a shared layout never through a link (state_files). A file that cannot be
+    # opened (a folder in its place): the console only, one ERROR
+    file_logger = state_files.log_file_handler(
+        action_log_path, emhass_conf, app.logger, _ActionLogHandler
+    )
+    if file_logger is None:
+        file_logger = logging.NullHandler()
     formatter = logging.Formatter("%(levelname)s - %(name)s - %(message)s")
     file_logger.setFormatter(formatter)  # add format to Handler
     file_logger.addFilter(_not_from_a_dry_run)
@@ -2766,15 +3056,8 @@ async def _configure_logging(logging_level: str) -> None:
 
 
 def _cleanup_entities() -> Path:
-    """Helper to remove entity/metadata files."""
-    # If entity_path exists, remove any entity/metadata files
-    ent_path = emhass_conf["data_path"] / "entities"
-    if os.path.exists(ent_path):
-        entity_path_contents = os.listdir(ent_path)
-        if len(entity_path_contents) > 0:
-            for entity in entity_path_contents:
-                os.remove(ent_path / entity)
-    return ent_path
+    """Helper to remove entity/metadata files, never through a link (state_files)."""
+    return state_files.empty_entities_folder(emhass_conf, app.logger)
 
 
 async def _initialize_connections(params: dict) -> None:
@@ -2852,6 +3135,10 @@ async def initialize(args: dict | None = None):
     try:
         server_ip = await _setup_secrets(args, options_path)
     finally:
+        # options.json may have moved data_path (build_secrets). Settled here, before
+        # anything else can fail (a config.json that is not JSON, the Supervisor), so a
+        # start that stops later never keeps EMHASS's own files in a shared data folder
+        _settle_layout_now()
         api_auth.log_status(app.logger, api_auth.bind_host(params_secrets.get("server_ip")))
         browser_guard.load_options(options_path, app.logger)
         browser_guard.log_status(app.logger)
@@ -2863,12 +3150,22 @@ async def initialize(args: dict | None = None):
     )
     # Validate Data Path
     _validate_data_path(root_path)
+    # Read or make the data signing key now, so a key that cannot be used is reported at start
+    await asyncio.to_thread(state_files.ensure_signing_key, emhass_conf, app.logger)
     # Load Injection Dict
     injection_dict = await _load_injection_dict()
     # Build and Save Params
     params = await _build_and_save_params(config, costfun, logging_level, config_path)
     # Configure Logging
     await _configure_logging(logging_level)
+    # What this version will refuse, said once at start rather than at the first failed run
+    utils.saved_model_type_warning(params, app.logger)
+    imported, refused = await asyncio.to_thread(
+        state_files.import_previous_results, emhass_conf, app.logger
+    )
+    await asyncio.to_thread(
+        state_files.warn_leftover_files, emhass_conf, app.logger, imported, refused
+    )
     # Cleanup Entities
     entity_path = _cleanup_entities()
     # Initialize Continual Publish Thread
@@ -2881,7 +3178,7 @@ async def initialize(args: dict | None = None):
     app.logger.info(
         "Home Assistant data fetch will be performed using url: " + params_secrets["hass_url"]
     )
-    app.logger.info("The data path is: " + str(emhass_conf["data_path"]))
+    app.logger.info("The data path is: " + str(state_files.input_dir(emhass_conf)))
     app.logger.info("The config path is: " + str(emhass_conf["config_path"]))
     app.logger.info("The logging is: " + str(logging_level))
     try:

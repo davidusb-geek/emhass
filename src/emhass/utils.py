@@ -18,6 +18,7 @@ import stat
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 from collections.abc import Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -37,6 +38,7 @@ import yaml
 from plotly.subplots import make_subplots
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
+from emhass import state_files
 from emhass.connection_manager import (
     HASS_TIMEOUT,
     HASS_URL_UNSET_REFUSED,
@@ -181,9 +183,17 @@ def get_logger(
     logger.fileSetting = save_to_file
     if save_to_file:
         if os.path.isdir(emhass_conf["data_path"]):
-            ch = logging.FileHandler(emhass_conf["data_path"] / "logger_emhass.log")
+            # A file that cannot be opened (a folder in its place): the console, one ERROR
+            ch = (
+                state_files.log_file_handler(
+                    pathlib.Path(emhass_conf["data_path"]) / "logger_emhass.log",
+                    emhass_conf,
+                    logger,
+                )
+                or logging.StreamHandler()
+            )
         else:
-            raise Exception("Unable to access data_path: " + emhass_conf["data_path"])
+            raise Exception("Unable to access data_path: " + str(emhass_conf["data_path"]))
     else:
         ch = logging.StreamHandler()
     if logging_level == "DEBUG":
@@ -3987,10 +3997,11 @@ async def treat_runtimeparams(
                 default=default,
                 cast=caster,
             )
-        # model_type becomes part of the model's file name, whether the request
-        # or the saved configuration supplied it
-        if params["passed_data"]["model_type"] is not None:
-            validate_runtime_file_name("model_type", params["passed_data"]["model_type"])
+        # model_type becomes part of the model's file name and is shown on the results
+        # page, whether the request or the saved configuration supplied it
+        check_model_type(
+            params["passed_data"]["model_type"], set_type, runtimeparams, params, logger
+        )
         # config_defaults.json always supplies var_model, and a GUI save writes that stock
         # value back to config.json. An unset or stock var_model follows the configured
         # load sensor, so a custom sensor_power_load_no_var_loads is the forecaster input (#1208).
@@ -6026,7 +6037,7 @@ def get_injection_dict_forecast_model_fit(df_fit_pred: pd.DataFrame, mlf: MLFore
     """
     fig = df_fit_pred.plot(render_mode="svg")
     fig.layout.template = "presentation"
-    fig.update_yaxes(title_text=mlf.model_type)
+    fig.update_yaxes(title_text=html.escape(str(mlf.model_type)))
     fig.update_xaxes(title_text="Time")
     image_path_0 = _fig_to_html(fig, include_plotlyjs=True)
     # The dict of plots
@@ -7554,7 +7565,7 @@ def get_injection_dict_forecast_model_tune(df_pred_optim: pd.DataFrame, mlf: MLF
     """
     fig = df_pred_optim.plot(render_mode="svg")
     fig.layout.template = "presentation"
-    fig.update_yaxes(title_text=mlf.model_type)
+    fig.update_yaxes(title_text=html.escape(str(mlf.model_type)))
     fig.update_xaxes(title_text="Time")
     image_path_0 = _fig_to_html(fig, include_plotlyjs=True)
     # The dict of plots
@@ -9257,8 +9268,22 @@ async def replace_file(path, content: str | bytes) -> None:
     """Write ``content`` to ``path`` through a temporary file and os.replace, so a
     reader running at the same time sees the old file or the new one, never a
     partly written one."""
-    # Replace what a symlink points to, not the link itself.
-    path = os.path.realpath(path)
+    # The private folder of a shared layout (state_files): never through a link
+    if state_files.writes_without_following(path):
+        data = content if isinstance(content, bytes) else content.encode("utf-8")
+        await asyncio.to_thread(state_files.replace_whole_sync, path, data)
+        return
+    # Outside the private folder (config.json, say): through the opened folder, never
+    # landing in the private folder whatever is swapped meanwhile (state_files)
+    if state_files.guards_outside_writes(path):
+        data = content if isinstance(content, bytes) else content.encode("utf-8")
+        await asyncio.to_thread(state_files.replace_outside_private, path, data)
+        return
+    # Replace what a symlink points to, not the link itself; never into the private
+    # folder from outside it (state_files; on paths where there are no folder descriptors)
+    target = os.path.realpath(path)
+    state_files.check_link_target(path, target)
+    path = target
     tmp = f"{path}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
     try:
         async with aiofiles.open(tmp, "wb" if isinstance(content, bytes) else "w") as f:
@@ -11091,13 +11116,18 @@ def is_valid_db_port(value) -> bool:
 
 
 def config_value_faults(
-    config: dict, defaults: dict | None = None, current: dict | None = None
+    config: dict,
+    defaults: dict | None = None,
+    current: dict | None = None,
+    saved_model_type=None,
 ) -> list[str]:
     """Faults in the settings that name files, hosts or the cost function, or that are
     outside their bounds (bounded_value_faults), or whose time grid is too long.
 
     Used when a configuration is saved, so a value that the runtime checks would
-    refuse cannot be stored instead.
+    refuse cannot be stored instead. A ``model_type`` equal to the one already saved
+    (``saved_model_type``) keeps the older rule (a file name without a path), so a
+    configuration saved back as it was read is accepted.
 
     :param defaults: What a key ``config`` leaves out is saved as (the shipped
         defaults): the time grid is counted with it.
@@ -11131,7 +11161,10 @@ def config_value_faults(
     model_type = config.get("model_type")
     if model_type is not None:
         try:
-            validate_runtime_file_name("model_type", model_type)
+            if saved_model_type is not None and model_type == saved_model_type:
+                validate_runtime_file_name("model_type", model_type)
+            else:
+                validate_model_type(model_type)
         except RuntimeParamError as exc:
             faults.append(str(exc))
     # The settings that size a run, held to the bounds a request is held to
@@ -11194,6 +11227,18 @@ def db_endpoint_changes(saved_conf: dict, new_conf: dict, logins: list) -> list[
     return changed
 
 
+def saved_model_type_warning(params: dict, logger: logging.Logger) -> None:
+    """At start: say once that the saved model_type is not a plain name. It still works
+    where it is used; the configuration page asks for a plain name when a new one is saved."""
+    model_type = ((params or {}).get("optim_conf") or {}).get("model_type")
+    if model_type is not None and model_type_fault(model_type) is not None:
+        logger.warning(
+            "The model_type setting is not a plain name " + _MODEL_TYPE_RULE + ". The ML "
+            "actions still use it; a new value saved on the configuration page has to be a "
+            "plain name"
+        )
+
+
 def data_file_path(data_path, name) -> pathlib.Path:
     """The file ``name`` inside the data folder, refused if it would land outside it.
 
@@ -11222,9 +11267,13 @@ def data_file_path(data_path, name) -> pathlib.Path:
     if not inside:
         raise refused
     path = pathlib.Path(folder) / file_name
-    # A folder (or a link to one) is not a file a caller may write or load
-    if path.is_dir():
-        raise refused
+    # A folder (or a link to one) is not a file a caller may write or load; nor is a
+    # name the file system cannot hold (too long)
+    try:
+        if path.is_dir():
+            raise refused
+    except OSError:
+        raise refused from None
     return path
 
 
@@ -11294,6 +11343,113 @@ def validate_runtime_file_name(name: str, value, suffix: str | None = None) -> s
         raise RuntimeParamError(f"{name} must not start with a dot or contain '..'")
     if suffix is not None and not value.lower().endswith(suffix.lower()):
         raise RuntimeParamError(f"{name} must end with {suffix}")
+    return value
+
+
+# What a plain model name is, for the warnings (model_type_fault)
+_MODEL_TYPE_RULE = (
+    "(up to 128 characters, starting with a letter, a digit or '_', without the characters "
+    "< > & \" ' ` / \\ : * ? | and without control or invisible characters)"
+)
+# Not in a model name: markup, a path, or what Windows refuses in a file name
+_MODEL_TYPE_REFUSED = frozenset("<>&\"'`/\\:*?|")
+_MODEL_TYPE_MAX = 128
+# In UTF-8 bytes: the model's file name (with a suffix and a temporary file's random
+# part) has to stay under the usual file system limit of 255 bytes
+_MODEL_TYPE_MAX_BYTES = 200
+# The actions that read or write a model by its model_type
+_MODEL_TYPE_ACTIONS = frozenset(
+    {
+        "forecast-model-fit",
+        "forecast-model-predict",
+        "forecast-model-tune",
+        "regressor-model-fit",
+        "regressor-model-predict",
+    }
+)
+
+
+def _model_type_used(set_type: str, runtimeparams: dict, params: dict) -> bool:
+    """Whether this action uses model_type: an ML action, or an optimization whose load
+    forecast is the ML forecaster."""
+    if set_type in _MODEL_TYPE_ACTIONS:
+        return True
+    method = runtimeparams.get("load_forecast_method")
+    if method is None:
+        method = (params.get("optim_conf") or {}).get("load_forecast_method")
+    return str(method) == "mlforecaster"
+
+
+def check_model_type(
+    model_type, set_type: str, runtimeparams: dict, params: dict, logger: logging.Logger
+) -> None:
+    """Check the model_type an action runs with, where the action uses it.
+
+    A runtime value is never a path (validate_runtime_file_name), and where the action
+    uses it, it must be a plain name (validate_model_type). A saved value is only looked
+    at where it is used, so an unrelated action never fails on it; there it keeps the
+    older rule (a file name without a path), so a setup that worked keeps working, and
+    one that is not a plain name gets a warning. The plain-name rule applies when the
+    configuration is saved with a new value.
+
+    :raises RuntimeParamError: When the value is refused.
+    """
+    if model_type is None:
+        return
+    used = _model_type_used(set_type, runtimeparams, params)
+    if "model_type" in runtimeparams:
+        if used:
+            validate_model_type(model_type)
+        else:
+            validate_runtime_file_name("model_type", model_type)
+        return
+    if not used:
+        return
+    validate_runtime_file_name("model_type", model_type)
+    if model_type_fault(model_type) is not None:
+        logger.warning(
+            "The saved model_type has characters that the configuration page no longer "
+            "accepts; save a plain name there " + _MODEL_TYPE_RULE
+        )
+
+
+def model_type_fault(value) -> str | None:
+    """Why ``value`` is not a plain model name, or None when it is one.
+
+    A plain name is 1 to 128 characters (at most 200 bytes in UTF-8), starts with a
+    letter (any script), a digit or ``_``, does not end with a space, holds no ``..``,
+    no markup or path character (``< > & " ' ` / \\ : * ? |``) and no control or other
+    invisible character."""
+    if not isinstance(value, str) or not value:
+        return "model_type must be a non-empty string"
+    if len(value) > _MODEL_TYPE_MAX:
+        return f"model_type is longer than {_MODEL_TYPE_MAX} characters"
+    if len(value.encode("utf-8", "surrogatepass")) > _MODEL_TYPE_MAX_BYTES:
+        return f"model_type is longer than {_MODEL_TYPE_MAX_BYTES} bytes in UTF-8"
+    if not (value[0].isalnum() or value[0] == "_"):
+        return "model_type must start with a letter, a digit or '_'"
+    if value != value.rstrip() or ".." in value:
+        return "model_type must not end with a space or contain '..'"
+    for char in value:
+        if char in _MODEL_TYPE_REFUSED:
+            return "model_type must not contain markup or path characters"
+        if char != " " and unicodedata.category(char)[0] in "CZ":
+            return "model_type must not contain control or invisible characters"
+    return None
+
+
+def validate_model_type(value) -> str:
+    """Check a runtime ``model_type``, or one being saved (/set-config), and return it.
+
+    It names the model's files in the data folder and is shown on the results
+    page, so it is kept to a plain name (model_type_fault). The error text never
+    holds the value.
+
+    :raises RuntimeParamError: When it is not a plain name.
+    """
+    fault = model_type_fault(value)
+    if fault is not None:
+        raise RuntimeParamError(fault)
     return value
 
 

@@ -8,7 +8,6 @@ import itertools
 import logging
 import os
 import pathlib
-import pickle
 import re
 import tempfile
 import threading
@@ -22,7 +21,7 @@ import orjson
 import pandas as pd
 import pytz
 
-from emhass import api_auth, command_line, retrieve_hass, utils, web_server
+from emhass import api_auth, command_line, retrieve_hass, state_files, utils, web_server
 from emhass.retrieve_hass import RetrieveHass, _is_supervisor_url
 from emhass.utils import RUNTIME_DENIED_KEYS, RuntimeParamError
 from tests.aioresponses_compat import aioresponses
@@ -1898,7 +1897,9 @@ class TestDatabaseServerChange(AuthSupportBase):
             defaults_path=self.dir / "defaults.json", config_path=self.dir / "config.json"
         )
         (self.data / web_server.params_file).write_bytes(
-            pickle.dumps((self.dir / "config.json", {"retrieve_hass_conf": dict(self.SAVED)}))
+            state_files.params_content(
+                self.dir / "config.json", {"retrieve_hass_conf": dict(self.SAVED)}
+            )
         )
         # build_params and param_to_config reduced to a pass-through, so what is saved
         # is the defaults (none) plus the body
@@ -1922,6 +1923,11 @@ class TestDatabaseServerChange(AuthSupportBase):
         self.secrets = self.enterContext(patch.object(web_server, "params_secrets", {}))
         os.environ[api_auth.INGRESS_PORT_ENV] = "8099"
         await self.enable()
+        # params.json is written to the private folder (state_files), config.json with
+        # replace_file
+        self.write_private = self.enterContext(
+            patch.object(state_files, "write_private", new_callable=AsyncMock)
+        )
 
     async def save(self, changes, *, ingress=None):
         body = {**self.SAVED, **changes}
@@ -1935,6 +1941,7 @@ class TestDatabaseServerChange(AuthSupportBase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(await response.get_json(), [web_server.DB_SERVER_CHANGE_REFUSED])
         self.replace.assert_not_awaited()
+        self.write_private.assert_not_awaited()
 
     async def test_a_server_change_is_refused_while_a_login_is_stored(self):
         self.secrets.update(self.LOGIN)
@@ -2011,14 +2018,14 @@ class TestDatabaseServerChange(AuthSupportBase):
         config_path = self.dir / "config.json"
         for state, content in (
             ("missing", None),
-            ("not a pickle", b"not a pickle"),
-            # unpickling these raises ModuleNotFoundError and AttributeError
-            ("no such module", b"cno_such_module_p3r3\nThing\n."),
-            ("no such name", b"cos\nno_such_name_p3r3\n."),
-            ("not a pair", pickle.dumps({"retrieve_hass_conf": {}})),
-            ("params not a dict", pickle.dumps((config_path, ["x"]))),
-            ("conf a list", pickle.dumps((config_path, {"retrieve_hass_conf": ["x"]}))),
-            ("conf a text", pickle.dumps((config_path, {"retrieve_hass_conf": "x"}))),
+            ("not JSON", b"not JSON"),
+            # a file cut short, and one that is not UTF-8
+            ("cut short", state_files.params_content(config_path, {})[:-1]),
+            ("not UTF-8", b'{"params": "\xff"}'),
+            ("no params", orjson.dumps({"retrieve_hass_conf": {}})),
+            ("params not a dict", state_files.params_content(config_path, ["x"])),
+            ("conf a list", state_files.params_content(config_path, {"retrieve_hass_conf": ["x"]})),
+            ("conf a text", state_files.params_content(config_path, {"retrieve_hass_conf": "x"})),
         ):
             with self.subTest(state=state):
                 if content is None:
@@ -2034,6 +2041,7 @@ class TestDatabaseServerChange(AuthSupportBase):
                         await response.get_json(), [web_server.SAVED_PARAMS_UNREADABLE]
                     )
                     self.replace.assert_not_awaited()
+                    self.write_private.assert_not_awaited()
         # With no login stored there is nothing to keep, and the save goes through
         self.secrets.clear()
         self.assertEqual((await self.save(defaults)).status_code, 200)
@@ -2043,7 +2051,9 @@ class TestDatabaseServerChange(AuthSupportBase):
         os.environ["SUPERVISOR_TOKEN"] = "supervisor-token"
         response = await self.save({"influxdb_host": "127.0.0.9"}, ingress=ADMIN)
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(self.replace.await_count, 2)
+        # config.json and params.json
+        self.assertEqual(self.replace.await_count, 1)
+        self.assertEqual(self.write_private.await_count, 1)
 
     async def test_the_administrator_exception_needs_a_real_add_on(self):
         # Without SUPERVISOR_TOKEN this is not an add-on, and with EMHASS_INGRESS_PEERS
@@ -2279,7 +2289,7 @@ class TestDatabaseFlags(AuthSupportBase):
         await self.enable()
 
     async def _startup(self, overrides):
-        """What a worker does as it starts: config.json, build_config, build_params, params.pkl."""
+        """What a worker does as it starts: config.json, build_config, build_params, params.json."""
         config = orjson.loads((self.src / "data/config_defaults.json").read_bytes())
         config.update(overrides)
         (self.dir / "config.json").write_bytes(orjson.dumps(config))
@@ -2294,7 +2304,7 @@ class TestDatabaseFlags(AuthSupportBase):
             web_server.emhass_conf, web_server.params_secrets, built, logger
         )
         (self.data / web_server.params_file).write_bytes(
-            pickle.dumps((self.dir / "config.json", params))
+            state_files.params_content(self.dir / "config.json", params)
         )
         return built
 
@@ -2325,8 +2335,8 @@ class TestDatabaseFlags(AuthSupportBase):
         self.assertEqual(await response.get_json(), [web_server.DB_SERVER_CHANGE_REFUSED])
 
     def _reader(self):
-        """A RetrieveHass built from the saved params.pkl, as an action builds it."""
-        params = pickle.loads((self.data / web_server.params_file).read_bytes())[1]
+        """A RetrieveHass built from the saved params.json, as an action builds it."""
+        params = orjson.loads((self.data / web_server.params_file).read_bytes())["params"]
         return RetrieveHass(
             "http://127.0.0.1:1/",
             "token",
@@ -2405,12 +2415,12 @@ class TestDatabaseFlags(AuthSupportBase):
             )
 
     def _saved_conf(self):
-        params = pickle.loads((self.data / web_server.params_file).read_bytes())[1]
+        params = orjson.loads((self.data / web_server.params_file).read_bytes())["params"]
         return params["retrieve_hass_conf"], orjson.loads((self.dir / "config.json").read_bytes())
 
     async def test_a_ui_resave_keeps_a_hand_written_ca_path(self):
         # The web UI shows a CA path as a ticked checkbox and sends true for it. The path
-        # stays, in params.pkl and config.json, for a token caller and for an ingress
+        # stays, in params.json and config.json, for a token caller and for an ingress
         # administrator, and the rest of the save goes through
         influx_ca, vm_ca = str(self.dir / "influx-ca.pem"), str(self.dir / "vm-ca.pem")
         hand_written = {
@@ -2498,7 +2508,7 @@ class TestDatabaseFlags(AuthSupportBase):
         self.assertEqual((self.data / web_server.params_file).read_bytes(), saved)
 
     def _edit_config_json(self, **changes):
-        """Edit config.json by hand, after the last start: newer than params.pkl."""
+        """Edit config.json by hand, after the last start: newer than params.json."""
         path = self.dir / "config.json"
         written = orjson.loads(path.read_bytes())
         written.update(changes)
@@ -2507,7 +2517,7 @@ class TestDatabaseFlags(AuthSupportBase):
         os.utime(path, ns=(built + 10**9, built + 10**9))
 
     async def test_a_ca_path_edited_into_config_json_since_the_start_is_kept(self):
-        # params.pkl still holds the old path. A save keeps the one in config.json, which
+        # params.json still holds the old path. A save keeps the one in config.json, which
         # the web UI showed: an ingress administrator saves it; for a token caller it is
         # a different CA file than the readers use, so refused, and nothing is written
         old_ca, new_ca = str(self.dir / "old-ca.pem"), str(self.dir / "new-ca.pem")
@@ -2527,7 +2537,7 @@ class TestDatabaseFlags(AuthSupportBase):
     async def test_a_ca_path_is_kept_from_config_json_when_params_pkl_cannot_be_read(self):
         ca = str(self.dir / "private-ca.pem")
         built = await self._startup({**self.SERVER, "influxdb_verify_ssl": ca})
-        (self.data / web_server.params_file).write_bytes(b"not a pickle")
+        (self.data / web_server.params_file).write_bytes(b"not JSON")
         response = await self._ingress_admin_save({**built, "influxdb_verify_ssl": True})
         self.assertEqual(response.status_code, 200)
         params, config = self._saved_conf()
@@ -2535,13 +2545,13 @@ class TestDatabaseFlags(AuthSupportBase):
         self.assertEqual(config["influxdb_verify_ssl"], ca)
 
     def _age_config_json(self):
-        """config.json older than params.pkl, as after restoring a backup of it."""
+        """config.json older than params.json, as after restoring a backup of it."""
         built = (self.data / web_server.params_file).stat().st_mtime_ns
         os.utime(self.dir / "config.json", ns=(built - 10**9, built - 10**9))
 
     async def test_a_config_json_older_than_params_pkl_gives_no_ca_path(self):
-        # Only a config.json written after params.pkl was edited since: an older one
-        # (a restored backup) leaves the params.pkl path in place, for every caller
+        # Only a config.json written after params.json was edited since: an older one
+        # (a restored backup) leaves the params.json path in place, for every caller
         saved_ca, older_ca = str(self.dir / "saved-ca.pem"), str(self.dir / "older-ca.pem")
         for caller, save in (("token", self._save), ("ingress admin", self._ingress_admin_save)):
             with self.subTest(caller=caller):
@@ -2560,12 +2570,12 @@ class TestDatabaseFlags(AuthSupportBase):
         # nothing; posting the kept one saves it
         pkl_ca, json_ca = str(self.dir / "pkl-ca.pem"), str(self.dir / "json-ca.pem")
         refused = ["influxdb_verify_ssl must be true or false"]
-        for newer, kept in (("params.pkl", pkl_ca), ("config.json", json_ca)):
+        for newer, kept in (("params.json", pkl_ca), ("config.json", json_ca)):
             other = json_ca if kept == pkl_ca else pkl_ca
             with self.subTest(newer=newer):
                 built = await self._startup({**self.SERVER, "influxdb_verify_ssl": pkl_ca})
                 self._edit_config_json(influxdb_verify_ssl=json_ca)
-                if newer == "params.pkl":
+                if newer == "params.json":
                     self._age_config_json()
                 before = (self.data / web_server.params_file).read_bytes()
                 for caller, save in (
@@ -2581,17 +2591,17 @@ class TestDatabaseFlags(AuthSupportBase):
                 params, config = self._saved_conf()
                 self.assertEqual(params["influxdb_verify_ssl"], kept)
                 self.assertEqual(config["influxdb_verify_ssl"], kept)
-        # With params.pkl unreadable the config.json path is the one kept, and matches
+        # With params.json unreadable the config.json path is the one kept, and matches
         ca = str(self.dir / "private-ca.pem")
         built = await self._startup({**self.SERVER, "influxdb_verify_ssl": ca})
-        (self.data / web_server.params_file).write_bytes(b"not a pickle")
+        (self.data / web_server.params_file).write_bytes(b"not JSON")
         response = await self._ingress_admin_save({**built, "influxdb_verify_ssl": ca})
         self.assertEqual(response.status_code, 200, await response.get_json())
         self.assertEqual(self._saved_conf()[0]["influxdb_verify_ssl"], ca)
 
     async def test_a_config_json_that_cannot_be_parsed_keeps_the_saved_ca_path(self):
-        # Newer than params.pkl, as after a hand edit with a typo: it says nothing about
-        # the CA path, so the one in params.pkl is kept, never true in its place. For the
+        # Newer than params.json, as after a hand edit with a typo: it says nothing about
+        # the CA path, so the one in params.json is kept, never true in its place. For the
         # ingress administrator, and for any caller while no login is stored
         ca = str(self.dir / "pinned-ca.pem")
         cases = (
@@ -2617,7 +2627,7 @@ class TestDatabaseFlags(AuthSupportBase):
                         self.assertEqual(config["influxdb_verify_ssl"], ca)
 
     async def test_with_neither_file_readable_a_save_keeps_no_ca_path(self):
-        # params.pkl cannot be read and config.json cannot be parsed: neither names a CA
+        # params.json cannot be read and config.json cannot be parsed: neither names a CA
         # path, so none is kept and the save is decided as one with no path in it. True
         # saves for the ingress administrator and for a token caller while no login is
         # stored; with one stored there is nothing to compare its server with. A posted
@@ -2637,14 +2647,14 @@ class TestDatabaseFlags(AuthSupportBase):
                     patch.object(web_server, "params_secrets", dict(secrets)),
                 ):
                     built = await self._startup({**self.SERVER, "influxdb_verify_ssl": ca})
-                    (self.data / web_server.params_file).write_bytes(b"not a pickle")
+                    (self.data / web_server.params_file).write_bytes(b"not JSON")
                     (self.dir / "config.json").write_bytes(b'{"influxdb_verify_ssl": ')
                     response = await save({**built, "influxdb_verify_ssl": posted})
                     if posted is not True:
                         self.assertEqual(response.status_code, 400)
                         self.assertEqual(await response.get_json(), refused)
                         self.assertEqual(
-                            (self.data / web_server.params_file).read_bytes(), b"not a pickle"
+                            (self.data / web_server.params_file).read_bytes(), b"not JSON"
                         )
                         continue
                     self.assertEqual(response.status_code, status, await response.get_json())
@@ -2657,8 +2667,8 @@ class TestDatabaseFlags(AuthSupportBase):
 
     async def test_a_config_json_that_cannot_be_replaced_gets_a_fixed_answer(self):
         # A folder where config.json should be stands in for a file that cannot be
-        # replaced. It cannot be read either, so the params.pkl path is kept and the save
-        # gets as far as the write: a fixed 500, and neither file changes
+        # replaced. It cannot be read either, so the params.json path is kept and the save
+        # gets as far as the write: a fixed 403 with its reason, and neither file changes
         ca = str(self.dir / "pinned-ca.pem")
         config_json = self.dir / "config.json"
         for caller, save in (("token", self._save), ("ingress admin", self._ingress_admin_save)):
@@ -2670,8 +2680,16 @@ class TestDatabaseFlags(AuthSupportBase):
                     config_json.mkdir()
                     try:
                         response = await save({**built, "influxdb_verify_ssl": posted})
-                        self.assertEqual(response.status_code, 500)
-                        self.assertEqual(await response.get_json(), ["Unable to save config file"])
+                        # A folder in place of config.json is refused with the fixed text
+                        # and its reason (web_server._write_config_json)
+                        self.assertEqual(response.status_code, 403)
+                        self.assertEqual(
+                            await response.get_json(),
+                            [
+                                web_server.CONFIG_NOT_SAVED_TEXT,
+                                "config.json was not written: a folder",
+                            ],
+                        )
                         self.assertEqual((self.data / web_server.params_file).read_bytes(), before)
                         self.assertEqual(list(config_json.iterdir()), [])
                         self.assertEqual(list(self.dir.glob("*.tmp")), [])
@@ -3079,7 +3097,7 @@ class TestDatabaseFlagReaders(unittest.IsolatedAsyncioTestCase):
     async def test_a_ca_load_that_never_returns_holds_no_shared_thread(self):
         # A stat on a stale network mount can block for ever. Its load holds one thread
         # of the CA loader's own, however many reads ask for that path: asyncio.to_thread
-        # and aiofiles, which every action uses to read params.pkl, keep working. A read
+        # and aiofiles, which every action uses to read params.json, keep working. A read
         # after the first wait is refused at once instead of starting another load
         import aiofiles
 

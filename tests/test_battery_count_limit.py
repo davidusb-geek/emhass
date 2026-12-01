@@ -118,7 +118,7 @@ def web(tmp_path, monkeypatch):
         return asyncio.run(go())
 
     def files():
-        return conf["config_path"].read_bytes(), (tmp_path / "params.pkl").read_bytes()
+        return conf["config_path"].read_bytes(), (tmp_path / "params.json").read_bytes()
 
     assert post("/set-config", '{"battery_minimum_state_of_charge": 0.3}')[0] == 200
     return type("Web", (), {"post": staticmethod(post), "files": staticmethod(files)})

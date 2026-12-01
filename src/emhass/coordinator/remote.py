@@ -23,7 +23,6 @@ import hmac
 import http.client
 import inspect
 import json
-import os
 import pathlib
 import socket
 import threading
@@ -39,6 +38,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from emhass import state_files
 from emhass.coordinator.interface import (
     FEATURES,
     KINDS,
@@ -739,10 +739,13 @@ class CommitLog:
         """Whether the records are on disk (always, with no file)."""
         if self._path is None:
             return True
-        tmp = self._path.with_name(self._path.name + ".tmp")
         try:
-            tmp.write_text(json.dumps(list(self._records.values())), encoding="utf-8")
-            os.replace(tmp, self._path)
+            # a new temp file with a random name, never through a link (state_files)
+            state_files.replace_whole_sync(
+                self._path,
+                json.dumps(list(self._records.values())).encode("utf-8"),
+                state_files.SHARED_MODE,
+            )
         except OSError:
             return False  # kept in memory: a restart would forget the change
         return True

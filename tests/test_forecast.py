@@ -2167,6 +2167,55 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(p_pv), len(self.fcst.forecast_dates))
         self.assertFalse(p_pv.isna().any())
 
+    @fixture_clock()
+    async def test_a_refused_solcast_cache_is_fetched_once(self):
+        """A cache whose signature does not match is refused. The refetched forecast is
+        saved signed, so the runs after it read the cache instead of calling Solcast each
+        time (and running into the daily cap)."""
+        from unittest.mock import patch
+
+        from emhass import state_files
+
+        self._isolate_solcast_counter_dir()
+        folder = self._isolate_weather_cache_dir()
+        self.fcst.emhass_conf["private_path"] = folder
+        cache_path = folder / "weather_forecast_data.pkl"
+        test_data_path = str(emhass_conf["data_path"] / "test_response_solcast_get_method.json")
+        async with aiofiles.open(test_data_path, "rb") as f:
+            payload = orjson.loads(await f.read())
+        self.fcst.params = {
+            "passed_data": {"weather_forecast_cache": False, "weather_forecast_cache_only": False}
+        }
+        self.fcst.retrieve_hass_conf["solcast_api_key"] = "123456"
+        self.fcst.retrieve_hass_conf["solcast_rooftop_id"] = "123456"
+        with (
+            patch.object(self.fcst, "_solcast_rate_limit_ok", return_value=True),
+            aioresponses() as mocked,
+        ):
+            mocked.get(
+                re.compile(r"https://api\.solcast\.com\.au/.*"), payload=payload, repeat=True
+            )
+            first = await self.fcst.get_weather_forecast(method="solcast")
+            # signed as another kind: the tag does not match
+            cache_path.write_bytes(
+                state_files.dumps_signed(
+                    first, state_files.KIND_MLFORECASTER, self.fcst.emhass_conf
+                )
+            )
+            for _ in range(4):
+                frame = await self.fcst.get_weather_forecast(method="solcast")
+                self.assertIsInstance(frame, pd.DataFrame)
+            calls = sum(len(c) for c in mocked.requests.values())
+        # one call for the first run (no cache), one after the refusal, then the cache
+        self.assertEqual(calls, 2)
+        content = cache_path.read_bytes()
+        self.assertIsInstance(
+            state_files.loads_trusted(
+                content, state_files.KIND_WEATHER_CACHE, self.fcst.emhass_conf, "w"
+            ),
+            pd.DataFrame,
+        )
+
     # Test output weather forecast using Forecast.Solar with mock get request data
     @fixture_clock()
     async def test_get_weather_forecast_solarforecast_method_mock(self):

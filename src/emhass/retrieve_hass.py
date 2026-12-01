@@ -6,6 +6,7 @@ import contextlib
 import contextvars
 import copy
 import functools
+import locale
 import logging
 import math
 import operator
@@ -15,19 +16,18 @@ import re
 import socket
 import threading
 import time
-import uuid
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Self
 from urllib.parse import quote
 
-import aiofiles
 import aiohttp
 import numpy as np
 import orjson
 import pandas as pd
 
+from emhass import state_files
 from emhass.connection_manager import (
     HASS_HISTORY_TIMEOUT,
     HASS_REDIRECT_REFUSED,
@@ -120,14 +120,29 @@ async def run_metadata_io(func, /, *args):
     )
 
 
-def read_metadata_text(metadata_path: pathlib.Path) -> str | None:
+# metadata.json is a few KiB; a larger one is not EMHASS's
+_METADATA_MAX_BYTES = 16 << 20
+
+
+def _metadata_encoding() -> str:
+    """The platform's encoding, the one open() uses for text: metadata.json is written
+    and read in it (a currency sign is not UTF-8 on Windows)."""
+    return locale.getpreferredencoding(False)
+
+
+def read_metadata_text(metadata_path: pathlib.Path, nofollow: bool = False) -> str | None:
     """metadata.json's text, or None when there is no file. Text in the platform's
-    encoding, as save_metadata_entry writes it. Blocking: run it on the metadata thread
-    (run_metadata_io)."""
-    if not os.path.isfile(metadata_path):
+    encoding, as save_metadata_entry writes it. Only a regular file is read, opened
+    without blocking (a FIFO cannot hold the thread), and with ``nofollow`` not through a
+    link (state_files.read_regular_file); NotARegularFile or FileTooLarge (OSError)
+    otherwise. Blocking: run it on the metadata thread (run_metadata_io)."""
+    try:
+        content = state_files.read_regular_file(
+            metadata_path, nofollow=nofollow, max_size=_METADATA_MAX_BYTES
+        )
+    except FileNotFoundError:
         return None
-    with open(metadata_path) as file:
-        return file.read()
+    return content.decode(_metadata_encoding())
 
 
 def save_metadata_entry(
@@ -136,26 +151,46 @@ def save_metadata_entry(
     entry: dict,
     time_step: int,
     logger: logging.Logger,
+    nofollow: bool = True,
 ) -> None:
     """Save one entity's entry in metadata.json and lower its lowest_time_step to
-    time_step if needed, committed via an atomic os.replace so a reader never sees a
-    truncated or half-written document. Blocking: run it on the metadata thread
-    (run_metadata_io), where calls do not interleave."""
-    if os.path.isfile(metadata_path):
-        with open(metadata_path) as file:
-            content = file.read()
+    time_step if needed, committed whole (state_files.replace_whole_sync: a new temp
+    file with a random name, created exclusively without following a link, then
+    os.replace) so a reader never sees a truncated or half-written document. The file
+    read first is read as read_metadata_text reads it (with ``nofollow``, in a shared
+    layout, never through a link); one that cannot be read or parsed is set aside as
+    corrupt when it can be. A set-aside that fails (any OS error, a folder at
+    metadata_corrupt.json say) is logged and the fresh index, with the entry, is
+    still written. An index write that fails (any OS error: a folder at the name, a
+    permission error, a full or read-only disk) is logged and the call returns
+    without raising: the entity file is saved, its entry is not. Blocking: run it on
+    the metadata thread (run_metadata_io), where calls do not interleave."""
+    try:
+        content = read_metadata_text(metadata_path, nofollow)
+    except (OSError, ValueError):
+        content = ""  # not a file EMHASS wrote: handled as corrupt
+    if content is not None:
         try:
             metadata = orjson.loads(content)
+            if not isinstance(metadata, dict):
+                raise orjson.JSONDecodeError("not an object", "", 0)
         except orjson.JSONDecodeError:
             logger.error(f"Corrupted metadata file found at {metadata_path}. Creating a new one.")
             metadata = {}
             # Quarantine the corrupted file; tolerate it already having been moved
-            # by a concurrent process.
+            # by a concurrent process, or not being movable there (a folder at either
+            # name): the fresh index is still written when it can be.
             corrupt_path = metadata_path.with_name("metadata_corrupt.json")
             try:
                 os.replace(metadata_path, corrupt_path)
             except FileNotFoundError:
                 pass
+            except OSError as exc:
+                logger.error(
+                    "The corrupted metadata file could not be set aside as metadata_corrupt.json "
+                    "(%s)",
+                    type(exc).__name__,
+                )
     else:
         metadata = {}
     # Save entity metadata, key = entity_id
@@ -163,13 +198,23 @@ def save_metadata_entry(
     # Find lowest frequency to set for continual loop freq
     if metadata.get("lowest_time_step") is None or metadata["lowest_time_step"] > time_step:
         metadata["lowest_time_step"] = time_step
-    # Atomic commit: write to a per-process temp file then os.replace, so a
-    # concurrent reader always sees a complete document (old or new, never a
-    # partial write).
-    tmp_path = metadata_path.with_name(f"metadata.json.{os.getpid()}.tmp")
-    with open(tmp_path, "w") as file:
-        file.write(orjson.dumps(metadata, option=orjson.OPT_INDENT_2).decode())
-    os.replace(tmp_path, metadata_path)
+    try:
+        state_files.replace_whole_sync(
+            metadata_path,
+            orjson.dumps(metadata, option=orjson.OPT_INDENT_2)
+            .decode()
+            .encode(_metadata_encoding()),
+            state_files.SHARED_MODE,
+        )
+    except OSError as exc:
+        # Any OS error (a folder at metadata.json, a permission error, a full or
+        # read-only disk): the entity file is saved, its entry is not
+        logger.error(
+            "metadata.json of the saved entities could not be written (%s): the entry of %s "
+            "is not saved in it",
+            type(exc).__name__,
+            entity_id,
+        )
 
 
 header_accept = "application/json"
@@ -4031,12 +4076,12 @@ class RetrieveHass:
                 # the temp name unique even if the same entity is published
                 # concurrently (this write is not on the metadata thread).
                 entity_file = data_file_path(entities_path, entity_id + ".json")
-                tmp_entity_path = entity_file.with_name(
-                    f"{entity_id}.json.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+                await asyncio.to_thread(
+                    state_files.replace_whole_sync,
+                    entity_file,
+                    orjson.dumps(parsed, option=orjson.OPT_INDENT_2),
+                    state_files.SHARED_MODE,
                 )
-                async with aiofiles.open(tmp_entity_path, "w") as file:
-                    await file.write(orjson.dumps(parsed, option=orjson.OPT_INDENT_2).decode())
-                os.replace(tmp_entity_path, entity_file)
 
                 # Save the required metadata to json file, on the metadata thread
                 # (save_metadata_entry); the time step in minutes, a day included.
@@ -4057,6 +4102,7 @@ class RetrieveHass:
                     entry,
                     int(self.freq.total_seconds() / 60),
                     self.logger,
+                    state_files.shared_layout(self.emhass_conf),
                 )
                 self.logger.debug("Saved " + entity_id + " to json file")
 

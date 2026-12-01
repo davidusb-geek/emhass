@@ -2311,17 +2311,15 @@ class TestCommandLineAsyncUtils(unittest.IsolatedAsyncioTestCase):
         mock_rh = Mock()
         p_pv_forecast = pd.Series([1, 2])
         # 1. Force is_model_outdated to False so it attempts to load
-        # 2. Mock aiofiles to return bytes
-        # 3. Mock pickle.loads to raise a generic Exception (not one of the specific caught ones)
+        # 2. Make the load (state_files.load_trusted_file, which reads and unpickles the
+        #    model) raise a generic Exception (not one of the specific caught ones)
         with (
             patch("emhass.command_line.is_model_outdated", return_value=False),
-            patch("emhass.command_line.aiofiles.open") as mock_file,
-            patch("pickle.loads", side_effect=Exception("Generic catastrophe")),
+            patch(
+                "emhass.state_files.load_trusted_file",
+                side_effect=Exception("Generic catastrophe"),
+            ),
         ):
-            # Setup mock file context
-            mock_file_handle = AsyncMock()
-            mock_file.return_value.__aenter__.return_value = mock_file_handle
-            mock_file_handle.read.return_value = b"some bytes"
             # Execute
             result = await adjust_pv_forecast(
                 logger=mock_logger,
@@ -2773,12 +2771,12 @@ class TestCommandLineAsyncUtils(unittest.IsolatedAsyncioTestCase):
         open_meteo.assert_awaited()
 
     @patch("emhass.command_line.publish_json", new_callable=AsyncMock)
-    @patch("emhass.retrieve_hass.open", create=True)
+    @patch("emhass.state_files.read_regular_file")
     @patch("os.path.isfile")
     @patch("os.listdir")
     @patch("os.path.exists")
     async def test_publish_and_update_freq(
-        self, mock_exists, mock_listdir, mock_isfile, mock_aio_open, mock_publish_json
+        self, mock_exists, mock_listdir, mock_isfile, mock_read, mock_publish_json
     ):
         """Test the background loop helper that checks for cached entities and updates frequency."""
         input_data_dict = {}
@@ -2805,10 +2803,9 @@ class TestCommandLineAsyncUtils(unittest.IsolatedAsyncioTestCase):
         ]
         mock_isfile.return_value = True
         # Mock reading the metadata.json file
-        # metadata.json is read with open() in a worker thread (read_metadata_text)
-        mock_aio_open.return_value.__enter__.return_value.read.return_value = orjson.dumps(
-            {"lowest_time_step": 15}
-        ).decode()
+        # metadata.json is read in a worker thread (read_metadata_text, through
+        # state_files.read_regular_file)
+        mock_read.return_value = orjson.dumps({"lowest_time_step": 15})
         res = await _publish_and_update_freq(input_data_dict, entity_path, logger, current_freq)
         # publish_json should only be called for "sensor1.json", NOT
         # "metadata.json" nor the ".tmp" temp file.
@@ -2860,10 +2857,10 @@ class TestCommandLineAsyncUtils(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(res, prefix)
 
     @patch("emhass.command_line.pd.read_json")
-    @patch("emhass.retrieve_hass.open", create=True)
+    @patch("emhass.state_files.read_regular_file")
     @patch("os.path.isfile")
     @patch("emhass.command_line.datetime")
-    async def test_publish_json(self, mock_datetime, mock_isfile, mock_aio_open, mock_read_json):
+    async def test_publish_json(self, mock_datetime, mock_isfile, mock_read, mock_read_json):
         """Test the individual JSON file extraction and posting mechanism."""
         entity_path = pathlib.Path("/mock/entities")
         entity_file = "sensor_test.json"
@@ -2876,6 +2873,16 @@ class TestCommandLineAsyncUtils(unittest.IsolatedAsyncioTestCase):
             },
             "rh": mock_rh,
         }
+        # metadata.json is read in a worker thread (read_metadata_text, through
+        # state_files.read_regular_file): there when os.path.isfile says so
+        metadata_content = {}
+
+        def read_regular_file(path, **_kwargs):
+            if not mock_isfile.return_value:
+                raise FileNotFoundError(path)
+            return metadata_content["bytes"]
+
+        mock_read.side_effect = read_regular_file
         # Test 1: Metadata file is missing
         mock_isfile.return_value = False
         res = await publish_json(entity_file, input_data_dict, entity_path, logger)
@@ -2893,10 +2900,7 @@ class TestCommandLineAsyncUtils(unittest.IsolatedAsyncioTestCase):
                 "type_var": "custom",
             }
         }
-        # metadata.json is read with open() in a worker thread (read_metadata_text)
-        mock_aio_open.return_value.__enter__.return_value.read.return_value = orjson.dumps(
-            mock_metadata
-        ).decode()
+        metadata_content["bytes"] = orjson.dumps(mock_metadata)
         # Setup mocked Pandas DataFrame representing the saved sensor data
         idx = pd.date_range("2024-01-01", periods=3, freq="30min", tz="UTC")
         mock_df = pd.DataFrame({0: [100.0, 200.0, 300.0]}, index=idx)

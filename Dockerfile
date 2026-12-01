@@ -25,7 +25,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PATH="/app/.venv/bin:$PATH" \
     WORKER_CLASS=uvicorn.workers.UvicornWorker \
     PORT=5000 \
-    IP=0.0.0.0
+    IP=0.0.0.0 \
+    DATA_PATH=/data/
 
 WORKDIR /app
 
@@ -102,16 +103,22 @@ LABEL \
     org.opencontainers.image.description="EMHASS python package and requirements, in Home Assistant Debian container."
 
 # Entrypoint script inline
+# The example history and results files go into the DATA_PATH folder, EMHASS's private
+# folder, made owner only when it is not there yet, as the web server makes it (/data
+# without DATA_PATH). A copy that fails is logged and the start goes on.
 # The environment is fully synced at build time (step 4), so gunicorn starts straight from the venv
 # and uv has no part in starting the container.
 ENTRYPOINT ["/usr/bin/tini", "--", "/bin/bash", "-c", "set -e && \
-if [ ! -f /data/long_train_data.pkl ]; then \
+results_dir=\"${DATA_PATH:-/data}\" && \
+if [ ! -f \"$results_dir/long_train_data.pkl\" ]; then \
     echo 'Initializing data: Copying default PKL file...'; \
-    cp /app/data/long_train_data.pkl /data/; \
+    mkdir -p -m 700 \"$results_dir\" && cp /app/data/long_train_data.pkl \"$results_dir/\" \
+        || echo 'Initializing data: the default PKL file could not be copied into the DATA_PATH folder'; \
 fi && \
-if [ ! -f /data/opt_res_latest.csv ]; then \
+if [ ! -f \"$results_dir/opt_res_latest.csv\" ]; then \
     echo 'Initializing data: Copying default CSV file...'; \
-    cp /app/data/opt_res_latest.csv /data/; \
+    mkdir -p -m 700 \"$results_dir\" && cp /app/data/opt_res_latest.csv \"$results_dir/\" \
+        || echo 'Initializing data: the default CSV file could not be copied into the DATA_PATH folder'; \
 fi && \
 WORKER_CLASS=${WORKER_CLASS:-uvicorn.workers.UvicornWorker} && \
 PORT=${PORT:-5000} && \

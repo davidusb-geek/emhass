@@ -59,8 +59,8 @@ browser go to `/login`). The health check stays open so container health checks 
 2. `emhass_api_token` in `options.json` (add-on option);
 3. `emhass_api_token` in `secrets_emhass.yaml` (quote it: YAML can change an unquoted number).
 
-**If none is set, EMHASS generates one** the first time it starts and keeps it in the data folder, in the file
-`emhass_api_token` (mode `0600` on POSIX; never a link). Later starts reuse it, so it survives restarts. The log names the file,
+**If none is set, EMHASS generates one** the first time it starts and keeps it in the data folder (the folder `DATA_PATH` names, `/data` by default, even when `data_path` is moved elsewhere), in the file
+`emhass_api_token` (mode `0600` on POSIX; never a link). On Windows the file gets the permissions of its folder, see [Change data_path](mlregressor.md#change-data-path). Later starts reuse it, so it survives restarts. The log names the file,
 never the token. In the add-on the web UI shows it to you through ingress. Set `EMHASS_API_TOKEN_AUTOGENERATE=false` to
 disable generation: EMHASS then answers `503` until you configure a token (Home Assistant ingress is still served, since it needs no token).
 
