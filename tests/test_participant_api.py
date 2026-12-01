@@ -1614,7 +1614,6 @@ def test_a_caller_without_the_token_is_refused_before_its_body(data_path):
     ],
 )
 def test_a_session_refuses_a_horizon_it_cannot_plan(data_path, window, problem):
-
     ec = _conf(data_path)
     with pytest.raises(WindowRefused, match=problem):
         asyncio.run(
@@ -6505,7 +6504,9 @@ def test_an_interrupted_commit_past_its_horizon_is_not_the_held_plan(tmp_path, m
     log.end("a", "accepted", "")
     log.begin("b", [7.0, 9.0], horizon)
     assert log.started("b")
-    log.end("b", "partial", "EMHASS stopped while it was publishing this plan", {"interrupted": True})
+    log.end(
+        "b", "partial", "EMHASS stopped while it was publishing this plan", {"interrupted": True}
+    )
     stepper = participant_api.PlanStepper()
     stepper.following, stepper.resumed = "b", b"key"
     monkeypatch.setattr(participant_api, "plan_stepper", lambda c: stepper)

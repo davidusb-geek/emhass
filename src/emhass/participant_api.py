@@ -430,9 +430,7 @@ async def _publish(
             )
         # a time budget that ran out leaves entities unposted, without a
         # refusal: Home Assistant may still hold the plan from before them
-        unposted = (
-            out.attrs.get("entities_not_posted", 0) if isinstance(out, pd.DataFrame) else 0
-        )
+        unposted = out.attrs.get("entities_not_posted", 0) if isinstance(out, pd.DataFrame) else 0
         if out is None or refused or unposted:
             # Home Assistant has no transaction: what was published before the
             # failure stays, until this EMHASS publishes again.
