@@ -1367,15 +1367,22 @@ def _registered_forms(folder: str) -> tuple[str, ...]:
 def _own_file(path, emhass_conf: dict) -> bool:
     """Whether ``path`` is in the folder EMHASS keeps its files in, and that folder is the
     private folder (or inside it): only there is an untagged pickle trusted. Whether that
-    folder is the private one is decided by strings, as unsigned_allowed. Neither ``path``
-    nor the folder is resolved here: ``path`` is in that folder as configured or, for a
-    registered private folder, in the real folder found at start (utils.data_file_path
-    names files through the real folder). A link repointed after the start leads to a
-    folder that is not EMHASS's own."""
+    folder is the private one is decided by strings, as unsigned_allowed. For a registered
+    private folder, neither ``path`` nor the folder is resolved here: ``path`` is in that
+    folder as configured or in the real folder found at start (utils.data_file_path names
+    files through the real folder), so a link repointed after the start leads to a folder
+    that is not EMHASS's own. A caller with ``data_path`` only (no ``private_path``
+    registered) also accepts the real folder ``data_path`` resolves to."""
     if not unsigned_allowed(emhass_conf):
         return False
     folder = _norm(os.path.dirname(str(path)) or ".")
-    return any(_within(folder, own) for own in _registered_forms(_norm(data_dir(emhass_conf))))
+    own_dir = _norm(data_dir(emhass_conf))
+    forms = (
+        _as_written_and_resolved(own_dir)
+        if emhass_conf.get("private_path") is None or not _private_folders
+        else _registered_forms(own_dir)
+    )
+    return any(_within(folder, own) for own in forms)
 
 
 # The largest pickle EMHASS reads from its own folder (models, the weather cache): far

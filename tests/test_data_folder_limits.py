@@ -27,6 +27,7 @@ import os
 import pathlib
 import shutil
 import socket
+import tempfile
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -446,15 +447,17 @@ def test_a_fifo_with_a_reader_is_refused_and_gets_nothing(tmp_path):
 
 
 @posix
-def test_a_socket_is_refused_with_the_fixed_refusal(tmp_path):
-    _, config = _in_place_setup(tmp_path)
-    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        server.bind(str(config))
-        with pytest.raises(state_files.SharedFolderWrite, match="not a regular file"):
-            _within(lambda: state_files.write_in_place_outside_private(config, MARKER))
-    finally:
-        server.close()
+def test_a_socket_is_refused_with_the_fixed_refusal():
+    # Keep sun_path below macOS's 104-byte AF_UNIX limit (pytest's tmp_path exceeds it).
+    with tempfile.TemporaryDirectory(dir="/tmp" if os.path.isdir("/tmp") else None) as raw_tmp:
+        _, config = _in_place_setup(pathlib.Path(raw_tmp))
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            server.bind(str(config))
+            with pytest.raises(state_files.SharedFolderWrite, match="not a regular file"):
+                _within(lambda: state_files.write_in_place_outside_private(config, MARKER))
+        finally:
+            server.close()
 
 
 def test_a_folder_is_refused_with_the_fixed_refusal(tmp_path):

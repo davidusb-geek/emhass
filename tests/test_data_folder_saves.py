@@ -1672,6 +1672,16 @@ def test_a_private_folder_reached_through_a_junction_is_known_in_both_forms(tmp_
         assert state_files._own_file(resolved, conf)
         assert state_files._own_file(named / "old_mlf.pkl", conf)
         assert not state_files._own_file(share / "old_mlf.pkl", conf)
+        # A caller with data_path only (no private_path, no settle_layout) also loads an
+        # untagged model resolved through utils.data_file_path (macOS /var, Windows 8.3).
+        only_data = {"data_path": named}
+        (real / "old_mlf.pkl").write_bytes(pickle.dumps({"OLD": 1}))
+        model_path = utils.data_file_path(only_data["data_path"], "old_mlf.pkl")
+        assert state_files._own_file(model_path, only_data)
+        assert _run(
+            state_files.load_trusted_file(model_path, state_files.KIND_MLFORECASTER, only_data)
+        ) == {"OLD": 1}
+        assert not state_files._own_file(share / "old_mlf.pkl", only_data)
     finally:
         _drop_link(root / "plink")
 

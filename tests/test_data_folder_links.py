@@ -298,6 +298,23 @@ def test_a_model_named_through_the_linked_folder_as_written_is_own(tmp_path):
     assert state_files._own_file(real / "old_mlf.pkl", conf)
 
 
+def test_a_data_path_only_caller_behind_a_link_loads_its_untagged_model(tmp_path):
+    """A library or test caller with ``data_path`` only (macOS /var/folders -> /private/var,
+    Windows 8.3 temp paths) never called settle_layout; utils.data_file_path resolves the
+    folder, and load_trusted_file still recognises it as EMHASS's own folder."""
+    import pickle
+
+    folders = _layout(tmp_path, "parent", "default")
+    conf = {"data_path": folders["named"]}
+    (folders["real"] / "old_mlf.pkl").write_bytes(pickle.dumps({"OLD": 1}))
+    path = utils.data_file_path(conf["data_path"], "old_mlf.pkl")
+    assert path.parent == folders["real"]
+    assert state_files._own_file(path, conf)
+    loaded = asyncio.run(state_files.load_trusted_file(path, state_files.KIND_MLFORECASTER, conf))
+    assert loaded == {"OLD": 1}
+    assert not state_files._own_file(folders["share"] / "old_mlf.pkl", conf)
+
+
 def test_an_untagged_model_behind_a_link_repointed_after_the_start_is_refused(tmp_path):
     """DATA_PATH a link to one folder at the start, pointed at another folder later: the
     private folder stays the real folder found at the start, so an untagged model in the
