@@ -346,6 +346,44 @@ def test_an_untagged_model_behind_a_link_repointed_after_the_start_is_refused(tm
     assert loaded == {"OLD": 1}
 
 
+def test_repointing_registered_data_link_without_private_path_is_still_refused(tmp_path):
+    """When a private folder is registered, a conf with ``data_path`` only pointing at it
+    still uses the registered forms (never a fresh resolution), so repointing that link
+    after registration refuses an untagged pickle in the new target; a ``data_path``-only
+    caller on a different folder still resolves its own folder."""
+    import pickle
+
+    first, second, other = tmp_path / "first", tmp_path / "second", tmp_path / "other"
+    first.mkdir()
+    second.mkdir()
+    other.mkdir()
+    link = tmp_path / "dlink"
+    link.symlink_to(first, target_is_directory=True)
+    other_link = tmp_path / "olink"
+    other_link.symlink_to(other, target_is_directory=True)
+    state_files.register_private(link)
+    conf = {"data_path": link}  # no private_path key
+    kind = state_files.KIND_MLFORECASTER
+    (first / "old_mlf.pkl").write_bytes(pickle.dumps({"OLD": 1}))
+    assert asyncio.run(
+        state_files.load_trusted_file(utils.data_file_path(link, "old_mlf.pkl"), kind, conf)
+    ) == {"OLD": 1}
+    link.unlink()
+    link.symlink_to(second, target_is_directory=True)
+    (second / "old_mlf.pkl").write_bytes(pickle.dumps({"NOT EMHASS'S": 1}))
+    repointed = utils.data_file_path(link, "old_mlf.pkl")
+    assert repointed.parent == second
+    assert not state_files._own_file(repointed, conf)
+    with pytest.raises(state_files.UntrustedPickle, match="not signed by this EMHASS"):
+        asyncio.run(state_files.load_trusted_file(repointed, kind, conf))
+    # A data-only caller using a different folder outside the registered one still loads
+    (other / "own_mlf.pkl").write_bytes(pickle.dumps({"OTHER": 1}))
+    other_conf = {"data_path": other_link}
+    other_path = utils.data_file_path(other_link, "own_mlf.pkl")
+    assert state_files._own_file(other_path, other_conf)
+    assert asyncio.run(state_files.load_trusted_file(other_path, kind, other_conf)) == {"OTHER": 1}
+
+
 def test_a_folder_without_a_link_is_registered_once(tmp_path):
     state_files.register_private(tmp_path)
     assert state_files._private_folders == (state_files._norm(tmp_path),)

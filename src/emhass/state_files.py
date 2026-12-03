@@ -1367,21 +1367,23 @@ def _registered_forms(folder: str) -> tuple[str, ...]:
 def _own_file(path, emhass_conf: dict) -> bool:
     """Whether ``path`` is in the folder EMHASS keeps its files in, and that folder is the
     private folder (or inside it): only there is an untagged pickle trusted. Whether that
-    folder is the private one is decided by strings, as unsigned_allowed. For a registered
-    private folder, neither ``path`` nor the folder is resolved here: ``path`` is in that
-    folder as configured or in the real folder found at start (utils.data_file_path names
-    files through the real folder), so a link repointed after the start leads to a folder
-    that is not EMHASS's own. A caller with ``data_path`` only (no ``private_path``
-    registered) also accepts the real folder ``data_path`` resolves to."""
+    folder is the private one is decided by strings, as unsigned_allowed. Once a private
+    folder is registered, neither ``path`` nor that folder is resolved here: ``path`` is in
+    that folder as configured or in the real folder found at start (utils.data_file_path
+    names files through the real folder), whether or not ``emhass_conf`` carries
+    ``private_path``, so a link repointed after registration leads to a folder that is not
+    EMHASS's own. Only when no folder is registered, or for a ``data_path``-only caller
+    using a different folder outside the registered one, is ``data_path`` also accepted as
+    it resolves now."""
     if not unsigned_allowed(emhass_conf):
         return False
     folder = _norm(os.path.dirname(str(path)) or ".")
     own_dir = _norm(data_dir(emhass_conf))
-    forms = (
-        _as_written_and_resolved(own_dir)
-        if emhass_conf.get("private_path") is None or not _private_folders
-        else _registered_forms(own_dir)
-    )
+    registered = bool(_private_folders or _no_follow_folders)
+    if not registered or (emhass_conf.get("private_path") is None and not _in_private(own_dir)):
+        forms = _as_written_and_resolved(own_dir)
+    else:
+        forms = _registered_forms(own_dir)
     return any(_within(folder, own) for own in forms)
 
 

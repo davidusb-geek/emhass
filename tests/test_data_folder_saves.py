@@ -1672,18 +1672,56 @@ def test_a_private_folder_reached_through_a_junction_is_known_in_both_forms(tmp_
         assert state_files._own_file(resolved, conf)
         assert state_files._own_file(named / "old_mlf.pkl", conf)
         assert not state_files._own_file(share / "old_mlf.pkl", conf)
-        # A caller with data_path only (no private_path, no settle_layout) also loads an
-        # untagged model resolved through utils.data_file_path (macOS /var, Windows 8.3).
-        only_data = {"data_path": named}
-        (real / "old_mlf.pkl").write_bytes(pickle.dumps({"OLD": 1}))
-        model_path = utils.data_file_path(only_data["data_path"], "old_mlf.pkl")
-        assert state_files._own_file(model_path, only_data)
-        assert _run(
-            state_files.load_trusted_file(model_path, state_files.KIND_MLFORECASTER, only_data)
-        ) == {"OLD": 1}
-        assert not state_files._own_file(share / "old_mlf.pkl", only_data)
     finally:
         _drop_link(root / "plink")
+
+
+def test_repointing_registered_junction_is_refused_even_without_private_path(tmp_path):
+    """Cross-platform check (junctions on Windows, symlinks on POSIX): once a private
+    folder is registered, repointing its link refuses an untagged file in the new target
+    even when ``emhass_conf`` only sets ``data_path``; an unregistered ``data_path``-only
+    caller (or one on a different folder) still resolves its folder."""
+    root = pathlib.Path(os.path.realpath(tmp_path))
+    first, second, other = root / "first", root / "second", root / "other"
+    first.mkdir()
+    second.mkdir()
+    other.mkdir()
+    link = root / "dlink"
+    other_link = root / "olink"
+    _make_link(link, first)
+    _make_link(other_link, other)
+    try:
+        conf = {"data_path": link}  # no private_path
+        (first / "old_mlf.pkl").write_bytes(pickle.dumps({"OLD": 1}))
+        # Unregistered fallback: resolves link -> first
+        assert state_files._own_file(utils.data_file_path(link, "old_mlf.pkl"), conf)
+        # Registered: snapshots (link, first); repointing link -> second is refused
+        state_files.register_private(link)
+        assert _run(
+            state_files.load_trusted_file(
+                utils.data_file_path(link, "old_mlf.pkl"), state_files.KIND_MLFORECASTER, conf
+            )
+        ) == {"OLD": 1}
+        _drop_link(link)
+        _make_link(link, second)
+        (second / "old_mlf.pkl").write_bytes(pickle.dumps({"NOT EMHASS'S": 1}))
+        repointed = utils.data_file_path(link, "old_mlf.pkl")
+        assert not state_files._own_file(repointed, conf)
+        with pytest.raises(state_files.UntrustedPickle, match="not signed by this EMHASS"):
+            _run(state_files.load_trusted_file(repointed, state_files.KIND_MLFORECASTER, conf))
+        # Different data-only folder outside the registered private folder still loads
+        (other / "own_mlf.pkl").write_bytes(pickle.dumps({"OTHER": 1}))
+        other_conf = {"data_path": other_link}
+        other_path = utils.data_file_path(other_link, "own_mlf.pkl")
+        assert state_files._own_file(other_path, other_conf)
+        assert _run(
+            state_files.load_trusted_file(other_path, state_files.KIND_MLFORECASTER, other_conf)
+        ) == {"OTHER": 1}
+    finally:
+        if os.path.lexists(link):
+            _drop_link(link)
+        if os.path.lexists(other_link):
+            _drop_link(other_link)
 
 
 def test_a_symbolic_link_and_a_junction_each_count_as_a_link(monkeypatch):
