@@ -1463,6 +1463,66 @@ class TestRuntimeParametersLog(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("‮", logged)
 
 
+class TestContinualPublishStart(unittest.IsolatedAsyncioTestCase):
+    """The continual_publish loop starts only when it is on in the saved
+    configuration; a runtime false still skips it for that run."""
+
+    RUN_ONLY = "continual_publish is set for this run only"
+
+    async def started(self, saved: bool, runtime: bool) -> bool:
+        params = orjson.dumps({"retrieve_hass_conf": {"continual_publish": saved}}).decode()
+        rh = MagicMock()
+        rh.close = AsyncMock()
+        input_data_dict = {"retrieve_hass_conf": {"continual_publish": runtime}, "rh": rh}
+        with (
+            patch.object(
+                web_server,
+                "_load_params_and_runtime",
+                AsyncMock(return_value=(params, "profit", "{}")),
+            ),
+            patch.object(
+                web_server, "set_input_data_dict", AsyncMock(return_value=input_data_dict)
+            ),
+            patch.object(
+                web_server, "_handle_action_dispatch", AsyncMock(return_value=("ok", 200))
+            ),
+            patch.object(web_server, "check_file_log", AsyncMock(return_value=False)),
+            patch.object(web_server, "continual_publish_thread", []),
+            patch.object(web_server.app, "add_background_task") as add_task,
+        ):
+            async with web_server.app.test_request_context(
+                "/action/publish-data", method="POST", json={}
+            ):
+                response = await web_server._action_call_unlocked("publish-data")
+        self.assertEqual(response.status_code, 200)
+        return add_task.called
+
+    async def test_a_runtime_true_does_not_start_the_loop(self):
+        self.assertFalse(await self.started(saved=False, runtime=True))
+
+    async def test_a_runtime_false_skips_the_loop(self):
+        self.assertFalse(await self.started(saved=True, runtime=False))
+
+    async def test_the_saved_setting_starts_the_loop(self):
+        self.assertTrue(await self.started(saved=True, runtime=True))
+
+    async def logged(self, saved: bool, runtime: bool) -> str:
+        with self.assertLogs(web_server.app.logger, level="INFO") as cm:
+            await self.started(saved=saved, runtime=runtime)
+        return "\n".join(cm.output)
+
+    async def test_a_runtime_true_says_the_loop_needs_the_saved_setting(self):
+        self.assertEqual((await self.logged(saved=False, runtime=True)).count(self.RUN_ONLY), 1)
+
+    async def test_no_run_only_line_when_the_saved_setting_is_on(self):
+        self.assertNotIn(self.RUN_ONLY, await self.logged(saved=True, runtime=True))
+
+    def test_the_saved_setting_is_off_when_absent(self):
+        for params in ({}, {"retrieve_hass_conf": {}}, {"retrieve_hass_conf": None}):
+            with self.subTest(params=params):
+                self.assertFalse(web_server._saved_continual_publish(orjson.dumps(params).decode()))
+
+
 class TestLaunchAddressLog(unittest.IsolatedAsyncioTestCase):
     """The start-up log names the address the server listens on."""
 

@@ -3871,7 +3871,7 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         if os.path.exists(w_forecast_cache_path):
             os.remove(w_forecast_cache_path)
         self.fcst.retrieve_hass_conf["solcast_api_key"] = "TEST_KEY"
-        self.fcst.retrieve_hass_conf["solcast_rooftop_id"] = "TEST_ID"
+        self.fcst.retrieve_hass_conf["solcast_rooftop_id"] = "TEST-ID"
         # The quota counter is a file in the system temp dir and survives test
         # runs. Once it is at the daily cap the fetch returns before any HTTP
         # call, which is a different path from a 429. Give this test a fresh
@@ -4184,6 +4184,35 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
                     self._solcast_counter_paths(),
                     "no quota counter file must be created",
                 )
+
+    async def test_solcast_rooftop_id_not_letters_digits_dashes_rejected_before_reservation(self):
+        """A rooftop ID with anything but letters, digits and dashes (it becomes part
+        of the URL path) is rejected before any quota reservation and HTTP request."""
+        for bad in ("../../x", "abcd-1234/forecasts", "abcd?x=1", "111111,ab%2Fcd"):
+            with self.subTest(value=repr(bad)):
+                self._isolate_solcast_counter_dir()
+                self.fcst.params = {
+                    "passed_data": {
+                        "weather_forecast_cache": False,
+                        "weather_forecast_cache_only": False,
+                    }
+                }
+                self.fcst.retrieve_hass_conf["solcast_api_key"] = "k"
+                self.fcst.retrieve_hass_conf["solcast_rooftop_id"] = bad
+                self._isolate_weather_cache_dir()  # never serve or remove a cache in the data dir
+                with (
+                    self.assertLogs(self.fcst.logger, level="ERROR") as logs,
+                    aioresponses() as mocked,
+                ):
+                    mocked.get(re.compile(r"https://api\.solcast\.com\.au/.*"), status=500)
+                    res = await self.fcst.get_weather_forecast(method="solcast")
+                self.assertFalse(res)
+                self.assertEqual(len(mocked.requests), 0)
+                self.assertFalse(
+                    self._solcast_counter_paths(),
+                    "no quota counter file must be created",
+                )
+                self.assertIn("letters, digits and dashes", "\n".join(logs.output))
 
     async def test_get_cached_forecast_data_stale_open_meteo_deletes_cache(self):
         """Stale Open-Meteo cache must be deleted and return False (no zero-fill).
@@ -4701,13 +4730,13 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
             }
         }
         self.fcst.retrieve_hass_conf["solcast_api_key"] = "test_key"
-        self.fcst.retrieve_hass_conf["solcast_rooftop_id"] = "test_roof"
+        self.fcst.retrieve_hass_conf["solcast_rooftop_id"] = "test-roof"
         self.fcst._solcast_rate_limit_ok = lambda *a, **kw: True
 
         self.addCleanup(self.fcst.optim_conf.pop, "weather_forecast_pv_quantile_bias", None)
 
         days_solcast = int(len(self.fcst.forecast_dates) * self.fcst.freq.seconds / 3600)
-        return f"https://api.solcast.com.au/rooftop_sites/test_roof/forecasts?hours={days_solcast}"
+        return f"https://api.solcast.com.au/rooftop_sites/test-roof/forecasts?hours={days_solcast}"
 
     async def _fetch_solcast_with_bias(self, get_url, payload, bias_value=_BIAS_UNSET):
         """Fetch a mocked Solcast forecast, optionally setting the bias param first.

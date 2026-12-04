@@ -1415,6 +1415,35 @@ def test_the_battery_charge_stands_in_for_a_url_urllib_cannot_ask(caplog):
 
 
 @pytest.mark.parametrize(
+    "sensor",
+    [
+        "../config/core.config",
+        "sensor.soc/../../config",
+        "sensor.soc?x=1",
+        "soc",
+        ["../config/core.config", "sensor.soc"],
+    ],
+)
+def test_the_battery_charge_is_only_read_from_an_entity_id(sensor, caplog):
+    """sensor_battery_state_of_charge becomes part of the URL path: a value
+    that is not a plain entity id is not asked for, and the target stands in."""
+    response = mock.MagicMock()
+    response.__enter__.return_value = io.BytesIO(b'{"state": "55", "attributes": {}}')
+    conf = {
+        "sensor_battery_state_of_charge": sensor,
+        "hass_url": "http://ha:8123",
+        "long_lived_token": "t",
+    }
+    with (
+        caplog.at_level(logging.ERROR),
+        mock.patch("urllib.request.OpenerDirector.open", return_value=response) as opened,
+    ):
+        assert participant_api.soc_now(conf, logger) is None
+    opened.assert_not_called()
+    assert "is not an entity id" in caplog.text
+
+
+@pytest.mark.parametrize(
     "base, expected",
     [
         ("http://supervisor/core/api", "http://supervisor/core/api/states/sensor.soc"),

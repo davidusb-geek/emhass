@@ -131,6 +131,10 @@ def soc_now(retrieve_hass_conf: dict, logger: logging.Logger) -> float | None:
         sensor = sensor[0] if sensor else None
     if not (isinstance(sensor, str) and sensor and base and token):
         return None
+    # The sensor goes into the URL path, so only a plain entity id is read.
+    if not utils.is_valid_entity_id(sensor):
+        logger.error("participant_api: %r is not an entity id like sensor.my_name", sensor)
+        return None
     # The example hass_url is not anyone's Home Assistant. Never send it a token.
     if is_refused_placeholder(base, token):
         logger.error(PLACEHOLDER_URL_REFUSED)

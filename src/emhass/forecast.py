@@ -157,6 +157,9 @@ OPEN_METEO_TIME_ALIGNED_ATTR = "open_meteo_time_aligned"
 PV_PLANT_COLUMN_PREFIX = "yhat_plant"
 _PV_PLANT_COLUMN = re.compile(re.escape(PV_PLANT_COLUMN_PREFIX) + r"\d+")
 
+# A Solcast rooftop ID goes into the request URL path: letters, digits and dashes only.
+_SOLCAST_ROOFTOP_ID_RE = re.compile(r"[A-Za-z0-9-]+")
+
 
 def _is_pv_plant_column(name) -> bool:
     """Whether a weather-frame column is a per-plant PV column (``yhat_plant{j}``)."""
@@ -1092,6 +1095,14 @@ class Forecast:
             self.logger.error(
                 "The solcast_rooftop_id parameter has no usable rooftop IDs "
                 "(empty or separators only)"
+            )
+            return False
+        # Each rooftop ID becomes part of the request URL path. Checked before
+        # the quota is reserved, so a bad value never counts against the daily limit.
+        if not all(_SOLCAST_ROOFTOP_ID_RE.fullmatch(rid) for rid in roof_ids):
+            self.logger.error(
+                "The solcast_rooftop_id parameter must list rooftop IDs of letters, "
+                "digits and dashes only"
             )
             return False
         # Reserve budget for all configured roofs before any HTTP request, so

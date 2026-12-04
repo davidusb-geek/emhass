@@ -51,6 +51,9 @@ Every request except `GET /healthz`, `/login` and `/logout`: the web pages, `/ac
 `/get-config`, `/get-json`, `/api/v1/*` and the static files. A request without valid credentials gets `401` (pages in a
 browser go to `/login`). The health check stays open so container health checks keep working.
 
+By design, an authenticated caller can read any Home Assistant entity that EMHASS can read, since a request may choose
+at runtime which sensors a run reads and publishes to.
+
 ## The token
 
 **Where it comes from**, in this order, a later source replacing an earlier one (the same order as the other secrets):
