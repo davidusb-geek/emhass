@@ -708,8 +708,9 @@ def _ha_history(rows):
         start = pd.Timestamp(day)
         start = start.tz_localize("UTC") if start.tz is None else start.tz_convert("UTC")
         before = [state for at, state in rows if at < start]
-        out = [(start, before[-1])] if before else []
-        out += [(at, state) for at, state in rows if start <= at < start + pd.Timedelta(days=1)]
+        in_day = [(at, state) for at, state in rows if start <= at < start + pd.Timedelta(days=1)]
+        out = [(start, before[-1])] if before and (not in_day or in_day[0][0] > start) else []
+        out += in_day
         return [{"state": state, "last_changed": at.isoformat()} for at, state in out] or None
 
     return fetch

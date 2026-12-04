@@ -11268,10 +11268,13 @@ def data_file_path(data_path, name) -> pathlib.Path:
         raise refused
     path = pathlib.Path(folder) / file_name
     # A folder (or a link to one) is not a file a caller may write or load; nor is a
-    # name the file system cannot hold (too long)
+    # name the file system cannot hold (too long). Path.is_dir() uses os.path.isdir()
+    # on Python 3.13+, which swallows ENAMETOOLONG, so stat the path directly.
     try:
-        if path.is_dir():
+        if stat.S_ISDIR(os.stat(path).st_mode):
             raise refused
+    except FileNotFoundError:
+        pass
     except OSError:
         raise refused from None
     return path
