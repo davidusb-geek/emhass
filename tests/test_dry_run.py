@@ -803,9 +803,9 @@ def test_replace_file_leaves_the_old_file_until_the_new_one_is_whole(tmp_path):
     seen = []
     real_replace = os.replace
 
-    def replace(src, dst):
-        seen.append(pathlib.Path(dst).read_text())  # what a reader sees just before
-        real_replace(src, dst)
+    def replace(src, dst, **dir_fds):
+        seen.append(target.read_text())  # what a reader sees just before
+        real_replace(src, dst, **dir_fds)
 
     with patch("emhass.utils.os.replace", replace):
         asyncio.run(utils.replace_file(target, "new"))
