@@ -20,7 +20,6 @@ import argparse
 import asyncio
 import html
 import os
-import pickle
 import shutil
 import sys
 import time
@@ -37,7 +36,7 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from emhass import command_line, last_run, utils  # noqa: E402
+from emhass import command_line, last_run, state_files, utils  # noqa: E402
 
 OFFLINE_CSV_FIXTURES = (
     "data_load_forecast.csv",
@@ -678,7 +677,9 @@ async def _prepare_scenario_workspace(
         full_config,
         logger,
     )
-    (scen_dir / "params.pkl").write_bytes(pickle.dumps((emhass_conf["config_path"], params)))
+    state_files.settle_layout(emhass_conf)
+    state_files.ensure_signing_key(emhass_conf, logger)
+    await state_files.write_params(emhass_conf, emhass_conf["config_path"], params)
     return scen_dir, emhass_conf, full_config, params
 
 
@@ -774,7 +775,7 @@ async def _run_scenario_async(
         injection_dict, optim_status, elapsed = await _execute_scenario_action(
             spec, scen_dir, emhass_conf, full_config, params, logger
         )
-        (scen_dir / "injection_dict.pkl").write_bytes(pickle.dumps(injection_dict))
+        await state_files.write_injection(emhass_conf, injection_dict)
         preview_html = preview_root / f"{spec.name}.html"
         _render_standalone_preview(
             spec,
@@ -832,36 +833,173 @@ def _write_index_html(
     return index_path
 
 
+def _synthetic_entity_value(entity_id: str, ts: pd.Timestamp) -> float:
+    eid = entity_id.lower()
+    hour = ts.hour + ts.minute / 60.0
+    if "soc" in eid or "state_of_charge" in eid:
+        return 55.0
+    if "photovoltaic" in eid or "pv" in eid:
+        return round(float(max(0.0, 3200.0 * np.exp(-(((hour - 12.5) / 3.2) ** 2)))), 2)
+    if "temp" in eid:
+        return round(float(16.0 + 4.0 * np.sin((hour - 9.0) * np.pi / 12.0)), 2)
+    return round(float(420.0 + 260.0 * np.sin((hour - 7.0) * np.pi / 12.0) ** 2), 2)
+
+
+async def _start_local_mock_ha() -> tuple[Any, str]:
+    from aiohttp import web
+
+    async def handle_config(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "latitude": 45.83,
+                "longitude": 6.86,
+                "elevation": 4807.8,
+                "unit_system": {"temperature": "°C"},
+                "time_zone": "Europe/Paris",
+            }
+        )
+
+    async def handle_history(request: web.Request) -> web.Response:
+        raw_start = request.match_info.get("start", "")
+        now_utc = pd.Timestamp.now(tz="UTC")
+        try:
+            start_ts = pd.Timestamp(raw_start)
+            start_ts = (
+                start_ts.tz_localize("UTC")
+                if start_ts.tzinfo is None
+                else start_ts.tz_convert("UTC")
+            )
+        except Exception:
+            start_ts = now_utc - pd.Timedelta(days=1)
+        raw_end = request.query.get("end_time")
+        try:
+            end_ts = pd.Timestamp(raw_end) if raw_end else now_utc
+            end_ts = (
+                end_ts.tz_localize("UTC") if end_ts.tzinfo is None else end_ts.tz_convert("UTC")
+            )
+        except Exception:
+            end_ts = now_utc
+        if end_ts > now_utc:
+            end_ts = now_utc
+        if end_ts <= start_ts:
+            end_ts = start_ts + pd.Timedelta(minutes=30)
+        grid = pd.date_range(start_ts, end_ts, freq="15min")
+        entities = [e for e in request.query.get("filter_entity_id", "").split(",") if e]
+        if not entities:
+            entities = ["sensor.power_load_no_var_loads"]
+        payload = []
+        for ent in entities:
+            rows = []
+            for ts in grid:
+                iso = ts.isoformat()
+                rows.append(
+                    {
+                        "entity_id": ent,
+                        "state": str(_synthetic_entity_value(ent, ts)),
+                        "last_changed": iso,
+                        "last_updated": iso,
+                    }
+                )
+            payload.append(rows)
+        return web.json_response(payload)
+
+    async def handle_get_state(request: web.Request) -> web.Response:
+        ent = request.match_info.get("entity_id", "sensor.unknown")
+        now_utc = pd.Timestamp.now(tz="UTC")
+        iso = now_utc.isoformat()
+        return web.json_response(
+            {
+                "entity_id": ent,
+                "state": str(_synthetic_entity_value(ent, now_utc)),
+                "last_reported": iso,
+                "last_changed": iso,
+                "last_updated": iso,
+                "attributes": {},
+            }
+        )
+
+    async def handle_post_state(request: web.Request) -> web.Response:
+        ent = request.match_info.get("entity_id", "sensor.unknown")
+        return web.json_response({"entity_id": ent, "state": "ok"})
+
+    mock_app = web.Application()
+    mock_app.router.add_get("/api/config", handle_config)
+    mock_app.router.add_get("/api/history/period/{start:.*}", handle_history)
+    mock_app.router.add_get("/api/history/period", handle_history)
+    mock_app.router.add_get("/api/states/{entity_id:.*}", handle_get_state)
+    mock_app.router.add_post("/api/states/{entity_id:.*}", handle_post_state)
+
+    runner = web.AppRunner(mock_app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    sockets = site._server.sockets  # type: ignore[union-attr]
+    mock_port = sockets[0].getsockname()[1]
+    return runner, f"http://127.0.0.1:{mock_port}/"
+
+
 async def _serve_scenario(scen_dir: Path, host: str, port: int) -> None:
-    _apply_scenario_env(scen_dir)
-    os.environ["PORT"] = str(port)
+    mock_runner, mock_ha_url = await _start_local_mock_ha()
+    try:
+        (scen_dir / "secrets_emhass.yaml").write_text(
+            f"server_ip: {host}\n"
+            f"hass_url: {mock_ha_url}\n"
+            "long_lived_token: local_offline_mock_ha_token_for_webui_testing\n"
+            "time_zone: Europe/Paris\n"
+            "Latitude: 45.83\n"
+            "Longitude: 6.86\n"
+            "Altitude: 4807.8\n",
+            encoding="utf-8",
+        )
+        # Ensure live button clicks in Basic mode (with empty runtime JSON) use self-contained methods
+        cfg_path = scen_dir / "config.json"
+        if cfg_path.exists():
+            cfg = orjson.loads(cfg_path.read_bytes())
+            changed = False
+            if cfg.get("load_forecast_method") == "csv":
+                cfg["load_forecast_method"] = "naive"
+                changed = True
+            if cfg.get("load_cost_forecast_method") == "csv":
+                cfg["load_cost_forecast_method"] = "hp_hc_periods"
+                changed = True
+            if cfg.get("production_price_forecast_method") == "csv":
+                cfg["production_price_forecast_method"] = "constant"
+                changed = True
+            if changed:
+                cfg_path.write_bytes(orjson.dumps(cfg, option=orjson.OPT_INDENT_2))
 
-    import uvicorn
+        _apply_scenario_env(scen_dir)
+        os.environ["PORT"] = str(port)
 
-    from emhass import api_auth, web_server
+        import uvicorn
 
-    await web_server.initialize({"no_response": True})
-    api_auth.configure_now(
-        str(scen_dir / "secrets_emhass.yaml"),
-        str(scen_dir / "options.json"),
-        web_server.app.logger,
-        data_dir=str(scen_dir),
-    )
-    token_file = scen_dir / "emhass_api_token"
-    print(
-        f"\nLive WebUI running at http://{host}:{port}/  (config: http://{host}:{port}/configuration)",
-        flush=True,
-    )
-    if token_file.exists():
-        token_value = token_file.read_text(encoding="utf-8").strip()
-        print(f"Sign in at http://{host}:{port}/login using token file: {token_file}", flush=True)
-        print(f"API token: {token_value}", flush=True)
-    print("Press Ctrl+C to stop.\n", flush=True)
-    config = uvicorn.Config(
-        web_server.app, host=host, port=port, log_level="warning", proxy_headers=False
-    )
-    server = uvicorn.Server(config)
-    await server.serve()
+        from emhass import api_auth, web_server
+
+        await web_server.initialize({"no_response": True})
+        api_auth.configure_now(
+            str(scen_dir / "secrets_emhass.yaml"),
+            str(scen_dir / "options.json"),
+            web_server.app.logger,
+            data_dir=str(scen_dir),
+        )
+        token_file = scen_dir / "emhass_api_token"
+        print(
+            f"\nLive WebUI running at http://{host}:{port}/  (config: http://{host}:{port}/configuration)",
+            flush=True,
+        )
+        print(f"Local offline mock Home Assistant active at {mock_ha_url}", flush=True)
+        if token_file.exists():
+            token_value = token_file.read_text(encoding="utf-8").strip()
+            print(f"Sign in at http://{host}:{port}/login using token below:", flush=True)
+            print(f"API token: {token_value}", flush=True)
+        print("Press Ctrl+C to stop.\n", flush=True)
+        config = uvicorn.Config(
+            web_server.app, host=host, port=port, log_level="warning", proxy_headers=False
+        )
+        server = uvicorn.Server(config)
+        await server.serve()
+    finally:
+        await mock_runner.cleanup()
 
 
 def main() -> int:

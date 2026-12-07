@@ -4721,17 +4721,32 @@ PLOTLY_CONFIG = {
 
 def _fig_to_html(fig: go.Figure, *, include_plotlyjs: bool = False) -> str:
     """Serialize a Plotly figure into responsive HTML suitable for the WebUI."""
+    has_subplot_annotations = bool(fig.layout.annotations)
+    base_top_margin = 88 if has_subplot_annotations else 64
     layout_kwargs: dict = {
         "autosize": True,
         "font": {"size": 12},
-        "title": {"x": 0.01, "xanchor": "left", "y": 0.96, "yanchor": "top", "font": {"size": 15}},
-        "margin": {"l": 85, "r": 28, "t": 72, "b": 100},
+        "modebar": {"bgcolor": "rgba(255, 255, 255, 0.75)"},
+        "title": {
+            "x": 0.01,
+            "xanchor": "left",
+            "y": 1.0,
+            "yanchor": "top",
+            "yref": "container",
+            "automargin": True,
+            "pad": {"t": 28, "b": 10},
+            "font": {"size": 15},
+        },
+        "margin": {"l": 56, "r": 18, "t": base_top_margin, "b": 48},
         "legend": {
             "orientation": "h",
-            "yanchor": "top",
-            "y": -0.22,
+            "yref": "container",
+            "y": 0.0,
+            "yanchor": "bottom",
+            "xref": "paper",
+            "x": 0.0,
             "xanchor": "left",
-            "x": 0,
+            "bgcolor": "rgba(0, 0, 0, 0)",
             "font": {"size": 11},
             "title": {"text": ""},
         },
@@ -4739,8 +4754,8 @@ def _fig_to_html(fig: go.Figure, *, include_plotlyjs: bool = False) -> str:
     if fig.layout.height is None:
         layout_kwargs["height"] = 460
     fig.update_layout(**layout_kwargs)
-    fig.update_xaxes(automargin=True, title_standoff=14)
-    fig.update_yaxes(automargin=True, title_standoff=14)
+    fig.update_xaxes(automargin=True, title_standoff=12)
+    fig.update_yaxes(automargin=True, title_standoff=12)
     return fig.to_html(
         full_html=False,
         include_plotlyjs=include_plotlyjs,
@@ -13165,13 +13180,25 @@ def log_runtime_banner(logger, optim_conf: dict | None = None):
     When ``optim_conf`` is missing entirely (early-fail paths), falls back
     to ``cvxpy.installed_solvers()[0]``.
     """
+
+    def _resolve_ver() -> str:
+        from importlib.metadata import version as _pkg_version
+
+        try:
+            from emhass import __version__ as _src_ver
+
+            if _src_ver:
+                return str(_src_ver)
+        except ImportError:
+            pass
+        return _pkg_version("emhass")
+
     try:
         import platform as _plat
-        from importlib.metadata import version as _pkg_version
 
         import cvxpy as _cvx
 
-        _ver = _pkg_version("emhass")
+        _ver = _resolve_ver()
         if isinstance(optim_conf, dict):
             solver = str(optim_conf.get("lp_solver", "Highs"))
         else:
@@ -13184,9 +13211,7 @@ def log_runtime_banner(logger, optim_conf: dict | None = None):
         )
     except Exception as err:
         try:
-            from importlib.metadata import version as _pkg_version
-
-            _ver = _pkg_version("emhass")
+            _ver = _resolve_ver()
             logger.info(f"EMHASS {_ver} (runtime info unavailable: {err})")
         except Exception:
             logger.info("EMHASS (runtime info unavailable)")

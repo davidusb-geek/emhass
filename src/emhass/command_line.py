@@ -15,7 +15,6 @@ import time as _time
 import traceback
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from importlib.metadata import version
 
 import numpy as np
 import orjson
@@ -5808,7 +5807,7 @@ async def main():
         parser.add_argument(
             "--version",
             action="version",
-            version="%(prog)s " + version("emhass"),
+            version="%(prog)s " + last_run.emhass_version(),
         )
         args = parser.parse_args()
     except Exception:

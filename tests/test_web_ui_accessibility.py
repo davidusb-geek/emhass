@@ -127,3 +127,50 @@ def test_loading_spinner_stops_for_reduced_motion():
     assert media.start() > base.start(), (
         "the media rule must follow the base rule to win the cascade"
     )
+
+
+def test_plotly_modebar_svg_icons_not_clobbered_by_global_icon_class():
+    """Regression for #1449: Plotly modebar buttons render <svg class="icon"> at 1em x 1em.
+    A global unscoped `.icon` rule with padding/border under `box-sizing: border-box`
+    collapses the SVG viewport to 0x0 and hides all toolbar icons."""
+    assert not re.search(r"(?m)^\.icon\s*(?:,|\{|:hover)", CSS), (
+        'Unscoped `.icon` selector in style.css collides with Plotly\'s `<svg class="icon">`'
+    )
+    modebar_svg_rule = re.search(
+        r"\.js-plotly-plot\s+\.plotly\s+\.modebar-btn\s+svg\.icon\s*\{([^}]*)\}", CSS
+    )
+    assert modebar_svg_rule is not None
+    body = modebar_svg_rule.group(1)
+    assert "box-sizing: content-box" in body
+    assert re.search(r"padding:\s*0\b", body)
+
+    dark_idx = CSS.find("@media (prefers-color-scheme: dark)")
+    assert dark_idx != -1
+    assert CSS.find(".modebar-btn .icon path", dark_idx) != -1
+
+
+def test_results_flex_containers_allow_mobile_shrinking():
+    """Flex column containers holding Plotly charts must set min-width: 0 so plots scale down on mobile."""
+    for selector in (r"\.results-shell", r"\.template-results", r"\.table_div"):
+        rule = re.search(rf"(?m)^{selector}\s*\{{([^}}]*)\}}", CSS)
+        assert rule is not None, f"Missing {selector} rule"
+        assert re.search(r"min-width:\s*0\b", rule.group(1)), f"{selector} missing min-width: 0"
+
+
+def test_plotly_responsive_relayout_does_not_freeze_width():
+    """Passing `height` without `width` to `Plotly.relayout` causes Plotly.js (`Ghe`) to freeze
+    `layout.width = _fullLayout.width`, locking charts to their initial desktop width and turning
+    `Plotly.Plots.resize()` into a no-op when switching to mobile viewports."""
+    js = (UI_ROOT / "static" / "script.js").read_text(encoding="utf-8")
+    fn_match = re.search(r"function adaptAndResizeSinglePlot\(plotDiv\)\s*\{([\s\S]*?)\n\}", js)
+    assert fn_match is not None
+    fn_body = fn_match.group(1)
+    patch_match = re.search(r"const patch\s*=\s*\{([^}]*)\}", fn_body)
+    assert patch_match is not None
+    patch_body = patch_match.group(1)
+    assert not re.search(r"(?m)^\s*(?:height|width)\s*:", patch_body), (
+        "Do not pass `height` or `width` in Plotly.relayout patch; size plotDiv.style.height instead"
+    )
+    assert "delete plotDiv.layout.width" in fn_body
+    assert "delete plotDiv.layout.height" in fn_body
+    assert "ResizeObserver" in js

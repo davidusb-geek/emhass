@@ -15,6 +15,7 @@ window.onload = async function () {
   }
   initStickyTables();
   initResultsTabs();
+  initPlotlyViewportResize();
   void refreshLastRunBanner();
   void loadSystemOverviewBadges();
 
@@ -797,6 +798,260 @@ function getResultsTabForKey(plotKey) {
   return "schedule";
 }
 
+function visibleEntityLength(word) {
+  return String(word).replace(/&[a-zA-Z0-9#]+;/g, "_").length;
+}
+
+function wrapSvgTextSegment(segment, maxChars) {
+  const clean = String(segment || "")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean || visibleEntityLength(clean) <= maxChars) {
+    return clean;
+  }
+  const words = clean.split(" ");
+  const lines = [];
+  let current = "";
+  for (const word of words) {
+    if (!current) {
+      current = word;
+    } else if (visibleEntityLength(current) + 1 + visibleEntityLength(word) <= maxChars) {
+      current += " " + word;
+    } else {
+      lines.push(current);
+      current = word;
+    }
+  }
+  if (current) {
+    lines.push(current);
+  }
+  return lines.join("<br>");
+}
+
+function formatResponsivePlotTitle(rawTitle, width, titleFontSize) {
+  if (!rawTitle) {
+    return "";
+  }
+  const mainCap = Math.max(20, Math.floor((width - 28) / (titleFontSize * 0.64)));
+  const supCap = Math.max(26, Math.floor((width - 28) / (titleFontSize * 0.5)));
+  const supMatch = String(rawTitle).match(/^(.*?)(?:<br\s*\/?>)?\s*<sup>([\s\S]*?)<\/sup>\s*$/i);
+  if (supMatch) {
+    const mainWrapped = wrapSvgTextSegment(supMatch[1], mainCap);
+    const supWrapped = wrapSvgTextSegment(supMatch[2], supCap).replace(/<br>/g, "</sup><br><sup>");
+    return mainWrapped + "<br><sup>" + supWrapped + "</sup>";
+  }
+  return wrapSvgTextSegment(rawTitle, mainCap);
+}
+
+function getOriginalPlotState(plotDiv) {
+  if (plotDiv._emhassPlotOrig) {
+    return plotDiv._emhassPlotOrig;
+  }
+  const layout = plotDiv.layout || {};
+  const rawTitle =
+    typeof layout.title === "string"
+      ? layout.title
+      : (layout.title && typeof layout.title.text === "string" ? layout.title.text : "");
+  const data = Array.isArray(plotDiv.data) ? plotDiv.data : [];
+  const isTwoPie =
+    data.length === 2 &&
+    data[0] &&
+    data[1] &&
+    data[0].type === "pie" &&
+    data[1].type === "pie";
+  plotDiv._emhassPlotOrig = {
+    rawTitle: rawTitle,
+    height: typeof layout.height === "number" ? layout.height : 460,
+    annotations: Array.isArray(layout.annotations)
+      ? JSON.parse(JSON.stringify(layout.annotations))
+      : null,
+    pieDomains: isTwoPie
+      ? [
+          JSON.parse(JSON.stringify(data[0].domain || { x: [0, 0.45], y: [0, 1] })),
+          JSON.parse(JSON.stringify(data[1].domain || { x: [0.55, 1], y: [0, 1] })),
+        ]
+      : null,
+  };
+  return plotDiv._emhassPlotOrig;
+}
+
+function adaptAndResizeSinglePlot(plotDiv) {
+  const wrapper = typeof plotDiv.closest === "function" ? plotDiv.closest(".table_div") : null;
+  if (wrapper && wrapper.style && wrapper.style.display === "none") {
+    return;
+  }
+  const width = (wrapper && wrapper.clientWidth) || plotDiv.clientWidth || 0;
+  if (width <= 0) {
+    return;
+  }
+  const isMobile = width < 580;
+  const orig = getOriginalPlotState(plotDiv);
+  const titleFontSize = isMobile ? 13 : 15;
+  const baseFontSize = isMobile ? 11 : 12;
+  const legendFontSize = isMobile ? 10 : 11;
+  const wrappedTitle = formatResponsivePlotTitle(orig.rawTitle, width, titleFontSize);
+
+  let targetHeight = orig.height;
+  if (orig.pieDomains) {
+    targetHeight = isMobile ? 620 : orig.height;
+  } else if (isMobile) {
+    const data = Array.isArray(plotDiv.data) ? plotDiv.data : [];
+    const legendTraces = data.filter(function (t) {
+      return t && t.showlegend !== false && t.type !== "heatmap";
+    }).length;
+    const estLegendRows = Math.ceil(legendTraces / 2);
+    const titleLines = wrappedTitle ? wrappedTitle.split(/<br\s*\/?>/i).length : 1;
+    targetHeight = Math.min(
+      600,
+      Math.max(orig.height, 360 + estLegendRows * 22 + Math.max(0, titleLines - 1) * 18)
+    );
+  }
+
+  // Size the DOM container directly instead of passing `height` in Plotly.relayout:
+  // in Plotly.js, passing `height` without `width` in relayout implies `layout.width = _fullLayout.width`,
+  // which locks the SVG to its initial desktop pixel width and makes Plots.resize() a no-op.
+  if (plotDiv.style) {
+    plotDiv.style.width = "100%";
+    plotDiv.style.height = targetHeight + "px";
+  }
+
+  const currentSvgWidth = (plotDiv._fullLayout && plotDiv._fullLayout.width) || 0;
+  const widthMismatch = Math.abs(currentSvgWidth - width) > 2;
+  const stateKey = [isMobile ? "m" : "d", wrappedTitle, targetHeight].join("|");
+
+  if (
+    (plotDiv._emhassResponsiveKey !== stateKey || widthMismatch) &&
+    typeof window.Plotly.relayout === "function"
+  ) {
+    plotDiv._emhassResponsiveKey = stateKey;
+    const hasSubplots = Boolean(orig.annotations && orig.annotations.length);
+    const patch = {
+      autosize: true,
+      "font.size": baseFontSize,
+      "title.text": wrappedTitle,
+      "title.font.size": titleFontSize,
+      "title.x": 0.01,
+      "title.xanchor": "left",
+      "title.yref": "container",
+      "title.y": 1,
+      "title.yanchor": "top",
+      "title.automargin": true,
+      "title.pad": { t: 28, b: 10 },
+      "legend.orientation": "h",
+      "legend.yref": "container",
+      "legend.y": 0,
+      "legend.yanchor": "bottom",
+      "legend.xref": "paper",
+      "legend.x": 0,
+      "legend.xanchor": "left",
+      "legend.bgcolor": "rgba(0, 0, 0, 0)",
+      "legend.font.size": legendFontSize,
+      "margin.l": isMobile ? 44 : 56,
+      "margin.r": isMobile ? 12 : 18,
+      "margin.t": hasSubplots && !isMobile ? 88 : 64,
+      "margin.b": 48,
+    };
+    const xAxisLayout = (plotDiv.layout && plotDiv.layout.xaxis) || {};
+    if (!orig.pieDomains) {
+      patch["xaxis.automargin"] = true;
+      patch["yaxis.automargin"] = true;
+      if (plotDiv.layout && plotDiv.layout.yaxis2) {
+        patch["yaxis2.automargin"] = true;
+      }
+      if (xAxisLayout.tickmode !== "array") {
+        patch["xaxis.nticks"] = isMobile ? 6 : 0;
+      }
+    }
+    if (orig.pieDomains && typeof window.Plotly.restyle === "function") {
+      const domains = isMobile
+        ? [
+            { x: [0, 1], y: [0.53, 0.92] },
+            { x: [0, 1], y: [0.02, 0.41] },
+          ]
+        : orig.pieDomains;
+      window.Plotly.restyle(plotDiv, { domain: domains }, [0, 1]);
+      if (orig.annotations && orig.annotations.length === 2) {
+        patch.annotations = isMobile
+          ? [
+              Object.assign({}, orig.annotations[0], {
+                x: 0.5,
+                xanchor: "center",
+                y: 0.94,
+                yanchor: "bottom",
+                yshift: 4,
+              }),
+              Object.assign({}, orig.annotations[1], {
+                x: 0.5,
+                xanchor: "center",
+                y: 0.43,
+                yanchor: "bottom",
+                yshift: 4,
+              }),
+            ]
+          : JSON.parse(JSON.stringify(orig.annotations));
+      }
+    }
+    if (plotDiv.layout) {
+      delete plotDiv.layout.width;
+      delete plotDiv.layout.height;
+    }
+    window.Plotly.relayout(plotDiv, patch);
+  } else {
+    if (plotDiv.layout) {
+      delete plotDiv.layout.width;
+      delete plotDiv.layout.height;
+    }
+    window.Plotly.Plots.resize(plotDiv);
+  }
+}
+
+let plotlyResizeBound = false;
+let plotlyResizeTimer = null;
+let plotlyContainerObserver = null;
+
+function initPlotlyViewportResize() {
+  if (
+    plotlyResizeBound ||
+    typeof window === "undefined" ||
+    typeof window.addEventListener !== "function"
+  ) {
+    return;
+  }
+  plotlyResizeBound = true;
+  let lastObservedWidth = 0;
+  const schedulePlotResize = function () {
+    if (plotlyResizeTimer !== null) {
+      clearTimeout(plotlyResizeTimer);
+    }
+    plotlyResizeTimer = setTimeout(function () {
+      plotlyResizeTimer = null;
+      const templateDiv = document.getElementById("template");
+      if (templateDiv) {
+        resizeVisiblePlotlyPlots(templateDiv);
+      }
+    }, 80);
+  };
+  window.addEventListener("resize", schedulePlotResize, { passive: true });
+  window.addEventListener("orientationchange", schedulePlotResize, { passive: true });
+  if (window.visualViewport && typeof window.visualViewport.addEventListener === "function") {
+    window.visualViewport.addEventListener("resize", schedulePlotResize, { passive: true });
+  }
+  if (typeof ResizeObserver === "function") {
+    const templateDiv = document.getElementById("template");
+    if (templateDiv) {
+      plotlyContainerObserver = new ResizeObserver(function (entries) {
+        const w = entries && entries[0] && entries[0].contentRect ? Math.round(entries[0].contentRect.width) : 0;
+        if (w > 0 && Math.abs(w - lastObservedWidth) > 1) {
+          lastObservedWidth = w;
+          schedulePlotResize();
+        }
+      });
+      plotlyContainerObserver.observe(templateDiv);
+    }
+  }
+}
+
 function resizeVisiblePlotlyPlots(container) {
   if (!container) {
     return;
@@ -805,7 +1060,7 @@ function resizeVisiblePlotlyPlots(container) {
   if (typeof window !== "undefined" && window.Plotly?.Plots && plotlyDivs.length) {
     for (const plotDiv of plotlyDivs) {
       try {
-        window.Plotly.Plots.resize(plotDiv);
+        adaptAndResizeSinglePlot(plotDiv);
       } catch (_err) {
         // ignore detached or hidden plots
       }

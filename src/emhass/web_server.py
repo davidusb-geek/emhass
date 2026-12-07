@@ -15,7 +15,6 @@ import time
 import weakref
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -95,6 +94,7 @@ from emhass.utils import (
 )
 
 app = Quart(__name__)
+app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
 # API access control: a before_request hook plus /login, /logout and /api-token.
 api_auth.install(app)
 # Server name and origin checks, framing rule and Content-Security-Policy (after access control).
@@ -3193,9 +3193,10 @@ async def initialize(args: dict | None = None):
     app.logger.info("The data path is: " + str(state_files.input_dir(emhass_conf)))
     app.logger.info("The config path is: " + str(emhass_conf["config_path"]))
     app.logger.info("The logging is: " + str(logging_level))
-    try:
-        app.logger.info("Using core emhass version: " + version("emhass"))
-    except PackageNotFoundError:
+    core_version = last_run.emhass_version()
+    if core_version and core_version != "unknown":
+        app.logger.info("Using core emhass version: " + core_version)
+    else:
         app.logger.info("Using development emhass version")
     # Initialize Connections (WebSocket/InfluxDB)
     await _initialize_connections(params)
