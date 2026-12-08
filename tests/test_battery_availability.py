@@ -297,7 +297,7 @@ class TestBatteryAvailability(unittest.TestCase):
         np.testing.assert_allclose(res["SOC_opt_1"].to_numpy(), 0.1, atol=1e-6)
 
     def test_no_grid_charge_shares_insufficient_pv_between_low_soc_batteries(self):
-        """If total PV cannot recover all batteries, none may force infeasibility."""
+        """No PV leaves both below-minimum batteries outside the enforced range."""
         opt = build_optimization(
             optim_overrides={"set_nocharge_from_grid": True},
             plant_overrides=HOUSE_AND_EV,
@@ -316,7 +316,7 @@ class TestBatteryAvailability(unittest.TestCase):
         self.assertTrue(_warned(warning, "available PV forecast"))
 
     def test_shared_pv_is_not_overcounted_across_recovery_gaps(self):
-        """Each battery can recover alone, but their combined gaps exceed shared PV."""
+        """The higher-efficiency battery recovers while the other gets a shortfall."""
         plant = dict(HOUSE_AND_EV, battery_charge_efficiency=[1.0, 0.5])
         opt = build_optimization(
             optim_overrides={"set_nocharge_from_grid": True}, plant_overrides=plant
@@ -359,13 +359,13 @@ class TestBatteryAvailability(unittest.TestCase):
             )
 
         self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
-        self.assertEqual(opt.param_soc_low_required[0].value, 0.0)
+        self.assertEqual(opt.param_soc_low_required[0].value, 1.0)
         self.assertEqual(opt.param_soc_low_required[1].value, 0.0)
-        np.testing.assert_allclose(res["P_batt_0"].to_numpy(), 0.0, atol=1e-6)
-        np.testing.assert_allclose(res["P_batt_1"].to_numpy(), 0.0, atol=1e-6)
-        np.testing.assert_allclose(res["SOC_opt_0"].to_numpy(), soc_init[0], atol=1e-6)
-        np.testing.assert_allclose(res["SOC_opt_1"].to_numpy(), soc_init[1], atol=1e-6)
-        self.assertTrue(_warned(warning, "available PV forecast"))
+        self.assertGreaterEqual(
+            res["SOC_opt_0"].iloc[0], plant["battery_minimum_state_of_charge"][0]
+        )
+        self.assertGreaterEqual(res["SOC_opt_1"].min(), soc_init[1] - 1e-6)
+        self.assertTrue(_warned(warning, "recover jointly"))
 
     def test_pv_recovery_respects_input_charge_power_and_efficiency(self):
         """The no-grid estimates use the same input-side cap and efficiency as the solver."""
@@ -403,10 +403,10 @@ class TestBatteryAvailability(unittest.TestCase):
             )
 
         self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
-        self.assertEqual(opt.param_soc_low_required[0].value, 0.0)
-        self.assertEqual(opt.param_soc_low_required[1].value, 0.0)
+        requirements = [p.value for p in opt.param_soc_low_required]
         self.assertEqual(len(res), N)
-        self.assertTrue(_warned(warning, "cannot recover using the available PV forecast"))
+        self.assertLess(sum(requirements), 2.0)
+        self.assertTrue(_warned(warning, "recover jointly"))
 
     def test_joint_pv_recovery_respects_battery_availability_windows(self):
         """Recovery flags are relaxed only when their shared PV window is short."""
