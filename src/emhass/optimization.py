@@ -12542,10 +12542,45 @@ class Optimization:
             original_required = {k: float(self.param_soc_low_required[k].value) for k in unverified}
             accepted_relaxation = None
             inconclusive_trial = False
+            retry_deadline = time.perf_counter() + float(timeout)
+            retry_deadline_expired = False
 
             def solve_recovery_trial() -> bool:
+                nonlocal retry_deadline_expired
+                remaining_time = retry_deadline - time.perf_counter()
+                if remaining_time <= 0.0:
+                    retry_deadline_expired = True
+                    self.prob._status = None
+                    return False
+
+                trial_solver_opts = dict(solver_opts)
+                if "time_limit" in trial_solver_opts:
+                    trial_solver_opts["time_limit"] = remaining_time
+                elif "TimeLimit" in trial_solver_opts:
+                    trial_solver_opts["TimeLimit"] = remaining_time
+                elif (
+                    isinstance(trial_solver_opts.get("cplex_params"), dict)
+                    and "timelimit" in (trial_solver_opts["cplex_params"])
+                ):
+                    trial_solver_opts["cplex_params"] = {
+                        **trial_solver_opts["cplex_params"],
+                        "timelimit": remaining_time,
+                    }
+                else:
+                    self.logger.warning(
+                        "Cannot bound unverified SOC recovery retries for solver %s; "
+                        "stopping at the shared retry deadline.",
+                        selected_solver,
+                    )
+                    retry_deadline_expired = True
+                    self.prob._status = None
+                    return False
                 try:
-                    self.prob.solve(solver=selected_solver, warm_start=warm_start, **solver_opts)
+                    self.prob.solve(
+                        solver=selected_solver,
+                        warm_start=warm_start,
+                        **trial_solver_opts,
+                    )
                 except Exception as e:
                     self.logger.warning(
                         f"Solver {selected_solver} failed during an unverified SOC recovery "
@@ -12555,9 +12590,12 @@ class Optimization:
                 feasible_incumbent = (
                     self.prob.status == "user_limit" and self._has_feasible_incumbent(self.prob)
                 )
-                return not self._needs_relaxed_retry(
+                feasible = not self._needs_relaxed_retry(
                     self.prob.status, self.prob.value, feasible_incumbent
                 )
+                if not feasible and time.perf_counter() >= retry_deadline:
+                    retry_deadline_expired = True
+                return feasible
 
             # First relax one battery at a time while every other recovery floor
             # remains enabled. This preserves reachable floors when just one
@@ -12572,6 +12610,9 @@ class Optimization:
                 )
                 if solve_recovery_trial():
                     accepted_relaxation = [candidate]
+                    break
+                if retry_deadline_expired:
+                    inconclusive_trial = True
                     break
                 if self.prob.status not in (cp.INFEASIBLE, cp.INFEASIBLE_INACCURATE):
                     inconclusive_trial = True
@@ -12601,6 +12642,9 @@ class Optimization:
                         if solve_recovery_trial():
                             accepted_relaxation = list(subset)
                             break
+                        if retry_deadline_expired:
+                            inconclusive_trial = True
+                            break
                         if self.prob.status not in (
                             cp.INFEASIBLE,
                             cp.INFEASIBLE_INACCURATE,
@@ -12614,22 +12658,51 @@ class Optimization:
                     ):
                         break
 
-            # For unusually large fleets, the bounded exact search still tries
-            # relaxing every unverified floor if its trial limit is reached.
+            # If the exact subset cap is reached, try keeping one floor at a time
+            # before the all-relaxed fallback. This bounded pass preserves any
+            # individually feasible floor without searching the full power set.
             if accepted_relaxation is None and subset_limit_reached and not inconclusive_trial:
                 for k, required in original_required.items():
                     self.param_soc_low_required[k].value = required
-                for candidate in unverified:
-                    self.param_soc_low_required[candidate].value = 0.0
-                self.logger.warning(
-                    "SOC recovery subset search reached its %d-trial limit; trying the "
-                    "all-relaxed unverified-floor fallback.",
-                    MAX_SOC_RECOVERY_SUBSET_TRIALS,
-                )
-                if solve_recovery_trial():
-                    accepted_relaxation = unverified.copy()
-                elif self.prob.status not in (cp.INFEASIBLE, cp.INFEASIBLE_INACCURATE):
-                    inconclusive_trial = True
+                for retained in unverified:
+                    for candidate in unverified:
+                        self.param_soc_low_required[candidate].value = 0.0
+                    self.param_soc_low_required[retained].value = original_required[retained]
+                    self.logger.info(
+                        "Testing capped SOC recovery fallback with only battery %d's floor retained",
+                        retained,
+                    )
+                    if solve_recovery_trial():
+                        accepted_relaxation = [
+                            candidate for candidate in unverified if candidate != retained
+                        ]
+                        break
+                    if retry_deadline_expired:
+                        inconclusive_trial = True
+                        break
+                    if self.prob.status not in (cp.INFEASIBLE, cp.INFEASIBLE_INACCURATE):
+                        inconclusive_trial = True
+                        break
+
+                # Preserve a feasible floor before abandoning it for the cap's
+                # all-relaxed fallback.
+                if accepted_relaxation is None and not inconclusive_trial:
+                    for k, required in original_required.items():
+                        self.param_soc_low_required[k].value = required
+                    for candidate in unverified:
+                        self.param_soc_low_required[candidate].value = 0.0
+                    self.logger.warning(
+                        "SOC recovery subset search reached its %d-trial limit; trying the "
+                        "all-relaxed unverified-floor fallback.",
+                        MAX_SOC_RECOVERY_SUBSET_TRIALS,
+                    )
+                    if solve_recovery_trial():
+                        accepted_relaxation = unverified.copy()
+                    elif retry_deadline_expired or self.prob.status not in (
+                        cp.INFEASIBLE,
+                        cp.INFEASIBLE_INACCURATE,
+                    ):
+                        inconclusive_trial = True
 
             if accepted_relaxation is None:
                 # Do not leave parameters changed by a failed trial; the generic

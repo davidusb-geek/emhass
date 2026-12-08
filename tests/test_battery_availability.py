@@ -10,10 +10,12 @@ import inspect
 import unittest
 from unittest import mock
 
+import cvxpy as cp
 import numpy as np
 import pandas as pd
 from scipy import optimize
 
+import emhass.optimization as optimization_module
 from tests.test_multi_battery_optimization import (
     VALID_OPTIMAL_STATUSES,
     build_optimization,
@@ -45,6 +47,51 @@ def scenario():
     df_input["unit_load_cost"] = [0.05] * 6 + [0.45] * 6
     df_input["unit_prod_price"] = [0.01] * 6 + [0.40] * 6
     return p_pv, p_load, df_input
+
+
+def capped_recovery_case():
+    """Seven-battery case that reaches the bounded SOC recovery subset fallback."""
+    optim = {
+        "set_nocharge_from_grid": True,
+        "number_of_deferrable_loads": 1,
+        "nominal_power_of_deferrable_loads": [1000],
+        "treat_deferrable_load_as_semi_cont": [False],
+        "set_deferrable_load_single_constant": [False],
+        "set_deferrable_startup_penalty": [1.0],
+        "operating_hours_of_each_deferrable_load": [0],
+        "start_timesteps_of_each_deferrable_load": [0],
+        "end_timesteps_of_each_deferrable_load": [7],
+        "lp_solver_timeout": 45,
+    }
+    plant = {
+        "number_of_batteries": 7,
+        "battery_nominal_energy_capacity": [2000] * 7,
+        "battery_charge_power_max": [1000] * 7,
+        "battery_discharge_power_max": [1000] * 7,
+        "battery_charge_efficiency": [1.0] * 7,
+        "battery_discharge_efficiency": [1.0] * 7,
+        "battery_minimum_state_of_charge": [0.3] * 7,
+        "battery_maximum_state_of_charge": [0.9] * 7,
+        "battery_target_state_of_charge": [0.5] * 7,
+        "maximum_power_from_grid": 0,
+    }
+    opt = build_optimization(optim_overrides=optim, plant_overrides=plant)
+    index = pd.date_range("2026-11-01", periods=N, freq="30min", tz="Europe/Brussels")
+    p_pv = pd.Series([1000.0] * 7 + [0.0] * (N - 7), index=index)
+    p_load = pd.Series([0.0] * N, index=index)
+    df_input = pd.DataFrame(index=index)
+    df_input["unit_load_cost"] = [0.05] * N
+    df_input["unit_prod_price"] = [0.01] * N
+    return opt, df_input, p_pv, p_load
+
+
+def solver_time_limit(options):
+    """Read the time limit from the active CVXPY solver's option spelling."""
+    if "time_limit" in options:
+        return options["time_limit"]
+    if "TimeLimit" in options:
+        return options["TimeLimit"]
+    return options["cplex_params"]["timelimit"]
 
 
 def run(opt, **kwargs):
@@ -1138,6 +1185,97 @@ class TestBatteryAvailability(unittest.TestCase):
                 self.assertAlmostEqual(final_soc[k], 0.175, delta=1e-4)
         self.assertAlmostEqual(final_soc[3], 0.05, delta=1e-4)
         self.assertAlmostEqual(float(res["P_deferrable0"].iloc[0]), 1000.0, delta=1.0)
+
+    def test_unverified_retry_bounds_capped_search_and_retains_single_floor(self):
+        """The capped search finds an individually reachable floor under one shared time budget."""
+        opt, df_input, p_pv, p_load = capped_recovery_case()
+
+        original_solve = cp.Problem.solve
+        solve_calls = []
+
+        def capture_solve(problem, *args, **kwargs):
+            solve_calls.append(kwargs.copy())
+            return original_solve(problem, *args, **kwargs)
+
+        with mock.patch.object(cp.Problem, "solve", new=capture_solve):
+            res = opt.perform_naive_mpc_optim(
+                df_input,
+                p_pv,
+                p_load,
+                N,
+                soc_init=[0.05] * 7,
+                soc_final=[0.05] * 7,
+                def_total_hours=[0],
+                def_total_timestep=[6],
+                def_start_timestep=[1],
+                def_end_timestep=[7],
+                battery_availability=np.eye(7, N).tolist(),
+                def_availability=[[0.0] + [1.0] * 6 + [0.0] * (N - 7)],
+            )
+
+        recovery_flags = [int(p.value) for p in opt.param_soc_low_required]
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertEqual(recovery_flags, [1, 0, 0, 0, 0, 0, 0])
+        self.assertAlmostEqual(float(res["SOC_opt_0"].iloc[-1]), 0.3, delta=1e-4)
+        self.assertTrue(
+            all(abs(float(res[f"SOC_opt_{k}"].iloc[-1]) - 0.05) <= 1e-4 for k in range(1, 7))
+        )
+
+        time_limits = [solver_time_limit(call) for call in solve_calls]
+        self.assertEqual(
+            len(time_limits), 73
+        )  # initial, 7 singletons, 64 subsets, 1 retained-floor trial
+        self.assertEqual(time_limits[0], 45)
+        self.assertTrue(all(0 < limit <= 45 for limit in time_limits[1:]))
+        self.assertTrue(
+            all(a >= b for a, b in zip(time_limits[1:-1], time_limits[2:], strict=True))
+        )
+        self.assertLess(time_limits[-1], time_limits[1])
+
+    def test_unverified_retry_stops_solver_calls_at_shared_deadline(self):
+        """A clocked retry phase stops before issuing another solve after deadline."""
+        opt, df_input, p_pv, p_load = capped_recovery_case()
+        original_solve = cp.Problem.solve
+        solve_calls = []
+        fake_clock = [0.0]
+
+        def capture_solve(problem, *args, **kwargs):
+            solve_calls.append((problem, kwargs.copy()))
+            result = original_solve(problem, *args, **kwargs)
+            # Let the initial solve finish normally, then make each retry consume
+            # 30 seconds of the simulated 45-second shared retry budget.
+            if len(solve_calls) > 1 and problem is solve_calls[0][0]:
+                fake_clock[0] += 30.0
+            return result
+
+        with (
+            mock.patch.object(
+                optimization_module.time, "perf_counter", side_effect=lambda: fake_clock[0]
+            ),
+            mock.patch.object(cp.Problem, "solve", new=capture_solve),
+        ):
+            opt.perform_naive_mpc_optim(
+                df_input,
+                p_pv,
+                p_load,
+                N,
+                soc_init=[0.05] * 7,
+                soc_final=[0.05] * 7,
+                def_total_hours=[0],
+                def_total_timestep=[6],
+                def_start_timestep=[1],
+                def_end_timestep=[7],
+                battery_availability=np.eye(7, N).tolist(),
+                def_availability=[[0.0] + [1.0] * 6 + [0.0] * (N - 7)],
+            )
+
+        main_problem = solve_calls[0][0]
+        retry_time_limits = [
+            solver_time_limit(options)
+            for problem, options in solve_calls
+            if problem is main_problem
+        ]
+        self.assertEqual(retry_time_limits, [45, 45.0, 15.0])
 
     def test_joint_pv_recovery_respects_battery_availability_windows(self):
         """Recovery flags are relaxed only when their shared PV window is short."""
