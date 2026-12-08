@@ -299,11 +299,29 @@ class TestBatteryAvailability(unittest.TestCase):
         )
         index = pd.date_range("2026-11-01", periods=N, freq="30min", tz="Europe/Brussels")
         p_pv = pd.Series([100.0] + [0.0] * (N - 1), index=index)
-        p_load = pd.Series([1500.0] * N, index=index)
+        p_load = pd.Series([0.0] * N, index=index)
         df_input = pd.DataFrame(index=index)
         df_input["unit_load_cost"] = [0.05] * N
         df_input["unit_prod_price"] = [0.01] * N
-        soc_init = [0.098, 0.199583333333]
+        soc_init = [0.098, 0.199666666667]
+        gaps_wh = [
+            (plant["battery_minimum_state_of_charge"][k] - soc_init[k])
+            * plant["battery_nominal_energy_capacity"][k]
+            for k in range(2)
+        ]
+        pv_input_wh = float(p_pv.iloc[0]) * opt.time_step
+        efficiencies = plant["battery_charge_efficiency"]
+        # Either battery alone can recover from this 50 Wh PV input, but their
+        # combined input requirement is 20 Wh / 1.0 + 20 Wh / 0.5 = 60 Wh.
+        self.assertGreaterEqual(pv_input_wh * efficiencies[0], gaps_wh[0] - 1e-6)
+        self.assertGreaterEqual(pv_input_wh * efficiencies[1], gaps_wh[1] - 1e-6)
+        self.assertGreater(
+            sum(
+                gap / efficiency
+                for gap, efficiency in zip(gaps_wh, efficiencies, strict=True)
+            ),
+            pv_input_wh,
+        )
 
         with mock.patch.object(opt.logger, "warning", wraps=opt.logger.warning) as warning:
             res = opt.perform_naive_mpc_optim(
