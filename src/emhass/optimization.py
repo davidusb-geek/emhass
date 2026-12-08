@@ -9976,15 +9976,11 @@ class Optimization:
         # and let each battery charge from whatever PV is available.
         if self.optim_conf["set_nocharge_from_grid"]:
             low_batteries = [
-                k
-                for k in range(self.n_batt)
-                if self.param_soc_low_required[k].value > 0.0
+                k for k in range(self.n_batt) if self.param_soc_low_required[k].value > 0.0
             ]
             if low_batteries:
                 pv_power = np.maximum(np.asarray(self.param_pv_forecast.value, dtype=float), 0.0)
-                low_gaps = {
-                    k: float(self.param_soc_low_gap[k].value) for k in low_batteries
-                }
+                low_gaps = {k: float(self.param_soc_low_gap[k].value) for k in low_batteries}
                 required_pv_wh = sum(
                     low_gaps[k] / float(batt_conf["eff_chg"][k]) for k in low_batteries
                 )
@@ -9993,10 +9989,9 @@ class Optimization:
                     charge_ceiling = np.asarray(
                         self.param_batt_charge_ceiling[k].value, dtype=float
                     )
-                    total_charge_power += (
-                        np.minimum(float(batt_conf["charge_power_max"][k]), charge_ceiling)
-                        / float(batt_conf["eff_chg"][k])
-                    )
+                    total_charge_power += np.minimum(
+                        float(batt_conf["charge_power_max"][k]), charge_ceiling
+                    ) / float(batt_conf["eff_chg"][k])
                 available_pv_wh = float(
                     np.sum(np.minimum(pv_power, total_charge_power)) * self.time_step
                 )

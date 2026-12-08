@@ -316,10 +316,7 @@ class TestBatteryAvailability(unittest.TestCase):
         self.assertGreaterEqual(pv_input_wh * efficiencies[0], gaps_wh[0] - 1e-6)
         self.assertGreaterEqual(pv_input_wh * efficiencies[1], gaps_wh[1] - 1e-6)
         self.assertGreater(
-            sum(
-                gap / efficiency
-                for gap, efficiency in zip(gaps_wh, efficiencies, strict=True)
-            ),
+            sum(gap / efficiency for gap, efficiency in zip(gaps_wh, efficiencies, strict=True)),
             pv_input_wh,
         )
 
