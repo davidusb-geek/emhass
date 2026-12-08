@@ -2117,11 +2117,16 @@ class RetrieveHass:
             occupied_buckets_by_var[var] = occupied
 
         duplicated = self.df_final.index.duplicated()
+        frame_straddling_buckets = self.df_final.index[duplicated].unique()
         merged = self.df_final[~duplicated].copy() if duplicated.any() else self.df_final.copy()
         for var, parts in bucket_rows_by_var.items():
             sums = pd.concat([total for total, _, _, _ in parts])
             seconds = pd.concat([duration for _, duration, _, _ in parts])
-            straddling = sums.index[sums.index.duplicated()].unique()
+            # A frame can hold a duplicated boundary label even if this variable has a
+            # core sum for only one side. Include both sources, then let occupancy decide
+            # whether that variable should publish a value for the bucket.
+            sum_straddling_buckets = sums.index[sums.index.duplicated()].unique()
+            straddling = sum_straddling_buckets.union(frame_straddling_buckets)
             if straddling.empty:
                 continue
 

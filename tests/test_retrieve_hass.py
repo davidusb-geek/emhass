@@ -3709,6 +3709,27 @@ class TestRestHistoryEpochGrid(unittest.IsolatedAsyncioTestCase):
                 expected = utils.set_df_index_freq(pd.concat(days, axis=0))
                 pd.testing.assert_frame_equal(df, expected)
 
+    def test_straddling_frame_bucket_uses_a_single_available_core_sum(self):
+        """A duplicated frame label is merged even if this variable has one sum row."""
+        rh = self._rh("25min")
+        bucket = pd.Timestamp("2025-12-31T23:50:00Z")
+        duplicated_index = pd.DatetimeIndex([bucket, bucket])
+        rh.df_final = pd.DataFrame({self.LOAD: [100.0, 300.0]}, index=duplicated_index)
+
+        weighted_sum = pd.Series([60000.0], index=pd.DatetimeIndex([bucket]))
+        valid_seconds = pd.Series([100.0], index=pd.DatetimeIndex([bucket]))
+        source_buckets = pd.DatetimeIndex([bucket])
+        rh._merge_straddling_buckets(
+            {
+                self.LOAD: [
+                    (weighted_sum, valid_seconds, source_buckets, source_buckets),
+                ]
+            }
+        )
+
+        self.assertTrue(rh.df_final.index.is_unique)
+        self.assertEqual(rh.df_final.loc[bucket, self.LOAD], 600.0)
+
     async def test_the_bucket_across_midnight_is_weighted_by_held_time(self):
         """Each day's half of the straddling bucket contributes its valid held time; a
         sensor with rows on one side only keeps that side's weighted mean."""
