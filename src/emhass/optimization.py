@@ -2730,6 +2730,7 @@ class Optimization:
         pv_power: np.ndarray,
         sequence_load_options: list[tuple[int, np.ndarray]] | None = None,
         battery_charge_power_limits: dict[int, np.ndarray] | None = None,
+        battery_charge_group_limits: list[tuple[list[int], np.ndarray]] | None = None,
     ) -> np.ndarray:
         """Minimize recovery shortfalls under PV, load, and battery limits.
 
@@ -2949,6 +2950,13 @@ class Optimization:
                     * self.time_step
                 ),
             )
+        for batteries, power_limit in battery_charge_group_limits or []:
+            battery_indices = [low_batteries.index(k) for k in batteries if k in low_batteries]
+            for t in range(n_steps):
+                add_row(
+                    {i * n_steps + t: 1.0 for i in battery_indices},
+                    float(power_limit[t] * self.time_step),
+                )
         for i, k in enumerate(low_batteries):
             eff = float(batt_conf["eff_chg"][k])
             coefficients = {i * n_steps + t: -eff for t in range(n_steps)}
@@ -5560,7 +5568,7 @@ class Optimization:
 
     def _multi_inverter_pv_recovery_power(
         self, pv_inv: list, low_batteries: list[int]
-    ) -> tuple[np.ndarray, dict[int, np.ndarray]]:
+    ) -> tuple[np.ndarray, dict[int, np.ndarray], list[tuple[list[int], np.ndarray]]]:
         """Maximum chargeable PV power through the inverter paths above one inverter.
 
         PV-only inverters contribute their converted AC output, which must then
@@ -5586,11 +5594,12 @@ class Optimization:
         direct_hybrids = []
         recovery_batteries = set(low_batteries)
         battery_charge_power_limits = {k: np.zeros(n) for k in low_batteries}
-        for spec, pv in zip(self.inverter_specs, pv_dc, strict=True):
+        inverter_charge_power_limits = {}
+        for inverter_index, (spec, pv) in enumerate(zip(self.inverter_specs, pv_dc, strict=True)):
             if not spec["has_pv"]:
                 continue
             if spec["shape"] == "hybrid" and recovery_batteries.intersection(spec["batteries"]):
-                direct_hybrids.append((spec, pv))
+                direct_hybrids.append((inverter_index, spec, pv))
             else:
                 pv_only_ac += self._inverter_ac_reach(spec, pv)
 
@@ -5601,8 +5610,8 @@ class Optimization:
         ac_surplus = np.minimum(pv_only_ac, np.maximum(ac_backed_load - load, 0.0))
         remaining_load = np.maximum(load - ac_backed_load, 0.0)
         direct_hybrid_dc = np.zeros(n)
-        direct_hybrids.sort(key=lambda item: self._inverter_max_efficiency(item[0]), reverse=True)
-        for spec, pv in direct_hybrids:
+        direct_hybrids.sort(key=lambda item: self._inverter_max_efficiency(item[1]), reverse=True)
+        for inverter_index, spec, pv in direct_hybrids:
             output = self._inverter_ac_reach(spec, pv)
             ac_to_load = np.minimum(remaining_load, output)
             if spec["curve_dc_ac"] is None:
@@ -5618,28 +5627,46 @@ class Optimization:
                 dc_for_load = np.interp(ac_to_load, ac_points, dc_points)
             direct_charge = np.maximum(pv - dc_for_load, 0.0)
             direct_hybrid_dc += direct_charge
+            inverter_charge_power_limits[inverter_index] = direct_charge.copy()
             for k in recovery_batteries.intersection(spec["batteries"]):
                 battery_charge_power_limits[k] += direct_charge
             remaining_load = np.maximum(remaining_load - output, 0.0)
 
         chargers = []
-        direct_hybrid_specs = {id(spec) for spec, _pv in direct_hybrids}
-        for spec in self.inverter_specs:
+        charger_indices = []
+        for inverter_index, spec in enumerate(self.inverter_specs):
             if (
                 not spec["batteries"]
                 or not recovery_batteries.intersection(spec["batteries"])
-                or id(spec) in direct_hybrid_specs
                 or spec["cap_in"] <= 0
             ):
                 continue
             chargers.append(spec)
+            charger_indices.append(inverter_index)
         battery_dc = self._inverter_ac_to_dc_fleet_reach(ac_surplus, chargers)
-        for spec in chargers:
+        for inverter_index, spec in zip(charger_indices, chargers, strict=True):
             battery_dc_for_inverter = self._inverter_ac_to_dc_fleet_reach(ac_surplus, [spec])
+            inverter_charge_power_limits[inverter_index] = (
+                inverter_charge_power_limits.get(inverter_index, np.zeros(n))
+                + battery_dc_for_inverter
+            )
             for k in recovery_batteries.intersection(spec["batteries"]):
                 battery_charge_power_limits[k] += battery_dc_for_inverter
 
-        return direct_hybrid_dc + battery_dc, battery_charge_power_limits
+        battery_charge_group_limits = [
+            (
+                sorted(recovery_batteries.intersection(spec["batteries"])),
+                inverter_charge_power_limits[inverter_index],
+            )
+            for inverter_index, spec in enumerate(self.inverter_specs)
+            if inverter_index in inverter_charge_power_limits
+            and recovery_batteries.intersection(spec["batteries"])
+        ]
+        return (
+            direct_hybrid_dc + battery_dc,
+            battery_charge_power_limits,
+            battery_charge_group_limits,
+        )
 
     def _inverter_ac_to_dc_fleet_reach(
         self, ac_available: np.ndarray, chargers: list
@@ -11025,10 +11052,13 @@ class Optimization:
             if low_batteries:
                 pv_power = np.maximum(np.asarray(self.param_pv_forecast.value, dtype=float), 0.0)
                 battery_charge_power_limits = None
+                battery_charge_group_limits = None
                 if self.n_inv > 1:
-                    pv_power, battery_charge_power_limits = self._multi_inverter_pv_recovery_power(
-                        pv_inv, low_batteries
-                    )
+                    (
+                        pv_power,
+                        battery_charge_power_limits,
+                        battery_charge_group_limits,
+                    ) = self._multi_inverter_pv_recovery_power(pv_inv, low_batteries)
                 low_gaps = {k: float(self.param_soc_low_gap[k].value) for k in low_batteries}
                 individually_reachable = []
                 for k in low_batteries:
@@ -11075,6 +11105,7 @@ class Optimization:
                         pv_power,
                         sequence_load_options,
                         battery_charge_power_limits,
+                        battery_charge_group_limits,
                     )
                     if individually_reachable
                     else np.asarray([], dtype=float)
