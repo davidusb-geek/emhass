@@ -1599,8 +1599,9 @@ class RetrieveHass:
         ``unavailable`` collects the buckets where the sensor was unavailable or unknown.
         ``staleness`` collects the (last real state per bucket, real readings per
         bucket, marker buckets) triple described for ``record_staleness`` in
-        :meth:`get_data`. ``bucket_rows`` collects the (time-weighted sum, valid seconds)
-        pair per bucket, to merge a bucket that holds rows from two days.
+        :meth:`get_data`. ``bucket_rows`` collects the (time-weighted sum, valid seconds,
+        numeric source buckets) per day, to merge buckets across days and distinguish a
+        numeric prefix estimate from an actual source row.
         """
         # Only the two columns read below: a frame of every key the rows carry would have
         # one column per distinct key, rows x keys cells for a reply of distinct keys.
@@ -1705,7 +1706,8 @@ class RetrieveHass:
             df_tp = core_frame.combine_first(margin_frame.loc[outside_day])
         last_core_bucket = core_frame.index[-1]
         if bucket_rows is not None:
-            bucket_rows.append((weighted_sum, valid_seconds))
+            numeric_source_buckets = window_states[window_states.notna()].index.floor(self.freq)
+            bucket_rows.append((weighted_sum, valid_seconds, numeric_source_buckets))
         if staleness is not None:
             staleness.append(self._staleness_buckets(raw_states, states, df_tp.index, day))
         tail = self._tail_buckets(last_core_bucket, day, is_last_day)
@@ -2008,20 +2010,27 @@ class RetrieveHass:
         bucket listed as unavailable from one day's side is dropped from the list
         when the other day has a reading in it.
         """
+        observed_buckets_by_var = {}
+        for var, parts in bucket_rows_by_var.items():
+            observed = pd.DatetimeIndex([], tz="UTC")
+            for _, _, source_buckets in parts:
+                observed = observed.union(source_buckets)
+            observed_buckets_by_var[var] = observed
+
         duplicated = self.df_final.index.duplicated()
         if duplicated.any():
             straddling = self.df_final.index[duplicated].unique()
             merged = self.df_final[~duplicated].copy()
             for var, parts in bucket_rows_by_var.items():
-                sums = pd.concat([total for total, _ in parts])
-                seconds = pd.concat([duration for _, duration in parts])
+                sums = pd.concat([total for total, _, _ in parts])
+                seconds = pd.concat([duration for _, duration, _ in parts])
                 sums = sums[sums.index.isin(straddling)].groupby(level=0).sum()
                 seconds = seconds[seconds.index.isin(straddling)].groupby(level=0).sum()
                 merged.loc[seconds.index, var] = sums / seconds.where(seconds > 0)
             self.df_final = merged
         for var, buckets in list(self.unavailable_buckets.items()):
-            if var in self.df_final.columns:
-                observed = self.df_final[var].reindex(buckets).notna().to_numpy()
+            if var in observed_buckets_by_var:
+                observed = buckets.isin(observed_buckets_by_var[var])
                 self.unavailable_buckets[var] = buckets[~observed]
 
     async def _get_data_rest_api(

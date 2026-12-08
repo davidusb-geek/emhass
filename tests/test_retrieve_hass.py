@@ -3817,6 +3817,34 @@ class TestRestHistoryEpochGrid(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(straddle - rh.freq, listed)
                 self.assertNotIn(straddle, listed)
 
+    async def test_unavailable_marker_bucket_is_kept_when_weighted_prefix_is_numeric(self):
+        day = pd.Timestamp("2026-02-20", tz="UTC")
+        rh = self._rh("7min")
+        payloads = {
+            (day.date(), self.LOAD): self._rows(
+                [
+                    ("2026-02-20T09:56:00+00:00", "500"),
+                    ("2026-02-20T09:58:00+00:00", "unavailable"),
+                    ("2026-02-20T10:05:00+00:00", "600"),
+                ]
+            )
+        }
+        bucket = pd.Timestamp("2026-02-20 09:57", tz="UTC")
+        with (
+            time_machine.travel(self.NOW, tick=False),
+            patch.object(RetrieveHass, "_fetch_live_state", new=AsyncMock(return_value={})),
+            patch.object(RetrieveHass, "_live_state_is_fresh", return_value=True),
+        ):
+            df = await self._get(
+                rh,
+                payloads,
+                days=pd.date_range(day, periods=1, freq="D"),
+                hold_unchanged_tail=True,
+            )
+
+        self.assertEqual(df.loc[bucket, self.LOAD], 500.0)
+        self.assertIn(bucket, rh.unavailable_buckets[self.LOAD])
+
     def _process(self, rows, day, is_last_day, freq="7min", **kwargs):
         rh = self._rh(freq)
         with time_machine.travel(self.NOW, tick=False):
