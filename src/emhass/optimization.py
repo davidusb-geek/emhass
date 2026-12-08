@@ -12543,6 +12543,7 @@ class Optimization:
             original_required = {k: float(self.param_soc_low_required[k].value) for k in unverified}
             accepted_relaxation = None
             inconclusive_trial = False
+            deadline_fallback_attempted = False
             # This budget applies only to the unverified-floor trial phase. The
             # initial optimization and later binary-relaxed rescue each retain
             # their existing solver timeout.
@@ -12708,13 +12709,46 @@ class Optimization:
                     ):
                         inconclusive_trial = True
 
+            if accepted_relaxation is None and retry_deadline_expired:
+                # The bounded subset search must stop at its shared deadline,
+                # but leaving the original floors can make the full invocation
+                # infeasible even when dropping them yields a valid plan. Allow
+                # exactly one final all-unverified-floor solve with the ordinary
+                # per-solve timeout; this is separate from the subset budget.
+                deadline_fallback_attempted = True
+                for candidate in unverified:
+                    self.param_soc_low_required[candidate].value = 0.0
+                self.logger.warning(
+                    "SOC recovery subset trial deadline expired; trying one all-floor-relaxed "
+                    "solve with the standard per-solve timeout."
+                )
+                try:
+                    self.prob.solve(
+                        solver=selected_solver,
+                        warm_start=warm_start,
+                        **solver_opts,
+                    )
+                except Exception as e:
+                    self.logger.warning(
+                        f"Solver {selected_solver} failed during the all-floor-relaxed "
+                        f"deadline fallback: {e}"
+                    )
+                    self.prob._status = None
+                feasible_incumbent = (
+                    self.prob.status == "user_limit" and self._has_feasible_incumbent(self.prob)
+                )
+                if not self._needs_relaxed_retry(
+                    self.prob.status, self.prob.value, feasible_incumbent
+                ):
+                    accepted_relaxation = unverified.copy()
+
             if accepted_relaxation is None:
                 # Do not leave parameters changed by a failed trial; the generic
                 # relaxed-model fallback below should retry with the original SOC
                 # requirements unless a feasible recovery trial was accepted.
                 for k, required in original_required.items():
                     self.param_soc_low_required[k].value = required
-                if inconclusive_trial:
+                if inconclusive_trial and not deadline_fallback_attempted:
                     self.prob._status = None
             else:
                 for k in accepted_relaxation:

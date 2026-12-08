@@ -1270,8 +1270,8 @@ class TestBatteryAvailability(unittest.TestCase):
         # first feasible five-floor relaxation.
         self.assertEqual(len(solve_calls), 120)
 
-    def test_unverified_retry_stops_solver_calls_at_shared_deadline(self):
-        """A clocked retry phase stops before issuing another solve after deadline."""
+    def test_unverified_retry_deadline_allows_one_bounded_relaxed_fallback(self):
+        """Expiry stops subset retries, then one all-floor solve can preserve a feasible plan."""
         opt, df_input, p_pv, p_load = capped_recovery_case()
         original_solve = cp.Problem.solve
         solve_calls = []
@@ -1292,7 +1292,7 @@ class TestBatteryAvailability(unittest.TestCase):
             ),
             mock.patch.object(cp.Problem, "solve", new=capture_solve),
         ):
-            opt.perform_naive_mpc_optim(
+            res = opt.perform_naive_mpc_optim(
                 df_input,
                 p_pv,
                 p_load,
@@ -1313,7 +1313,13 @@ class TestBatteryAvailability(unittest.TestCase):
             for problem, options in solve_calls
             if problem is main_problem
         ]
-        self.assertEqual(retry_time_limits, [45, 45.0, 15.0])
+        recovery_flags = [int(p.value) for p in opt.param_soc_low_required]
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertEqual(recovery_flags, [0] * 7)
+        self.assertAlmostEqual(float(res["SOC_opt_0"].iloc[-1]), 0.05, delta=1e-4)
+        # Initial solve, two deadline-bound subset trials, and one all-floor
+        # fallback using the ordinary per-solve timeout.
+        self.assertEqual(retry_time_limits, [45, 45.0, 15.0, 45])
 
     def test_joint_pv_recovery_respects_battery_availability_windows(self):
         """Recovery flags are relaxed only when their shared PV window is short."""
