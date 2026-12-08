@@ -2,6 +2,7 @@
 
 import logging
 import pathlib
+from unittest import mock
 
 import pandas as pd
 
@@ -111,6 +112,79 @@ def test_low_soc_recovery_waits_for_pv_when_grid_is_expensive():
     assert (opt_res["P_batt"].iloc[:5] > -100).all(), opt_res["P_batt"].tolist()
     assert opt_res["P_batt"].iloc[5:7].min() < -1000
     assert abs(opt_res["SOC_opt"].iloc[-1] - 0.4) < 1e-3
+
+
+def test_low_soc_can_use_limited_pv_without_mandatory_grid_recovery():
+    """A no-grid-charge battery may stay below min when PV cannot close the gap,
+    while still charging from the PV that is available and serving household load.
+    """
+    opt = build_optimization(
+        optim_overrides={"set_nocharge_from_grid": True},
+        plant_overrides={
+            "battery_nominal_energy_capacity": 14550,
+            "battery_minimum_state_of_charge": 0.1,
+            "battery_maximum_state_of_charge": 0.95,
+        },
+    )
+    index = pd.date_range("2026-01-01", periods=10, freq="30min", tz="Europe/Tallinn")
+
+    p_pv = pd.Series([200.0] + [0.0] * 9, index=index)
+    p_load = pd.Series([1000.0] * 10, index=index)
+    df_input = pd.DataFrame(index=index)
+    df_input["unit_load_cost"] = [0.4] * 10
+    df_input["unit_prod_price"] = [0.0] * 10
+
+    with mock.patch.object(opt.logger, "warning", wraps=opt.logger.warning) as warning:
+        opt_res = opt.perform_dayahead_forecast_optim(
+            df_input, p_pv, p_load, soc_init=0.0745, soc_final=0.085
+        )
+
+    assert opt.optim_status == "Optimal"
+    assert any(
+        "cannot recover" in str(call.args[0]) and "PV" in str(call.args[0])
+        for call in warning.call_args_list
+        if call.args
+    )
+    # The 200 W PV forecast can only add 100 Wh over the first 30-minute step,
+    # far short of the 371 Wh needed to reach the configured 10% minimum.
+    # It must still be usable, and the battery must never discharge below start.
+    assert opt_res["P_batt"].iloc[0] < -100.0
+    assert (opt_res["P_batt"] <= 1e-3).all()
+    assert opt_res["SOC_opt"].min() >= 0.0745 - 1e-4
+    assert opt_res["SOC_opt"].iloc[-1] > 0.0745
+    assert opt_res["SOC_opt"].iloc[-1] < 0.1
+
+
+def test_low_soc_still_recovers_when_no_grid_charge_has_enough_pv():
+    opt = build_optimization(
+        optim_overrides={"set_nocharge_from_grid": True},
+        plant_overrides={
+            "battery_nominal_energy_capacity": 14550,
+            "battery_minimum_state_of_charge": 0.1,
+            "battery_maximum_state_of_charge": 0.95,
+        },
+    )
+    index = pd.date_range("2026-01-01", periods=10, freq="30min", tz="Europe/Tallinn")
+
+    p_pv = pd.Series([2000.0] + [0.0] * 9, index=index)
+    p_load = pd.Series([1000.0] * 10, index=index)
+    df_input = pd.DataFrame(index=index)
+    df_input["unit_load_cost"] = [0.4] * 10
+    df_input["unit_prod_price"] = [0.0] * 10
+
+    with mock.patch.object(opt.logger, "warning", wraps=opt.logger.warning) as warning:
+        opt_res = opt.perform_dayahead_forecast_optim(
+            df_input, p_pv, p_load, soc_init=0.0745, soc_final=0.12
+        )
+
+    assert opt.optim_status == "Optimal"
+    assert opt.param_soc_low_required[0].value == 1.0
+    assert opt_res["SOC_opt"].iloc[0] >= 0.1 - 1e-4
+    assert not any(
+        "cannot recover" in str(call.args[0]) and "PV" in str(call.args[0])
+        for call in warning.call_args_list
+        if call.args
+    )
 
 
 def test_high_soc_recovery_waits_for_load_instead_of_immediate_export():

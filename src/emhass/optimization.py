@@ -2606,7 +2606,13 @@ class Optimization:
         }
 
     def _max_charge_reach_wh(
-        self, k: int, batt_conf: dict, avail_k: np.ndarray, n_steps: int, start_wh: float
+        self,
+        k: int,
+        batt_conf: dict,
+        avail_k: np.ndarray,
+        n_steps: int,
+        start_wh: float,
+        solar_power: np.ndarray | None = None,
     ) -> float:
         """
         Upper bound on the energy (Wh) battery k can hold after its first
@@ -2627,12 +2633,17 @@ class Optimization:
         soc_min, or below the start when that is under soc_min (the recovery
         constraints keep it there). Other discharge limits are ignored, so the
         result can over-estimate but never under-estimates: a target above it
-        is out of reach.
+        is out of reach. When ``solar_power`` is supplied, charging is also capped
+        by the stored energy the PV forecast can provide in each step.
         """
         avail = np.asarray(avail_k[:n_steps], dtype=float)
         chg_dt = float(batt_conf["charge_power_max"][k]) * self.time_step
         eff = float(batt_conf["eff_chg"][k])
-        step_gain = chg_dt * np.minimum(avail, eff)
+        if solar_power is None:
+            step_gain = chg_dt * np.minimum(avail, eff)
+        else:
+            pv = np.maximum(np.asarray(solar_power[:n_steps], dtype=float), 0.0)
+            step_gain = np.minimum(chg_dt * avail, pv * eff * self.time_step)
         derating = batt_conf["charge_derating"][k]
         if not derating:
             return float(start_wh) + float(np.sum(step_gain))
@@ -9957,6 +9968,74 @@ class Optimization:
                             "budget; the maximum SOC is not enforced for it in this run."
                         )
                         self.param_soc_high_required[k].value = 0.0
+
+        # With grid charging disabled, a below-minimum battery can recover only
+        # from PV. Compare the required PV energy for all affected batteries to an
+        # optimistic bound on the PV their combined charge limits can accept. If
+        # even that bound is too small, keep the hard pre-recovery floor at soc_init
+        # and let each battery charge from whatever PV is available.
+        if self.optim_conf["set_nocharge_from_grid"]:
+            low_batteries = [
+                k
+                for k in range(self.n_batt)
+                if self.param_soc_low_required[k].value > 0.0
+            ]
+            if low_batteries:
+                pv_power = np.maximum(np.asarray(self.param_pv_forecast.value, dtype=float), 0.0)
+                low_gaps = {
+                    k: float(self.param_soc_low_gap[k].value) for k in low_batteries
+                }
+                required_pv_wh = sum(
+                    low_gaps[k] / float(batt_conf["eff_chg"][k]) for k in low_batteries
+                )
+                total_charge_power = np.zeros(self.num_timesteps, dtype=float)
+                for k in low_batteries:
+                    charge_ceiling = np.asarray(
+                        self.param_batt_charge_ceiling[k].value, dtype=float
+                    )
+                    total_charge_power += (
+                        np.minimum(float(batt_conf["charge_power_max"][k]), charge_ceiling)
+                        / float(batt_conf["eff_chg"][k])
+                    )
+                available_pv_wh = float(
+                    np.sum(np.minimum(pv_power, total_charge_power)) * self.time_step
+                )
+
+                if required_pv_wh > available_pv_wh + 1e-6:
+                    for k in low_batteries:
+                        self.logger.warning(
+                            f"Battery {k}: soc_init={soc_init_list[k]} is below soc_min and "
+                            "cannot recover using the available PV forecast; the minimum "
+                            "SOC is not enforced for it in this run."
+                        )
+                        self.param_soc_low_required[k].value = 0.0
+                else:
+                    for k in low_batteries:
+                        avail_k = (
+                            avail_list[k]
+                            if avail_list is not None
+                            else np.ones(self.num_timesteps, dtype=float)
+                        )
+                        start_wh = soc_init_list[k] * batt_conf["cap"][k]
+                        charge_reach_wh = (
+                            self._max_charge_reach_wh(
+                                k,
+                                batt_conf,
+                                avail_k,
+                                self.num_timesteps,
+                                start_wh,
+                                solar_power=pv_power,
+                            )
+                            - start_wh
+                        )
+                        if low_gaps[k] > charge_reach_wh + 1e-6:
+                            self.logger.warning(
+                                f"Battery {k}: soc_init={soc_init_list[k]} is below soc_min and "
+                                "cannot recover using the available PV forecast within its "
+                                "charge limits; the minimum SOC is not enforced for it in "
+                                "this run."
+                            )
+                            self.param_soc_low_required[k].value = 0.0
 
         # Update Window Mask Parameters for Deferrable Loads
         # This allows warm-starting even when time windows change

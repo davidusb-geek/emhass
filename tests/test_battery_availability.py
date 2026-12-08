@@ -273,6 +273,61 @@ class TestBatteryAvailability(unittest.TestCase):
         np.testing.assert_allclose(res["P_batt_1"].to_numpy(), 0.0, atol=1e-6)
         np.testing.assert_allclose(res["SOC_opt_1"].to_numpy(), 0.1, atol=1e-6)
 
+    def test_no_grid_charge_shares_insufficient_pv_between_low_soc_batteries(self):
+        """If total PV cannot recover all batteries, none may force infeasibility."""
+        opt = build_optimization(
+            optim_overrides={"set_nocharge_from_grid": True},
+            plant_overrides=HOUSE_AND_EV,
+        )
+        with mock.patch.object(opt.logger, "warning", wraps=opt.logger.warning) as warning:
+            res = run(opt, soc_init=[0.05, 0.15], soc_final=[0.05, 0.15])
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertEqual(opt.param_soc_low_required[0].value, 0.0)
+        self.assertEqual(opt.param_soc_low_required[1].value, 0.0)
+        np.testing.assert_allclose(res["P_batt_0"].to_numpy(), 0.0, atol=1e-6)
+        np.testing.assert_allclose(res["P_batt_1"].to_numpy(), 0.0, atol=1e-6)
+        np.testing.assert_allclose(res["SOC_opt_0"].to_numpy(), 0.05, atol=1e-6)
+        np.testing.assert_allclose(res["SOC_opt_1"].to_numpy(), 0.15, atol=1e-6)
+        self.assertTrue(_warned(warning, "available PV forecast"))
+
+    def test_shared_pv_is_not_overcounted_across_recovery_gaps(self):
+        """Each battery can recover alone, but their combined gaps exceed shared PV."""
+        plant = dict(HOUSE_AND_EV, battery_charge_efficiency=[1.0, 0.5])
+        opt = build_optimization(
+            optim_overrides={"set_nocharge_from_grid": True}, plant_overrides=plant
+        )
+        index = pd.date_range("2026-11-01", periods=N, freq="30min", tz="Europe/Brussels")
+        p_pv = pd.Series([100.0] + [0.0] * (N - 1), index=index)
+        p_load = pd.Series([1500.0] * N, index=index)
+        df_input = pd.DataFrame(index=index)
+        df_input["unit_load_cost"] = [0.05] * N
+        df_input["unit_prod_price"] = [0.01] * N
+        soc_init = [0.098, 0.199583333333]
+
+        with mock.patch.object(opt.logger, "warning", wraps=opt.logger.warning) as warning:
+            res = opt.perform_naive_mpc_optim(
+                df_input,
+                p_pv,
+                p_load,
+                N,
+                soc_init=soc_init,
+                soc_final=soc_init,
+                def_total_hours=[],
+                def_total_timestep=[],
+                def_start_timestep=[],
+                def_end_timestep=[],
+            )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertEqual(opt.param_soc_low_required[0].value, 0.0)
+        self.assertEqual(opt.param_soc_low_required[1].value, 0.0)
+        np.testing.assert_allclose(res["P_batt_0"].to_numpy(), 0.0, atol=1e-6)
+        np.testing.assert_allclose(res["P_batt_1"].to_numpy(), 0.0, atol=1e-6)
+        np.testing.assert_allclose(res["SOC_opt_0"].to_numpy(), soc_init[0], atol=1e-6)
+        np.testing.assert_allclose(res["SOC_opt_1"].to_numpy(), soc_init[1], atol=1e-6)
+        self.assertTrue(_warned(warning, "available PV forecast"))
+
     def test_mask_change_on_the_same_problem_is_honoured(self):
         """The ceilings are Parameters: a new mask on a reused (cached)
         problem must apply without a rebuild."""
