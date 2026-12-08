@@ -2729,6 +2729,7 @@ class Optimization:
         soc_init: list[float],
         pv_power: np.ndarray,
         sequence_load_options: list[tuple[int, np.ndarray]] | None = None,
+        battery_charge_power_limits: dict[int, np.ndarray] | None = None,
     ) -> np.ndarray:
         """Minimize recovery shortfalls under PV, load, and battery limits.
 
@@ -2769,6 +2770,11 @@ class Optimization:
                 max_charge,
                 charge_ceiling / eff,
             )
+            if battery_charge_power_limits is not None and k in battery_charge_power_limits:
+                input_power_cap = np.minimum(
+                    input_power_cap,
+                    np.asarray(battery_charge_power_limits[k], dtype=float)[:n_steps],
+                )
             charge_bounds.extend(
                 (0.0, float(input_power_cap[t] * self.time_step)) for t in range(n_steps)
             )
@@ -2844,10 +2850,7 @@ class Optimization:
         n_inverter_curve_u_vars = n_curve_segments * n_steps
         inverter_curve_binary_start = inverter_curve_u_start + n_inverter_curve_u_vars
         n_inverter_curve_binary_vars = max(0, n_curve_segments - 1) * n_steps
-        sequence_start = inverter_start + n_inverter_vars
-        sequence_start += (
-            n_inverter_ac_vars + n_inverter_curve_u_vars + n_inverter_curve_binary_vars
-        )
+        sequence_start = inverter_curve_binary_start + n_inverter_curve_binary_vars
         sequence_var_indices = {}
         next_sequence_var = sequence_start
         for load_index, options in sequence_load_options:
@@ -3027,8 +3030,8 @@ class Optimization:
                     )
                     add_row(
                         {
-                            recovered_var: 1.0,
-                            low_recovered_start + i * n_steps + t - 1: -1.0,
+                            low_recovered_start + i * n_steps + t - 1: 1.0,
+                            recovered_var: -1.0,
                         },
                         0.0,
                     )
@@ -5557,7 +5560,7 @@ class Optimization:
 
     def _multi_inverter_pv_recovery_power(
         self, pv_inv: list, low_batteries: list[int]
-    ) -> np.ndarray:
+    ) -> tuple[np.ndarray, dict[int, np.ndarray]]:
         """Maximum chargeable PV power through the inverter paths above one inverter.
 
         PV-only inverters contribute their converted AC output, which must then
@@ -5582,10 +5585,11 @@ class Optimization:
         pv_only_ac = np.zeros(n)
         direct_hybrids = []
         recovery_batteries = set(low_batteries)
+        battery_charge_power_limits = {k: np.zeros(n) for k in low_batteries}
         for spec, pv in zip(self.inverter_specs, pv_dc, strict=True):
             if not spec["has_pv"]:
                 continue
-            if spec["shape"] == "hybrid" and recovery_batteries.issubset(spec["batteries"]):
+            if spec["shape"] == "hybrid" and recovery_batteries.intersection(spec["batteries"]):
                 direct_hybrids.append((spec, pv))
             else:
                 pv_only_ac += self._inverter_ac_reach(spec, pv)
@@ -5612,21 +5616,30 @@ class Optimization:
             else:
                 ac_points, dc_points = spec["curve_dc_ac"]
                 dc_for_load = np.interp(ac_to_load, ac_points, dc_points)
-            direct_hybrid_dc += np.maximum(pv - dc_for_load, 0.0)
+            direct_charge = np.maximum(pv - dc_for_load, 0.0)
+            direct_hybrid_dc += direct_charge
+            for k in recovery_batteries.intersection(spec["batteries"]):
+                battery_charge_power_limits[k] += direct_charge
             remaining_load = np.maximum(remaining_load - output, 0.0)
 
         chargers = []
+        direct_hybrid_specs = {id(spec) for spec, _pv in direct_hybrids}
         for spec in self.inverter_specs:
             if (
                 not spec["batteries"]
                 or not recovery_batteries.intersection(spec["batteries"])
+                or id(spec) in direct_hybrid_specs
                 or spec["cap_in"] <= 0
             ):
                 continue
             chargers.append(spec)
         battery_dc = self._inverter_ac_to_dc_fleet_reach(ac_surplus, chargers)
+        for spec in chargers:
+            battery_dc_for_inverter = self._inverter_ac_to_dc_fleet_reach(ac_surplus, [spec])
+            for k in recovery_batteries.intersection(spec["batteries"]):
+                battery_charge_power_limits[k] += battery_dc_for_inverter
 
-        return direct_hybrid_dc + battery_dc
+        return direct_hybrid_dc + battery_dc, battery_charge_power_limits
 
     def _inverter_ac_to_dc_fleet_reach(
         self, ac_available: np.ndarray, chargers: list
@@ -11011,8 +11024,11 @@ class Optimization:
             ]
             if low_batteries:
                 pv_power = np.maximum(np.asarray(self.param_pv_forecast.value, dtype=float), 0.0)
+                battery_charge_power_limits = None
                 if self.n_inv > 1:
-                    pv_power = self._multi_inverter_pv_recovery_power(pv_inv, low_batteries)
+                    pv_power, battery_charge_power_limits = self._multi_inverter_pv_recovery_power(
+                        pv_inv, low_batteries
+                    )
                 low_gaps = {k: float(self.param_soc_low_gap[k].value) for k in low_batteries}
                 individually_reachable = []
                 for k in low_batteries:
@@ -11022,6 +11038,9 @@ class Optimization:
                         else np.ones(self.num_timesteps, dtype=float)
                     )
                     start_wh = soc_init_list[k] * batt_conf["cap"][k]
+                    solar_power = pv_power
+                    if battery_charge_power_limits is not None:
+                        solar_power = np.minimum(pv_power, battery_charge_power_limits[k])
                     charge_reach_wh = (
                         self._max_charge_reach_wh(
                             k,
@@ -11029,7 +11048,7 @@ class Optimization:
                             avail_k,
                             self.num_timesteps,
                             start_wh,
-                            solar_power=pv_power,
+                            solar_power=solar_power,
                         )
                         - start_wh
                     )
@@ -11055,6 +11074,7 @@ class Optimization:
                         soc_init_list,
                         pv_power,
                         sequence_load_options,
+                        battery_charge_power_limits,
                     )
                     if individually_reachable
                     else np.asarray([], dtype=float)

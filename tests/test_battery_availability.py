@@ -860,6 +860,35 @@ class TestBatteryAvailability(unittest.TestCase):
         self.assertEqual(opt.param_soc_low_required[0].value, 1.0)
         self.assertGreaterEqual(res["SOC_opt"].iloc[1], 0.3 - 1e-4)
 
+    def test_low_battery_recovery_can_begin_after_the_first_timestep(self):
+        """Recovery may transition from false to true after later PV arrives."""
+        plant = {
+            "battery_nominal_energy_capacity": 2000,
+            "battery_charge_power_max": 2000,
+            "battery_discharge_power_max": 2000,
+            "battery_charge_efficiency": 1.0,
+            "battery_discharge_efficiency": 1.0,
+            "battery_minimum_state_of_charge": 0.3,
+            "battery_maximum_state_of_charge": 0.9,
+            "battery_target_state_of_charge": 0.5,
+            "maximum_power_from_grid": 0,
+        }
+        opt = build_optimization(
+            optim_overrides={"set_nocharge_from_grid": True}, plant_overrides=plant
+        )
+
+        res = run_pv_scenario(
+            opt,
+            [0.0, 2000.0, 0.0] + [0.0] * (N - 3),
+            [0.0, 0.0, 1000.0] + [0.0] * (N - 3),
+            soc_init=0.05,
+            soc_final=0.05,
+        )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertEqual(opt.param_soc_low_required[0].value, 1.0)
+        self.assertGreaterEqual(res["SOC_opt"].iloc[2], 0.3 - 1e-4)
+
     def test_recovery_allocation_respects_support_battery_hard_soc_target(self):
         """A support battery at a hard target cannot be counted as load supply."""
         plant = {
