@@ -9974,7 +9974,7 @@ class Optimization:
         # optimistic bound on the PV their combined charge limits can accept. If
         # even that bound is too small, keep the hard pre-recovery floor at soc_init
         # and let each battery charge from whatever PV is available.
-        if self.optim_conf["set_nocharge_from_grid"]:
+        if self.optim_conf.get("set_nocharge_from_grid", False):
             low_batteries = [
                 k for k in range(self.n_batt) if self.param_soc_low_required[k].value > 0.0
             ]
