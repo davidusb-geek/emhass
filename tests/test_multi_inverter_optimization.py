@@ -956,7 +956,10 @@ def test_no_grid_recovery_uses_healthy_battery_for_later_load_above_one_inverter
 
 
 @pytest.mark.parametrize("hybrid_cap_in", [0, 5000])
-def test_no_grid_recovery_uses_hybrid_pv_for_remote_battery_charging(hybrid_cap_in):
+@pytest.mark.parametrize("hybrid_dc_curve", [False, True])
+def test_no_grid_recovery_uses_hybrid_pv_for_remote_battery_charging(
+    hybrid_cap_in, hybrid_dc_curve
+):
     """A hybrid can send surplus local PV to a separate battery inverter."""
     opt = build_multi(
         n_inv=2,
@@ -964,6 +967,7 @@ def test_no_grid_recovery_uses_hybrid_pv_for_remote_battery_charging(hybrid_cap_
         pv_plant_inverter_index=(0,),
         cap_in=[hybrid_cap_in, 5000],
         cap_out=[5000, 5000],
+        curves_dc_ac=[[[1000, 1.0], [4000, 1.0]] if hybrid_dc_curve else [], []],
         optim_overrides={"set_nocharge_from_grid": True},
         plant_overrides={
             "battery_nominal_energy_capacity": [2000, 2000],
