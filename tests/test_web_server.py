@@ -1603,6 +1603,11 @@ class TestLaunchAddressLog(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(launch, ["Launching the emhass webserver at: http://127.0.0.1:5000"])
         self.assertFalse(any("server_ip" in w for w in warnings), warnings)
 
+    async def test_initialize_logs_development_version_when_unknown(self):
+        with patch("emhass.web_server.last_run.emhass_version", return_value="unknown"):
+            launch, _ = await self.run_initialize("127.0.0.1", gunicorn=False)
+        self.assertEqual(launch, ["Launching the emhass webserver at: http://127.0.0.1:5000"])
+
 
 GUNICORN_CONF = pathlib.Path(web_server.__file__).parents[2] / "gunicorn.conf.py"
 
