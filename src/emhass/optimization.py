@@ -2805,7 +2805,7 @@ class Optimization:
         support_energy_caps = {}
         support_charge_power_caps = {}
         support_state_floors = {}
-        if joint_load_balance:
+        if joint_load_balance or exact_shared_inverter_bus:
             low_battery_set = set(low_batteries)
             for k in range(self.n_batt):
                 if k in low_battery_set:
@@ -3224,9 +3224,16 @@ class Optimization:
                 for inverter_index, (spec, pv) in enumerate(shared_inverter_paths):
                     output_var = shared_output_start + inverter_index * n_steps + t
                     ac_output_row[output_var] = -1.0
+                    curved_pv_source = (
+                        spec["shape"] == "pv_only" and spec["curve_dc_ac"] is not None
+                    )
                     dc_ac_eff = float(spec["eff_dc_ac"])
-                    dc_source_row = {output_var: (1.0 / dc_ac_eff if dc_ac_eff > 0 else 0.0)}
-                    if dc_ac_eff <= 0:
+                    dc_source_row = (
+                        {}
+                        if curved_pv_source
+                        else {output_var: (1.0 / dc_ac_eff if dc_ac_eff > 0 else 0.0)}
+                    )
+                    if not curved_pv_source and dc_ac_eff <= 0:
                         add_row({output_var: 1.0}, 0.0)
 
                     local_direct = []
@@ -3275,16 +3282,21 @@ class Optimization:
                     for direct_var in local_direct:
                         dc_source_row[direct_var] = 1.0
 
-                    pv_wh = float(max(pv[t], 0.0) * self.time_step)
-                    add_row(dc_source_row, pv_wh)
+                    if curved_pv_source:
+                        ac_reach = float(self._inverter_ac_reach(spec, max(pv[t], 0.0)))
+                        add_row({output_var: 1.0}, ac_reach * self.time_step)
+                    else:
+                        pv_wh = float(max(pv[t], 0.0) * self.time_step)
+                        add_row(dc_source_row, pv_wh)
 
                     cap_in_wh = float(spec["cap_in"] * self.time_step)
                     if spec["eff_ac_dc"] <= 0:
                         add_row(ac_input_row, 0.0)
                     elif inverter_index in shared_gate_offsets:
                         gate_var = shared_gate_start + shared_gate_offsets[inverter_index] + t
-                        ac_input_row[gate_var] = cap_in_wh
-                        add_row(ac_input_row, cap_in_wh)
+                        gated_ac_input_row = dict(ac_input_row)
+                        gated_ac_input_row[gate_var] = cap_in_wh
+                        add_row(gated_ac_input_row, cap_in_wh)
                         add_row(
                             {
                                 output_var: 1.0,
@@ -5730,11 +5742,13 @@ class Optimization:
         ]
 
         if all(
-            spec["curve_dc_ac"] is None and spec["curve_ac_dc"] is None
+            spec["curve_ac_dc"] is None
+            and (spec["curve_dc_ac"] is None or spec["shape"] == "pv_only")
             for spec in self.inverter_specs
         ):
             # The recovery MILP can allocate scalar-efficiency inverter paths
-            # directly, including direct hybrid PV and its AC-bus surplus.
+            # directly, including direct hybrid PV and its AC-bus surplus. A
+            # curve on a PV-only inverter is represented by its AC reach bound.
             # Pass raw PV as a safe individual-reach upper bound; the joint
             # model applies conversion losses and shared inverter caps exactly.
             return (
