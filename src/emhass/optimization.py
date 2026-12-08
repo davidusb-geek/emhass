@@ -5,6 +5,7 @@ import os
 import pickle
 import threading
 import time
+from itertools import combinations
 from math import ceil, isfinite
 
 import cvxpy as cp
@@ -17,6 +18,10 @@ from emhass.coordinator.site import site_inverter, site_kind, site_problem
 # Most segments accepted for battery_stress_segments / inverter_stress_segments
 # (see Optimization._get_stress_segments for why this bound is generous).
 STRESS_SEGMENTS_MAX = 100
+
+# Bound exact SOC-floor subset search for large battery fleets. If this is reached,
+# the recovery check still tries the all-relaxed set as a feasible fallback.
+MAX_SOC_RECOVERY_SUBSET_TRIALS = 64
 
 # Keys the thermal model actually reads from a load's thermal_config (issue #943).
 # Any other key is silently ignored, so a typo such as the singular
@@ -12572,55 +12577,59 @@ class Optimization:
                     inconclusive_trial = True
                     break
 
-            # If no single relaxation resolves the infeasibility, add floors to
-            # the relaxed set incrementally. The first feasible trial retains all
-            # other unverified batteries' original recovery requirements.
+            # If no single relaxation resolves the infeasibility, search subsets
+            # by size. The first feasible subset relaxes the fewest floors, so it
+            # retains the largest possible number of recovery requirements
+            # independent of battery ordering.
+            subset_trials = 0
+            subset_limit_reached = False
             if accepted_relaxation is None and not inconclusive_trial and len(unverified) > 1:
-                for k, required in original_required.items():
-                    self.param_soc_low_required[k].value = required
-                cumulative_relaxation = []
-                for candidate in unverified:
-                    self.param_soc_low_required[candidate].value = 0.0
-                    cumulative_relaxation.append(candidate)
-                    # The first candidate alone was already tested above.
-                    if len(cumulative_relaxation) == 1:
-                        continue
-                    self.logger.info(
-                        "Testing below-minimum SOC recovery without batteries %s's floors",
-                        cumulative_relaxation,
-                    )
-                    if solve_recovery_trial():
-                        accepted_relaxation = cumulative_relaxation.copy()
-                        break
-                    if self.prob.status not in (cp.INFEASIBLE, cp.INFEASIBLE_INACCURATE):
-                        inconclusive_trial = True
+                for relaxed_count in range(2, len(unverified) + 1):
+                    for subset in combinations(unverified, relaxed_count):
+                        if subset_trials >= MAX_SOC_RECOVERY_SUBSET_TRIALS:
+                            subset_limit_reached = True
+                            break
+                        for k, required in original_required.items():
+                            self.param_soc_low_required[k].value = required
+                        for candidate in subset:
+                            self.param_soc_low_required[candidate].value = 0.0
+                        subset_trials += 1
+                        self.logger.info(
+                            "Testing below-minimum SOC recovery without batteries %s's floors",
+                            subset,
+                        )
+                        if solve_recovery_trial():
+                            accepted_relaxation = list(subset)
+                            break
+                        if self.prob.status not in (
+                            cp.INFEASIBLE,
+                            cp.INFEASIBLE_INACCURATE,
+                        ):
+                            inconclusive_trial = True
+                            break
+                    if (
+                        accepted_relaxation is not None
+                        or inconclusive_trial
+                        or subset_limit_reached
+                    ):
                         break
 
-            # Cumulative relaxation finds a feasible set, but some earlier
-            # candidates may not have been necessary. Restore each relaxed floor
-            # once in a bounded shrink pass, keeping it restored whenever the
-            # main problem remains feasible.
-            if accepted_relaxation is not None and len(accepted_relaxation) > 1:
-                needs_feasible_resolve = False
-                for candidate in accepted_relaxation.copy():
-                    self.param_soc_low_required[candidate].value = original_required[candidate]
-                    self.logger.info(
-                        "Testing whether battery %d's SOC recovery floor can be preserved",
-                        candidate,
-                    )
-                    if solve_recovery_trial():
-                        accepted_relaxation.remove(candidate)
-                        needs_feasible_resolve = False
-                    else:
-                        self.param_soc_low_required[candidate].value = 0.0
-                        needs_feasible_resolve = True
-                if needs_feasible_resolve and not solve_recovery_trial():
-                    self.logger.warning(
-                        "Could not re-solve the last feasible unverified SOC recovery "
-                        "configuration after testing floor restoration; retrying the "
-                        "generic relaxed optimization fallback."
-                    )
-                    self.prob._status = None
+            # For unusually large fleets, the bounded exact search still tries
+            # relaxing every unverified floor if its trial limit is reached.
+            if accepted_relaxation is None and subset_limit_reached and not inconclusive_trial:
+                for k, required in original_required.items():
+                    self.param_soc_low_required[k].value = required
+                for candidate in unverified:
+                    self.param_soc_low_required[candidate].value = 0.0
+                self.logger.warning(
+                    "SOC recovery subset search reached its %d-trial limit; trying the "
+                    "all-relaxed unverified-floor fallback.",
+                    MAX_SOC_RECOVERY_SUBSET_TRIALS,
+                )
+                if solve_recovery_trial():
+                    accepted_relaxation = unverified.copy()
+                elif self.prob.status not in (cp.INFEASIBLE, cp.INFEASIBLE_INACCURATE):
+                    inconclusive_trial = True
 
             if accepted_relaxation is None:
                 # Do not leave parameters changed by a failed trial; the generic
