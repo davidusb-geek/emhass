@@ -2721,6 +2721,99 @@ class Optimization:
                 result.append((k, np.asarray(feasible, dtype=float)))
         return result
 
+    def _no_grid_scalar_load_requirements(
+        self,
+        def_total_hours: list | None,
+        def_total_timestep: list | None,
+        def_start_timestep: list,
+        def_end_timestep: list,
+        def_avail_list: list | None,
+    ) -> list[tuple[int, float, np.ndarray, bool]]:
+        """Return mandatory scalar-load energy and per-step power ceilings.
+
+        Sequence profiles are handled by ``_no_grid_sequence_load_options``.
+        A scalar load with an operating-time requirement is represented by a
+        power vector whose energy must equal its remaining target. This lets
+        the recovery check account for its consumption in the same load/PV
+        balance, including a scalar load pinned to a single timestep.
+        """
+        requirements = []
+        n = self.num_timesteps
+        nominal_powers = self.optim_conf.get("nominal_power_of_deferrable_loads", [])
+        semi_cont_flags = self.optim_conf.get("treat_deferrable_load_as_semi_cont", [])
+        max_costs = self.optim_conf.get("deferrable_load_max_cost") or []
+        configs = self.optim_conf.get("def_load_config") or []
+
+        for k, nominal_power in enumerate(nominal_powers):
+            if isinstance(nominal_power, list) or k >= len(self.param_current_operating_timesteps):
+                continue
+            load_config = configs[k] if k < len(configs) else {}
+            if (
+                "thermal_config" in load_config
+                or "thermal_battery" in load_config
+                or k in self.param_thermal
+            ):
+                continue
+            running = bool(self.param_def_current_state[k].value)
+            if not running and k < len(max_costs) and max_costs[k] > 0:
+                continue
+
+            nominal_power = float(nominal_power)
+            elapsed = int(self.param_current_operating_timesteps[k].value)
+            if def_total_timestep and k < len(def_total_timestep) and def_total_timestep[k] > 0:
+                required_steps = ceil(def_total_timestep[k])
+                target_energy = nominal_power * required_steps * self.time_step
+            elif def_total_hours and k < len(def_total_hours) and def_total_hours[k] > 0:
+                target_energy = nominal_power * float(def_total_hours[k])
+                required_steps = self._required_steps_for_hours(k, def_total_hours[k])
+            else:
+                continue
+
+            required_steps = max(0, required_steps - elapsed)
+            target_energy = max(0.0, target_energy - elapsed * nominal_power * self.time_step)
+            if required_steps <= 0 or target_energy <= 1e-6:
+                continue
+
+            start, end, _warning = self.validate_def_timewindow(
+                def_start_timestep[k],
+                def_end_timestep[k],
+                required_steps,
+                n,
+            )
+            raw_start, raw_end = def_start_timestep[k], def_end_timestep[k]
+            configured = (raw_start > 0 or raw_end > 0) and raw_start <= raw_end
+            effective_size = max(0, min(n, raw_end) - max(0, raw_start))
+            if end <= start and configured and effective_size <= 0:
+                continue
+
+            allowed = np.zeros(n, dtype=float)
+            if end > start:
+                allowed[start:end] = 1.0
+            elif not (configured and effective_size <= 0):
+                allowed[:] = 1.0
+            availability = (
+                np.asarray(def_avail_list[k], dtype=float)
+                if def_avail_list is not None
+                else np.ones(n)
+            )
+            semi_cont = bool(k < len(semi_cont_flags) and semi_cont_flags[k])
+            if semi_cont:
+                max_power = nominal_power * allowed * (availability >= 1.0)
+                nominal_step_energy = nominal_power * self.time_step
+                exact_full_steps = (
+                    abs(
+                        target_energy / nominal_step_energy
+                        - round(target_energy / nominal_step_energy)
+                    )
+                    <= 1e-6
+                )
+            else:
+                max_power = nominal_power * allowed * availability
+                exact_full_steps = False
+            requirements.append((k, float(target_energy), max_power, exact_full_steps))
+
+        return requirements
+
     def _joint_pv_recovery_shortfalls(
         self,
         low_batteries: list[int],
@@ -2732,6 +2825,7 @@ class Optimization:
         battery_charge_power_limits: dict[int, np.ndarray] | None = None,
         battery_charge_group_limits: list[tuple[list[int], np.ndarray]] | None = None,
         shared_inverter_paths: list[tuple[dict, np.ndarray]] | None = None,
+        scalar_load_requirements: list[tuple[int, float, np.ndarray, bool]] | None = None,
     ) -> np.ndarray:
         """Minimize recovery shortfalls under PV, load, and battery limits.
 
@@ -2912,7 +3006,21 @@ class Optimization:
         n_shared_dc_curve_u_vars = shared_dc_curve_u_offset
         shared_dc_curve_binary_start = shared_dc_curve_u_start + n_shared_dc_curve_u_vars
         n_shared_dc_curve_binary_vars = shared_dc_curve_binary_offset
-        sequence_start = shared_dc_curve_binary_start + n_shared_dc_curve_binary_vars
+        scalar_load_requirements = scalar_load_requirements or []
+        scalar_load_start = shared_dc_curve_binary_start + n_shared_dc_curve_binary_vars
+        n_scalar_load_vars = len(scalar_load_requirements) * n_steps
+        scalar_load_binary_loads = [
+            i
+            for i, (_k, _energy, _power, exact_full_steps) in enumerate(scalar_load_requirements)
+            if exact_full_steps
+        ]
+        scalar_load_binary_start = scalar_load_start + n_scalar_load_vars
+        scalar_load_binary_offsets = {
+            load_index: position * n_steps
+            for position, load_index in enumerate(scalar_load_binary_loads)
+        }
+        n_scalar_load_binary_vars = len(scalar_load_binary_loads) * n_steps
+        sequence_start = scalar_load_binary_start + n_scalar_load_binary_vars
         sequence_var_indices = {}
         next_sequence_var = sequence_start
         for load_index, options in sequence_load_options:
@@ -2998,6 +3106,23 @@ class Optimization:
             {k: support_charge_start + j * n_steps for j, k in enumerate(support_batteries)}
         )
 
+        for load_index, (_k, energy_wh, max_power, exact_full_steps) in enumerate(
+            scalar_load_requirements
+        ):
+            load_offset = scalar_load_start + load_index * n_steps
+            add_equality(
+                {load_offset + t: 1.0 for t in range(n_steps)},
+                float(energy_wh),
+            )
+            if exact_full_steps:
+                binary_offset = scalar_load_binary_start + scalar_load_binary_offsets[load_index]
+                for t in range(n_steps):
+                    load_cap_wh = float(max_power[t] * self.time_step)
+                    load_var = load_offset + t
+                    binary_var = binary_offset + t
+                    add_row({load_var: 1.0, binary_var: -load_cap_wh}, 0.0)
+                    add_row({load_var: -1.0, binary_var: load_cap_wh}, 0.0)
+
         # Shared PV input limit and each battery's stored-energy requirement.
         for t in range(n_steps):
             pv_row = {i * n_steps + t: 1.0 for i in range(n_batteries)}
@@ -3009,6 +3134,8 @@ class Optimization:
                     if indices is not None:
                         for index, option in zip(indices, options, strict=True):
                             pv_row[index] = float(option[t] * self.time_step)
+                for load_index in range(len(scalar_load_requirements)):
+                    pv_row[scalar_load_start + load_index * n_steps + t] = 1.0
             add_row(
                 pv_row,
                 float(
@@ -3184,6 +3311,8 @@ class Optimization:
                     if indices is not None:
                         for index, option in zip(indices, options, strict=True):
                             coefficients[index] = float(option[t] * self.time_step)
+                for load_index in range(len(scalar_load_requirements)):
+                    coefficients[scalar_load_start + load_index * n_steps + t] = 1.0
                 for j in range(len(support_batteries)):
                     coefficients[support_start + j * n_steps + t] = -1.0
                 coefficients[grid_start + t] = -1.0
@@ -3214,6 +3343,10 @@ class Optimization:
                             for indices in [sequence_var_indices.get(load_index)]
                             if indices is not None
                             for index, option in zip(indices, options, strict=True)
+                        },
+                        **{
+                            scalar_load_start + load_index * n_steps + t: 1.0
+                            for load_index in range(len(scalar_load_requirements))
                         },
                     },
                     -float((load_power[t] + fixed_sequence_load[t]) * self.time_step),
@@ -3252,6 +3385,8 @@ class Optimization:
             for t in range(n_steps):
                 ac_output_row = {}
                 ac_load_row = {grid_start + t: -1.0}
+                for load_index in range(len(scalar_load_requirements)):
+                    ac_load_row[scalar_load_start + load_index * n_steps + t] = 1.0
                 for load_index, options in sequence_load_options:
                     indices = sequence_var_indices.get(load_index)
                     if indices is not None:
@@ -3632,6 +3767,12 @@ class Optimization:
             bounds.extend((0.0, 1.0) for _ in range(n_shared_curve_binary_vars))
             bounds.extend((0.0, 1.0) for _ in range(n_shared_dc_curve_u_vars))
             bounds.extend((0.0, 1.0) for _ in range(n_shared_dc_curve_binary_vars))
+        bounds.extend(
+            (0.0, float(max_power[t] * self.time_step))
+            for _k, _energy_wh, max_power, _exact in scalar_load_requirements
+            for t in range(n_steps)
+        )
+        bounds.extend((0.0, 1.0) for _ in range(n_scalar_load_binary_vars))
         bounds.extend((0.0, 1.0) for _ in range(next_sequence_var - sequence_start))
         state_bounds = []
         for _i, k in enumerate(low_batteries):
@@ -3658,6 +3799,7 @@ class Optimization:
             or n_inverter_curve_binary_vars > 0
             or n_shared_curve_binary_vars > 0
             or n_shared_dc_curve_binary_vars > 0
+            or n_scalar_load_binary_vars > 0
             or n_low_recovered_vars > 0
         )
         objective = np.zeros(n_vars if use_milp else n_base_vars)
@@ -3691,6 +3833,9 @@ class Optimization:
         integrality[
             shared_dc_curve_binary_start : shared_dc_curve_binary_start
             + n_shared_dc_curve_binary_vars
+        ] = 1
+        integrality[
+            scalar_load_binary_start : scalar_load_binary_start + n_scalar_load_binary_vars
         ] = 1
         integrality[low_recovered_start:indicator_start] = 1
         integrality[indicator_start:] = 1
@@ -11389,6 +11534,13 @@ class Optimization:
                 sequence_load_options = self._no_grid_sequence_load_options(
                     def_start_timestep, def_end_timestep, def_avail_list
                 )
+                scalar_load_requirements = self._no_grid_scalar_load_requirements(
+                    def_total_hours,
+                    def_total_timestep,
+                    def_start_timestep,
+                    def_end_timestep,
+                    def_avail_list,
+                )
                 shortfalls = (
                     self._joint_pv_recovery_shortfalls(
                         individually_reachable,
@@ -11400,6 +11552,7 @@ class Optimization:
                         battery_charge_power_limits,
                         battery_charge_group_limits,
                         shared_inverter_paths,
+                        scalar_load_requirements,
                     )
                     if individually_reachable
                     else np.asarray([], dtype=float)
