@@ -2731,6 +2731,7 @@ class Optimization:
         sequence_load_options: list[tuple[int, np.ndarray]] | None = None,
         battery_charge_power_limits: dict[int, np.ndarray] | None = None,
         battery_charge_group_limits: list[tuple[list[int], np.ndarray]] | None = None,
+        shared_inverter_paths: list[tuple[dict, np.ndarray]] | None = None,
     ) -> np.ndarray:
         """Minimize recovery shortfalls under PV, load, and battery limits.
 
@@ -2756,6 +2757,7 @@ class Optimization:
             return max(0.01, deadline - time.perf_counter())
 
         sequence_load_options = sequence_load_options or []
+        exact_shared_inverter_bus = shared_inverter_paths is not None
         n_charge_vars = n_batteries * n_steps
         n_slack_vars = n_batteries
         slack_end = n_charge_vars + n_slack_vars
@@ -2838,7 +2840,7 @@ class Optimization:
         support_charge_start = support_start + n_support_vars
         n_support_charge_vars = len(support_batteries) * n_steps
         grid_start = support_charge_start + n_support_charge_vars
-        n_grid_vars = n_steps if joint_load_balance else 0
+        n_grid_vars = n_steps if joint_load_balance or exact_shared_inverter_bus else 0
         inverter_start = grid_start + n_grid_vars
         n_inverter_vars = n_steps if joint_hybrid_balance else 0
         inverter_ac_start = inverter_start + n_inverter_vars
@@ -2851,7 +2853,28 @@ class Optimization:
         n_inverter_curve_u_vars = n_curve_segments * n_steps
         inverter_curve_binary_start = inverter_curve_u_start + n_inverter_curve_u_vars
         n_inverter_curve_binary_vars = max(0, n_curve_segments - 1) * n_steps
-        sequence_start = inverter_curve_binary_start + n_inverter_curve_binary_vars
+        shared_output_start = inverter_curve_binary_start + n_inverter_curve_binary_vars
+        n_shared_output_vars = (
+            len(shared_inverter_paths) * n_steps if exact_shared_inverter_bus else 0
+        )
+        shared_direct_start = shared_output_start + n_shared_output_vars
+        n_shared_direct_vars = self.n_batt * n_steps if exact_shared_inverter_bus else 0
+        shared_gate_inverters = (
+            [
+                i
+                for i, (spec, _pv) in enumerate(shared_inverter_paths)
+                if spec["batteries"] and spec["cap_in"] > 0 and spec["cap_out"] > 0
+            ]
+            if exact_shared_inverter_bus
+            else []
+        )
+        shared_gate_start = shared_direct_start + n_shared_direct_vars
+        n_shared_gate_vars = len(shared_gate_inverters) * n_steps
+        shared_gate_offsets = {
+            inverter_index: position * n_steps
+            for position, inverter_index in enumerate(shared_gate_inverters)
+        }
+        sequence_start = shared_gate_start + n_shared_gate_vars
         sequence_var_indices = {}
         next_sequence_var = sequence_start
         for load_index, options in sequence_load_options:
@@ -2894,7 +2917,7 @@ class Optimization:
         grid_import_limit = np.zeros(n_steps)
         inverter_dc_efficiency = 1.0
         inverter_dc_power_cap = 0.0
-        if joint_load_balance:
+        if joint_load_balance or exact_shared_inverter_bus:
             grid_import_limit = self._prepare_power_limit_array(
                 self.plant_conf.get("maximum_power_from_grid", 9000),
                 "maximum_power_from_grid",
@@ -2932,12 +2955,17 @@ class Optimization:
             add_row(coefficients, value)
             add_row({col: -coef for col, coef in coefficients.items()}, -value)
 
+        battery_charge_offsets = {k: i * n_steps for i, k in enumerate(low_batteries)}
+        battery_charge_offsets.update(
+            {k: support_charge_start + j * n_steps for j, k in enumerate(support_batteries)}
+        )
+
         # Shared PV input limit and each battery's stored-energy requirement.
         for t in range(n_steps):
             pv_row = {i * n_steps + t: 1.0 for i in range(n_batteries)}
             for j in range(len(support_batteries)):
                 pv_row[support_charge_start + j * n_steps + t] = 1.0
-            if not joint_load_balance:
+            if not joint_load_balance and not exact_shared_inverter_bus:
                 for load_index, options in sequence_load_options:
                     indices = sequence_var_indices.get(load_index)
                     if indices is not None:
@@ -2946,7 +2974,11 @@ class Optimization:
             add_row(
                 pv_row,
                 float(
-                    (pv_available[t] - (0.0 if joint_load_balance else fixed_sequence_load[t]))
+                    (
+                        pv_available[t]
+                        if joint_load_balance or exact_shared_inverter_bus
+                        else pv_available[t] - fixed_sequence_load[t]
+                    )
                     * self.time_step
                 ),
             )
@@ -3178,6 +3210,97 @@ class Optimization:
                         add_row({next_u: 1.0, binary_index: -1.0}, 0.0)
                         add_row({binary_index: 1.0, current_u: -1.0}, 0.0)
 
+        elif exact_shared_inverter_bus:
+            for t in range(n_steps):
+                ac_output_row = {}
+                ac_load_row = {grid_start + t: -1.0}
+                for load_index, options in sequence_load_options:
+                    indices = sequence_var_indices.get(load_index)
+                    if indices is not None:
+                        for index, option in zip(indices, options, strict=True):
+                            ac_load_row[index] = float(option[t] * self.time_step)
+                fixed_load_wh = float((load_power[t] + fixed_sequence_load[t]) * self.time_step)
+
+                for inverter_index, (spec, pv) in enumerate(shared_inverter_paths):
+                    output_var = shared_output_start + inverter_index * n_steps + t
+                    ac_output_row[output_var] = -1.0
+                    dc_ac_eff = float(spec["eff_dc_ac"])
+                    dc_source_row = {output_var: (1.0 / dc_ac_eff if dc_ac_eff > 0 else 0.0)}
+                    if dc_ac_eff <= 0:
+                        add_row({output_var: 1.0}, 0.0)
+
+                    local_direct = []
+                    ac_input_row = {}
+                    for k in spec["batteries"]:
+                        charge_offset = battery_charge_offsets.get(k)
+                        direct_var = shared_direct_start + k * n_steps + t
+                        can_charge_direct = (
+                            charge_offset is not None
+                            and spec["shape"] == "hybrid"
+                            and spec["has_pv"]
+                        )
+                        if can_charge_direct:
+                            add_row(
+                                {
+                                    direct_var: 1.0,
+                                    charge_offset + t: -1.0,
+                                },
+                                0.0,
+                            )
+                            local_direct.append(direct_var)
+                        else:
+                            add_row({direct_var: 1.0}, 0.0)
+
+                        if charge_offset is not None:
+                            charge_var = charge_offset + t
+                            eff_ac_dc = float(spec["eff_ac_dc"])
+                            if eff_ac_dc > 0:
+                                ac_input_row[charge_var] = 1.0 / eff_ac_dc
+                                ac_input_row[direct_var] = -1.0 / eff_ac_dc
+                            else:
+                                add_row(
+                                    {charge_var: 1.0, direct_var: -1.0},
+                                    0.0,
+                                )
+
+                        low_index = low_batteries.index(k) if k in low_batteries else None
+                        support_index = (
+                            support_batteries.index(k) if k in support_batteries else None
+                        )
+                        if low_index is not None:
+                            dc_source_row[low_discharge_start + low_index * n_steps + t] = -1.0
+                        if support_index is not None:
+                            dc_source_row[support_start + support_index * n_steps + t] = -1.0
+
+                    for direct_var in local_direct:
+                        dc_source_row[direct_var] = 1.0
+
+                    pv_wh = float(max(pv[t], 0.0) * self.time_step)
+                    add_row(dc_source_row, pv_wh)
+
+                    cap_in_wh = float(spec["cap_in"] * self.time_step)
+                    if spec["eff_ac_dc"] <= 0:
+                        add_row(ac_input_row, 0.0)
+                    elif inverter_index in shared_gate_offsets:
+                        gate_var = shared_gate_start + shared_gate_offsets[inverter_index] + t
+                        ac_input_row[gate_var] = cap_in_wh
+                        add_row(ac_input_row, cap_in_wh)
+                        add_row(
+                            {
+                                output_var: 1.0,
+                                gate_var: -float(spec["cap_out"] * self.time_step),
+                            },
+                            0.0,
+                        )
+                    else:
+                        add_row(ac_input_row, cap_in_wh)
+
+                    for var, coefficient in ac_input_row.items():
+                        ac_load_row[var] = ac_load_row.get(var, 0.0) + coefficient
+
+                ac_load_row.update(ac_output_row)
+                add_row(ac_load_row, -fixed_load_wh)
+
         # A shared deferrable-load group can also cap battery charge power.
         # Include both battery terms and any mandatory sequence load that is
         # scheduled by this recovery feasibility model.
@@ -3363,7 +3486,7 @@ class Optimization:
             + support_discharge_bounds
             + support_charge_bounds
         )
-        if joint_load_balance:
+        if joint_load_balance or exact_shared_inverter_bus:
             bounds.extend(
                 (0.0, float(grid_import_limit[t] * self.time_step)) for t in range(n_steps)
             )
@@ -3375,6 +3498,14 @@ class Optimization:
             bounds.extend((0.0, float(output_cap * self.time_step)) for _ in range(n_steps))
             bounds.extend((0.0, 1.0) for _ in range(n_inverter_curve_u_vars))
             bounds.extend((0.0, 1.0) for _ in range(n_inverter_curve_binary_vars))
+        if exact_shared_inverter_bus:
+            bounds.extend(
+                (0.0, float(spec["cap_out"] * self.time_step))
+                for spec, _pv in shared_inverter_paths
+                for _ in range(n_steps)
+            )
+            bounds.extend((0.0, None) for _ in range(n_shared_direct_vars))
+            bounds.extend((0.0, 1.0) for _ in range(n_shared_gate_vars))
         bounds.extend((0.0, 1.0) for _ in range(next_sequence_var - sequence_start))
         state_bounds = []
         for _i, k in enumerate(low_batteries):
@@ -3422,7 +3553,10 @@ class Optimization:
         )
         integrality = np.zeros(n_vars, dtype=int)
         integrality[sequence_start:state_start] = 1
-        integrality[inverter_curve_binary_start:sequence_start] = 1
+        integrality[
+            inverter_curve_binary_start : inverter_curve_binary_start + n_inverter_curve_binary_vars
+        ] = 1
+        integrality[shared_gate_start : shared_gate_start + n_shared_gate_vars] = 1
         integrality[low_recovered_start:indicator_start] = 1
         integrality[indicator_start:] = 1
         slack_objective = np.zeros(n_vars)
@@ -5568,7 +5702,12 @@ class Optimization:
 
     def _multi_inverter_pv_recovery_power(
         self, pv_inv: list, low_batteries: list[int]
-    ) -> tuple[np.ndarray, dict[int, np.ndarray], list[tuple[list[int], np.ndarray]]]:
+    ) -> tuple[
+        np.ndarray,
+        dict[int, np.ndarray] | None,
+        list[tuple[list[int], np.ndarray]] | None,
+        list[tuple[dict, np.ndarray]] | None,
+    ]:
         """Maximum chargeable PV power through the inverter paths above one inverter.
 
         PV-only inverters contribute their converted AC output, which must then
@@ -5589,6 +5728,21 @@ class Optimization:
             np.zeros(n) if pv is None else np.maximum(np.asarray(pv, dtype=float), 0.0)
             for pv in pv_inv
         ]
+
+        if all(
+            spec["curve_dc_ac"] is None and spec["curve_ac_dc"] is None
+            for spec in self.inverter_specs
+        ):
+            # The recovery MILP can allocate scalar-efficiency inverter paths
+            # directly, including direct hybrid PV and its AC-bus surplus.
+            # Pass raw PV as a safe individual-reach upper bound; the joint
+            # model applies conversion losses and shared inverter caps exactly.
+            return (
+                np.sum(pv_dc, axis=0),
+                None,
+                None,
+                list(zip(self.inverter_specs, pv_dc, strict=True)),
+            )
 
         pv_only_ac = np.zeros(n)
         direct_hybrids = []
@@ -5666,6 +5820,7 @@ class Optimization:
             direct_hybrid_dc + battery_dc,
             battery_charge_power_limits,
             battery_charge_group_limits,
+            None,
         )
 
     def _inverter_ac_to_dc_fleet_reach(
@@ -11053,11 +11208,13 @@ class Optimization:
                 pv_power = np.maximum(np.asarray(self.param_pv_forecast.value, dtype=float), 0.0)
                 battery_charge_power_limits = None
                 battery_charge_group_limits = None
+                shared_inverter_paths = None
                 if self.n_inv > 1:
                     (
                         pv_power,
                         battery_charge_power_limits,
                         battery_charge_group_limits,
+                        shared_inverter_paths,
                     ) = self._multi_inverter_pv_recovery_power(pv_inv, low_batteries)
                 low_gaps = {k: float(self.param_soc_low_gap[k].value) for k in low_batteries}
                 individually_reachable = []
@@ -11106,6 +11263,7 @@ class Optimization:
                         sequence_load_options,
                         battery_charge_power_limits,
                         battery_charge_group_limits,
+                        shared_inverter_paths,
                     )
                     if individually_reachable
                     else np.asarray([], dtype=float)
