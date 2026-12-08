@@ -72,7 +72,16 @@ def run(opt, **kwargs):
     return res
 
 
-def run_pv_scenario(opt, pv_power, load_power, soc_init, soc_final, battery_availability=None):
+def run_pv_scenario(
+    opt,
+    pv_power,
+    load_power,
+    soc_init,
+    soc_final,
+    battery_availability=None,
+    soc_target=None,
+    soc_target_timestep=None,
+):
     """Run the no-grid recovery path with caller-supplied PV/load profiles."""
     index = pd.date_range("2026-11-01", periods=N, freq="30min", tz="Europe/Brussels")
     p_pv = pd.Series(pv_power, index=index)
@@ -87,6 +96,8 @@ def run_pv_scenario(opt, pv_power, load_power, soc_init, soc_final, battery_avai
         N,
         soc_init=soc_init,
         soc_final=soc_final,
+        soc_target=soc_target,
+        soc_target_timestep=soc_target_timestep,
         battery_availability=battery_availability,
         def_total_hours=[],
         def_total_timestep=[],
@@ -787,6 +798,103 @@ class TestBatteryAvailability(unittest.TestCase):
         self.assertEqual(opt.param_soc_low_required[0].value, 1.0)
         self.assertGreaterEqual(res["SOC_opt_0"].iloc[0], 0.1 - 1e-4)
         self.assertGreater(res["P_batt_1"].iloc[0], 0.0)
+
+    def test_support_battery_can_charge_before_serving_later_load(self):
+        """PV stored by a battery at its minimum can serve a later household load."""
+        plant = {
+            "number_of_batteries": 2,
+            "battery_nominal_energy_capacity": [1000, 1000],
+            "battery_charge_power_max": [1000, 1000],
+            "battery_discharge_power_max": [1000, 1000],
+            "battery_charge_efficiency": [1.0, 1.0],
+            "battery_discharge_efficiency": [1.0, 1.0],
+            "battery_minimum_state_of_charge": [0.3, 0.1],
+            "battery_maximum_state_of_charge": [0.9, 0.9],
+            "battery_target_state_of_charge": [0.5, 0.5],
+            "maximum_power_from_grid": 0,
+        }
+        opt = build_optimization(
+            optim_overrides={"set_nocharge_from_grid": True}, plant_overrides=plant
+        )
+
+        res = run_pv_scenario(
+            opt,
+            [1500.0, 0.0] + [0.0] * (N - 2),
+            [0.0, 1000.0] + [0.0] * (N - 2),
+            soc_init=[0.05, 0.1],
+            soc_final=[0.3, 0.1],
+        )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertEqual(opt.param_soc_low_required[0].value, 1.0)
+        self.assertGreaterEqual(res["SOC_opt_0"].iloc[0], 0.3 - 1e-4)
+        self.assertGreaterEqual(res["SOC_opt_1"].iloc[0], 0.1 - 1e-4)
+        self.assertGreater(res["P_batt_1"].iloc[1], 0.0)
+
+    def test_recovery_allocation_respects_support_battery_hard_soc_target(self):
+        """A support battery at a hard target cannot be counted as load supply."""
+        plant = {
+            "number_of_batteries": 2,
+            "battery_nominal_energy_capacity": [2000, 2000],
+            "battery_charge_power_max": [1000, 1000],
+            "battery_discharge_power_max": [1000, 1000],
+            "battery_charge_efficiency": [1.0, 1.0],
+            "battery_discharge_efficiency": [1.0, 1.0],
+            "battery_minimum_state_of_charge": [0.3, 0.1],
+            "battery_maximum_state_of_charge": [0.9, 0.9],
+            "battery_target_state_of_charge": [0.5, 0.5],
+            "maximum_power_from_grid": 0,
+        }
+        opt = build_optimization(
+            optim_overrides={"set_nocharge_from_grid": True}, plant_overrides=plant
+        )
+
+        res = run_pv_scenario(
+            opt,
+            [1000.0] + [0.0] * (N - 1),
+            [1000.0] + [0.0] * (N - 1),
+            soc_init=[0.05, 0.5],
+            soc_final=[0.05, 0.5],
+            soc_target=[None, 0.5],
+            soc_target_timestep=[None, 0],
+        )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertEqual(opt.param_soc_low_required[0].value, 0.0)
+        self.assertAlmostEqual(res["SOC_opt_1"].iloc[0], 0.5, places=4)
+
+    def test_hybrid_recovery_uses_the_configured_efficiency_curve(self):
+        """High-power curve efficiency must allow a recovery the low segment rejects."""
+        plant = {
+            "battery_nominal_energy_capacity": 1000,
+            "battery_charge_power_max": 1000,
+            "battery_discharge_power_max": 1000,
+            "battery_charge_efficiency": 1.0,
+            "battery_discharge_efficiency": 1.0,
+            "battery_minimum_state_of_charge": 0.1,
+            "battery_maximum_state_of_charge": 0.9,
+            "battery_target_state_of_charge": 0.5,
+            "inverter_is_hybrid": True,
+            "inverter_ac_output_max": 5000,
+            "inverter_ac_input_max": 5000,
+            "inverter_power_curve_dc_ac": [[1000, 0.7], [3000, 0.95]],
+            "maximum_power_from_grid": 0,
+        }
+        opt = build_optimization(
+            optim_overrides={"set_nocharge_from_grid": True}, plant_overrides=plant
+        )
+
+        res = run_pv_scenario(
+            opt,
+            [3100.0] + [0.0] * (N - 1),
+            [2700.0] + [0.0] * (N - 1),
+            soc_init=0.05,
+            soc_final=0.1,
+        )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertEqual(opt.param_soc_low_required[0].value, 1.0)
+        self.assertGreaterEqual(res["SOC_opt"].iloc[0], 0.1 - 1e-4)
 
     def test_missing_no_grid_policy_defaults_to_grid_charging_allowed(self):
         """Direct battery callers may omit set_nocharge_from_grid."""
