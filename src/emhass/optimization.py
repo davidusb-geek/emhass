@@ -2728,20 +2728,31 @@ class Optimization:
         def_start_timestep: list,
         def_end_timestep: list,
         def_avail_list: list | None,
-    ) -> list[tuple[int, float, np.ndarray, bool]]:
+    ) -> list[tuple[int, float, np.ndarray, bool, float | None]] | None:
         """Return mandatory scalar-load energy and per-step power ceilings.
 
         Sequence profiles are handled by ``_no_grid_sequence_load_options``.
         A scalar load with an operating-time requirement is represented by a
         power vector whose energy must equal its remaining target. This lets
         the recovery check account for its consumption in the same load/PV
-        balance, including a scalar load pinned to a single timestep.
+        balance, including a scalar load pinned to a single timestep. ``None``
+        means a mandatory load has scheduling constraints that this auxiliary
+        model cannot safely represent; the caller must not keep a recovery
+        requirement based on a relaxed load schedule.
         """
         requirements = []
         n = self.num_timesteps
         nominal_powers = self.optim_conf.get("nominal_power_of_deferrable_loads", [])
         semi_cont_flags = self.optim_conf.get("treat_deferrable_load_as_semi_cont", [])
+        single_constant_flags = self.optim_conf.get("set_deferrable_load_single_constant", [])
         max_costs = self.optim_conf.get("deferrable_load_max_cost") or []
+        startup_penalties = self.optim_conf.get("set_deferrable_startup_penalty") or []
+        max_startups = self.optim_conf.get("set_deferrable_max_startups") or []
+        minimum_on_times = self.optim_conf.get("def_minimum_on_time") or []
+        minimum_off_times = self.optim_conf.get("def_minimum_off_time") or []
+        min_powers = getattr(self, "_min_power_of_deferrable_loads", None)
+        if min_powers is None:
+            min_powers = self.optim_conf.get("minimum_power_of_deferrable_loads") or []
         configs = self.optim_conf.get("def_load_config") or []
 
         for k, nominal_power in enumerate(nominal_powers):
@@ -2760,57 +2771,130 @@ class Optimization:
 
             nominal_power = float(nominal_power)
             elapsed = int(self.param_current_operating_timesteps[k].value)
+            semi_cont = bool(k < len(semi_cont_flags) and semi_cont_flags[k])
+            has_requirement = False
             if def_total_timestep and k < len(def_total_timestep) and def_total_timestep[k] > 0:
+                has_requirement = True
                 required_steps = ceil(def_total_timestep[k])
                 target_energy = nominal_power * required_steps * self.time_step
             elif def_total_hours and k < len(def_total_hours) and def_total_hours[k] > 0:
+                has_requirement = True
                 target_energy = nominal_power * float(def_total_hours[k])
                 required_steps = self._required_steps_for_hours(k, def_total_hours[k])
             else:
-                continue
+                required_steps = 0
+                target_energy = 0.0
 
-            required_steps = max(0, required_steps - elapsed)
-            target_energy = max(0.0, target_energy - elapsed * nominal_power * self.time_step)
-            if required_steps <= 0 or target_energy <= 1e-6:
-                continue
+            if has_requirement:
+                required_steps = max(0, required_steps - elapsed)
+                target_energy = max(
+                    0.0,
+                    target_energy - elapsed * nominal_power * self.time_step,
+                )
+                if required_steps <= 0 or target_energy <= 1e-6:
+                    continue
 
-            start, end, _warning = self.validate_def_timewindow(
-                def_start_timestep[k],
-                def_end_timestep[k],
-                required_steps,
-                n,
-            )
-            raw_start, raw_end = def_start_timestep[k], def_end_timestep[k]
-            configured = (raw_start > 0 or raw_end > 0) and raw_start <= raw_end
-            effective_size = max(0, min(n, raw_end) - max(0, raw_start))
-            if end <= start and configured and effective_size <= 0:
-                continue
-
-            allowed = np.zeros(n, dtype=float)
-            if end > start:
-                allowed[start:end] = 1.0
-            elif not (configured and effective_size <= 0):
-                allowed[:] = 1.0
-            availability = (
-                np.asarray(def_avail_list[k], dtype=float)
-                if def_avail_list is not None
-                else np.ones(n)
-            )
-            semi_cont = bool(k < len(semi_cont_flags) and semi_cont_flags[k])
-            if semi_cont:
-                max_power = nominal_power * allowed * (availability >= 1.0)
                 nominal_step_energy = nominal_power * self.time_step
                 exact_full_steps = (
-                    abs(
+                    nominal_step_energy > 0.0
+                    and abs(
                         target_energy / nominal_step_energy
                         - round(target_energy / nominal_step_energy)
                     )
                     <= 1e-6
                 )
+                # The main model places one remainder step for fractional
+                # semi-continuous targets. The per-step LP below would spread that
+                # energy across slots, which can incorrectly leave recovery required.
+                if semi_cont and not exact_full_steps:
+                    return None
+            availability = (
+                np.asarray(def_avail_list[k], dtype=float)
+                if def_avail_list is not None
+                else np.ones(n)
+            )
+            force_on_at_start = (
+                k < len(self._def_current_power_affected)
+                and self._def_current_power_affected[k]
+                and (availability[0] >= 1.0 if semi_cont else availability[0] > 0.0)
+            )
+            pinned_power = None
+            if (
+                k < len(self.param_def_current_power_active)
+                and self.param_def_current_power_active[k].value > 0.5
+            ):
+                candidate_pin = float(self.param_def_current_power[k].value)
+                if candidate_pin <= nominal_power * availability[0] + 1e-6:
+                    pinned_power = candidate_pin
+            elif semi_cont and force_on_at_start:
+                pinned_power = nominal_power
+
+            pinned_energy_wh = None
+            if pinned_power is not None and pinned_power > 0.0:
+                pinned_energy_wh = pinned_power * self.time_step
+                if has_requirement and pinned_energy_wh > target_energy + 1e-6:
+                    return None
+                if not has_requirement:
+                    target_energy = pinned_energy_wh
+            if not has_requirement and pinned_energy_wh is None:
+                min_on_n = (
+                    self._coerce_nonneg_timesteps(minimum_on_times[k], k, "def_minimum_on_time")
+                    if k < len(minimum_on_times) and minimum_on_times[k] is not None
+                    else 0
+                )
+                if running and min_on_n > 0:
+                    return None
+                continue
+            if not has_requirement:
+                exact_full_steps = semi_cont
+
+            # These constraints can force a different or more restricted load
+            # placement than the continuous allocation below. Do not retain a
+            # recovery target based on a relaxed scalar-load schedule.
+            min_power = float(min_powers[k] or 0.0) if k < len(min_powers) else 0.0
+            if (
+                (k < len(single_constant_flags) and single_constant_flags[k])
+                or min_power > 0.0
+                or (k < len(startup_penalties) and (startup_penalties[k] or 0) > 0.0)
+                or (k < len(max_startups) and (max_startups[k] or 0) > 0)
+                or (k < len(minimum_on_times) and (minimum_on_times[k] or 0) > 0)
+                or (k < len(minimum_off_times) and (minimum_off_times[k] or 0) > 0)
+            ):
+                return None
+
+            if has_requirement:
+                start, end, _warning = self.validate_def_timewindow(
+                    def_start_timestep[k],
+                    def_end_timestep[k],
+                    required_steps,
+                    n,
+                )
+                raw_start, raw_end = def_start_timestep[k], def_end_timestep[k]
+                configured = (raw_start > 0 or raw_end > 0) and raw_start <= raw_end
+                effective_size = max(0, min(n, raw_end) - max(0, raw_start))
+                if end <= start and configured and effective_size <= 0 and not force_on_at_start:
+                    continue
+
+                allowed = np.zeros(n, dtype=float)
+                if end > start:
+                    allowed[start:end] = 1.0
+                elif not (configured and effective_size <= 0):
+                    allowed[:] = 1.0
+            else:
+                allowed = np.zeros(n, dtype=float)
+
+            if semi_cont:
+                max_power = nominal_power * allowed * (availability >= 1.0)
             else:
                 max_power = nominal_power * allowed * availability
-                exact_full_steps = False
-            requirements.append((k, float(target_energy), max_power, exact_full_steps))
+            if force_on_at_start:
+                allowed[0] = 1.0
+                max_power[0] = nominal_power * (1.0 if semi_cont else availability[0])
+            if pinned_energy_wh is not None:
+                max_power[0] = pinned_power
+            requirements.append(
+                (k, float(target_energy), max_power, exact_full_steps, pinned_energy_wh)
+            )
 
         return requirements
 
@@ -2825,7 +2909,8 @@ class Optimization:
         battery_charge_power_limits: dict[int, np.ndarray] | None = None,
         battery_charge_group_limits: list[tuple[list[int], np.ndarray]] | None = None,
         shared_inverter_paths: list[tuple[dict, np.ndarray]] | None = None,
-        scalar_load_requirements: list[tuple[int, float, np.ndarray, bool]] | None = None,
+        scalar_load_requirements: list[tuple[int, float, np.ndarray, bool, float | None]]
+        | None = None,
     ) -> np.ndarray:
         """Minimize recovery shortfalls under PV, load, and battery limits.
 
@@ -3011,7 +3096,9 @@ class Optimization:
         n_scalar_load_vars = len(scalar_load_requirements) * n_steps
         scalar_load_binary_loads = [
             i
-            for i, (_k, _energy, _power, exact_full_steps) in enumerate(scalar_load_requirements)
+            for i, (_k, _energy, _power, exact_full_steps, _pin_wh) in enumerate(
+                scalar_load_requirements
+            )
             if exact_full_steps
         ]
         scalar_load_binary_start = scalar_load_start + n_scalar_load_vars
@@ -3106,7 +3193,7 @@ class Optimization:
             {k: support_charge_start + j * n_steps for j, k in enumerate(support_batteries)}
         )
 
-        for load_index, (_k, energy_wh, max_power, exact_full_steps) in enumerate(
+        for load_index, (_k, energy_wh, max_power, exact_full_steps, pinned_energy_wh) in enumerate(
             scalar_load_requirements
         ):
             load_offset = scalar_load_start + load_index * n_steps
@@ -3114,6 +3201,8 @@ class Optimization:
                 {load_offset + t: 1.0 for t in range(n_steps)},
                 float(energy_wh),
             )
+            if pinned_energy_wh is not None:
+                add_equality({load_offset: 1.0}, float(pinned_energy_wh))
             if exact_full_steps:
                 binary_offset = scalar_load_binary_start + scalar_load_binary_offsets[load_index]
                 for t in range(n_steps):
@@ -3769,7 +3858,7 @@ class Optimization:
             bounds.extend((0.0, 1.0) for _ in range(n_shared_dc_curve_binary_vars))
         bounds.extend(
             (0.0, float(max_power[t] * self.time_step))
-            for _k, _energy_wh, max_power, _exact in scalar_load_requirements
+            for _k, _energy_wh, max_power, _exact, _pin_wh in scalar_load_requirements
             for t in range(n_steps)
         )
         bounds.extend((0.0, 1.0) for _ in range(n_scalar_load_binary_vars))
@@ -11541,22 +11630,33 @@ class Optimization:
                     def_end_timestep,
                     def_avail_list,
                 )
-                shortfalls = (
-                    self._joint_pv_recovery_shortfalls(
-                        individually_reachable,
-                        low_gaps,
-                        batt_conf,
-                        soc_init_list,
-                        pv_power,
-                        sequence_load_options,
-                        battery_charge_power_limits,
-                        battery_charge_group_limits,
-                        shared_inverter_paths,
-                        scalar_load_requirements,
+                if scalar_load_requirements is None:
+                    for k in individually_reachable:
+                        self.logger.warning(
+                            f"Battery {k}: a mandatory scalar deferrable load has scheduling "
+                            "constraints not represented by the PV recovery estimate; the "
+                            "minimum SOC is not enforced for it in this run."
+                        )
+                        self.param_soc_low_required[k].value = 0.0
+                    individually_reachable = []
+                    shortfalls = np.asarray([], dtype=float)
+                else:
+                    shortfalls = (
+                        self._joint_pv_recovery_shortfalls(
+                            individually_reachable,
+                            low_gaps,
+                            batt_conf,
+                            soc_init_list,
+                            pv_power,
+                            sequence_load_options,
+                            battery_charge_power_limits,
+                            battery_charge_group_limits,
+                            shared_inverter_paths,
+                            scalar_load_requirements,
+                        )
+                        if individually_reachable
+                        else np.asarray([], dtype=float)
                     )
-                    if individually_reachable
-                    else np.asarray([], dtype=float)
-                )
                 for k, shortfall in zip(individually_reachable, shortfalls, strict=True):
                     # HiGHS may leave a sub-centi-Wh residual around binary
                     # recovery transitions; it is below meaningful SOC precision.
@@ -12131,6 +12231,10 @@ class Optimization:
                     f"Deferrable load {k}: deactivated (operating requirement met "
                     "by def_current_operating_timesteps, issue #983)"
                 )
+            elif k < len(self._def_current_power_affected) and self._def_current_power_affected[k]:
+                # An active current-power pin is itself a mandatory t=0 load,
+                # even when the caller supplied no operating-time target.
+                self.param_load_active[k].value = 1.0
             elif (has_operating_requirement or is_sequence) and not window_outside_horizon:
                 self.param_load_active[k].value = 1.0
             else:

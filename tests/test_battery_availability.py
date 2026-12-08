@@ -704,6 +704,209 @@ class TestBatteryAvailability(unittest.TestCase):
         self.assertEqual(opt.param_soc_low_required[0].value, 0.0)
         self.assertGreaterEqual(res["P_deferrable0"].iloc[0], 999.0)
 
+    def test_no_grid_recovery_accounts_for_current_power_pin(self):
+        optim = {
+            "set_nocharge_from_grid": True,
+            "number_of_deferrable_loads": 1,
+            "nominal_power_of_deferrable_loads": [1000],
+            "treat_deferrable_load_as_semi_cont": [False],
+            "set_deferrable_load_single_constant": [False],
+            "set_deferrable_startup_penalty": [False],
+            "def_current_power": [1000],
+            "operating_hours_of_each_deferrable_load": [0],
+            "start_timesteps_of_each_deferrable_load": [0],
+            "end_timesteps_of_each_deferrable_load": [0],
+            "delta_forecast_daily": pd.Timedelta(hours=6),
+        }
+        plant = {
+            "battery_nominal_energy_capacity": 10000,
+            "battery_charge_power_max": 2000,
+            "battery_discharge_power_max": 2000,
+            "battery_charge_efficiency": 1.0,
+            "battery_discharge_efficiency": 1.0,
+            "battery_minimum_state_of_charge": 0.1,
+            "battery_maximum_state_of_charge": 0.9,
+            "battery_target_state_of_charge": 0.5,
+            "maximum_power_from_grid": [0.0, 1000.0] + [0.0] * (N - 2),
+        }
+        opt = build_optimization(optim_overrides=optim, plant_overrides=plant)
+        index = pd.date_range("2026-11-01", periods=N, freq="30min", tz="Europe/Brussels")
+        p_pv = pd.Series([1000.0, 0.0] + [0.0] * (N - 2), index=index)
+        p_load = pd.Series([0.0] * N, index=index)
+        df_input = pd.DataFrame(index=index)
+        df_input["unit_load_cost"] = [0.05] * N
+        df_input["unit_prod_price"] = [0.01] * N
+
+        res = opt.perform_naive_mpc_optim(
+            df_input,
+            p_pv,
+            p_load,
+            N,
+            soc_init=0.05,
+            soc_final=0.1,
+            def_total_hours=[0],
+            def_total_timestep=[1],
+            def_start_timestep=[1],
+            def_end_timestep=[2],
+        )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertEqual(opt.param_soc_low_required[0].value, 0.0)
+        self.assertGreaterEqual(res["P_deferrable0"].iloc[0], 999.0)
+
+    def test_no_grid_recovery_counts_current_power_pin_without_energy_target(self):
+        optim = {
+            "set_nocharge_from_grid": True,
+            "number_of_deferrable_loads": 1,
+            "nominal_power_of_deferrable_loads": [1000],
+            "treat_deferrable_load_as_semi_cont": [False],
+            "set_deferrable_load_single_constant": [False],
+            "set_deferrable_startup_penalty": [False],
+            "def_current_power": [1000],
+            "operating_hours_of_each_deferrable_load": [0],
+            "start_timesteps_of_each_deferrable_load": [1],
+            "end_timesteps_of_each_deferrable_load": [2],
+            "delta_forecast_daily": pd.Timedelta(hours=6),
+        }
+        plant = {
+            "battery_nominal_energy_capacity": 10000,
+            "battery_charge_power_max": 2000,
+            "battery_discharge_power_max": 2000,
+            "battery_charge_efficiency": 1.0,
+            "battery_discharge_efficiency": 1.0,
+            "battery_minimum_state_of_charge": 0.1,
+            "battery_maximum_state_of_charge": 0.9,
+            "battery_target_state_of_charge": 0.5,
+            "maximum_power_from_grid": [0.0, 1000.0] + [0.0] * (N - 2),
+        }
+        opt = build_optimization(optim_overrides=optim, plant_overrides=plant)
+        index = pd.date_range("2026-11-01", periods=N, freq="30min", tz="Europe/Brussels")
+        p_pv = pd.Series([1000.0, 0.0] + [0.0] * (N - 2), index=index)
+        p_load = pd.Series([0.0] * N, index=index)
+        df_input = pd.DataFrame(index=index)
+        df_input["unit_load_cost"] = [0.05] * N
+        df_input["unit_prod_price"] = [0.01] * N
+
+        res = opt.perform_naive_mpc_optim(
+            df_input,
+            p_pv,
+            p_load,
+            N,
+            soc_init=0.05,
+            soc_final=0.05,
+        )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertEqual(opt.param_soc_low_required[0].value, 0.0)
+        self.assertGreaterEqual(res["P_deferrable0"].iloc[0], 999.0)
+
+    def test_no_grid_recovery_relaxes_for_fractional_semicont_load(self):
+        optim = {
+            "set_nocharge_from_grid": True,
+            "number_of_deferrable_loads": 1,
+            "nominal_power_of_deferrable_loads": [1000],
+            "treat_deferrable_load_as_semi_cont": [True],
+            "set_deferrable_load_single_constant": [False],
+            "set_deferrable_startup_penalty": [False],
+            "operating_hours_of_each_deferrable_load": [0],
+            "start_timesteps_of_each_deferrable_load": [0],
+            "end_timesteps_of_each_deferrable_load": [2],
+        }
+        plant = {
+            "battery_nominal_energy_capacity": 5000,
+            "battery_charge_power_max": 250,
+            "battery_discharge_power_max": 250,
+            "battery_charge_efficiency": 1.0,
+            "battery_discharge_efficiency": 1.0,
+            "battery_minimum_state_of_charge": 0.1,
+            "battery_maximum_state_of_charge": 0.9,
+            "battery_target_state_of_charge": 0.5,
+            "maximum_power_from_grid": 0,
+        }
+        opt = build_optimization(optim_overrides=optim, plant_overrides=plant)
+        index = pd.date_range("2026-11-01", periods=N, freq="30min", tz="Europe/Brussels")
+        p_pv = pd.Series([1000.0, 1000.0] + [0.0] * (N - 2), index=index)
+        p_load = pd.Series([0.0] * N, index=index)
+        df_input = pd.DataFrame(index=index)
+        df_input["unit_load_cost"] = [0.05] * N
+        df_input["unit_prod_price"] = [0.01] * N
+
+        res = opt.perform_naive_mpc_optim(
+            df_input,
+            p_pv,
+            p_load,
+            N,
+            soc_init=0.05,
+            soc_final=0.1,
+            def_total_hours=[0.75],
+            def_start_timestep=[0],
+            def_end_timestep=[2],
+        )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertEqual(opt.param_soc_low_required[0].value, 0.0)
+        first_steps = res["P_deferrable0"].iloc[:2].to_numpy()
+        self.assertAlmostEqual(float(np.sum(first_steps)) * 0.5, 750.0, delta=1.0)
+        self.assertEqual(sorted(np.round(first_steps).astype(int).tolist()), [500, 1000])
+
+    def test_no_grid_recovery_falls_back_for_scalar_binary_constraints(self):
+        unsupported = [
+            ("single-constant", {"set_deferrable_load_single_constant": [True]}),
+            ("minimum-power", {"minimum_power_of_deferrable_loads": [100]}),
+            ("startup-penalty", {"set_deferrable_startup_penalty": [1.0]}),
+            ("startup-limit", {"set_deferrable_max_startups": [1]}),
+            ("minimum-on-time", {"def_minimum_on_time": [2]}),
+            ("minimum-off-time", {"def_minimum_off_time": [1]}),
+        ]
+        for name, extra_optim in unsupported:
+            with self.subTest(constraint=name):
+                optim = {
+                    "set_nocharge_from_grid": True,
+                    "number_of_deferrable_loads": 1,
+                    "nominal_power_of_deferrable_loads": [1000],
+                    "treat_deferrable_load_as_semi_cont": [False],
+                    "set_deferrable_load_single_constant": [False],
+                    "set_deferrable_startup_penalty": [False],
+                    "operating_hours_of_each_deferrable_load": [0],
+                    "start_timesteps_of_each_deferrable_load": [0],
+                    "end_timesteps_of_each_deferrable_load": [N],
+                    **extra_optim,
+                }
+                plant = {
+                    "battery_nominal_energy_capacity": 10000,
+                    "battery_charge_power_max": 2000,
+                    "battery_discharge_power_max": 2000,
+                    "battery_charge_efficiency": 1.0,
+                    "battery_discharge_efficiency": 1.0,
+                    "battery_minimum_state_of_charge": 0.1,
+                    "battery_maximum_state_of_charge": 0.9,
+                    "battery_target_state_of_charge": 0.5,
+                    "maximum_power_from_grid": 0,
+                }
+                opt = build_optimization(optim_overrides=optim, plant_overrides=plant)
+                index = pd.date_range("2026-11-01", periods=N, freq="30min", tz="Europe/Brussels")
+                p_pv = pd.Series([2000.0] * N, index=index)
+                p_load = pd.Series([0.0] * N, index=index)
+                df_input = pd.DataFrame(index=index)
+                df_input["unit_load_cost"] = [0.05] * N
+                df_input["unit_prod_price"] = [0.01] * N
+
+                opt.perform_naive_mpc_optim(
+                    df_input,
+                    p_pv,
+                    p_load,
+                    N,
+                    soc_init=0.05,
+                    soc_final=0.1,
+                    def_total_hours=[0],
+                    def_total_timestep=[1],
+                    def_start_timestep=[0],
+                    def_end_timestep=[N],
+                )
+
+                self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+                self.assertEqual(opt.param_soc_low_required[0].value, 0.0)
+
     def test_joint_pv_recovery_respects_battery_availability_windows(self):
         """Recovery flags are relaxed only when their shared PV window is short."""
         plant = {
