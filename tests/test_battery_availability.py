@@ -423,6 +423,54 @@ class TestBatteryAvailability(unittest.TestCase):
 
         self.assertLess(nnz_by_horizon[96], nnz_by_horizon[48] * 3)
 
+    def test_recovery_second_milp_timeout_keeps_first_stage_shortfalls(self):
+        """A timed-out refinement returns the shortfalls proved by the first MILP."""
+        opt = build_optimization(
+            optim_overrides={"lp_solver_timeout": 10},
+            plant_overrides={
+                "battery_nominal_energy_capacity": 1000,
+                "battery_charge_power_max": 200,
+                "battery_discharge_power_max": 200,
+                "battery_charge_efficiency": 1.0,
+                "battery_discharge_efficiency": 1.0,
+                "battery_minimum_state_of_charge": 0.1,
+                "battery_maximum_state_of_charge": 0.9,
+                "battery_charge_power_derating": [[0.1, 0.5], [0.5, 0.2]],
+            },
+        )
+        n_steps = opt.num_timesteps
+        opt.param_load_forecast.value = np.zeros(n_steps)
+        fake_clock = [0.0]
+        time_limits = []
+        solve_milp = optimize.milp
+
+        def time_out_refinement(*args, **kwargs):
+            time_limits.append(kwargs["options"]["time_limit"])
+            if len(time_limits) == 1:
+                result = solve_milp(*args, **kwargs)
+                fake_clock[0] = 10.0
+                return result
+            return optimize.OptimizeResult(success=False, x=None)
+
+        with (
+            mock.patch.object(
+                optimization_module.time, "perf_counter", side_effect=lambda: fake_clock[0]
+            ),
+            mock.patch.object(optimize, "milp", side_effect=time_out_refinement),
+        ):
+            shortfalls = opt._joint_pv_recovery_shortfalls(
+                [0],
+                {0: 50.0},
+                opt._battery_conf_as_lists(),
+                [0.05],
+                np.asarray([20.0] + [0.0] * (n_steps - 1)),
+            )
+
+        self.assertEqual(len(time_limits), 2)
+        self.assertEqual(time_limits[0], 10.0)
+        self.assertEqual(time_limits[1], 0.01)
+        np.testing.assert_allclose(shortfalls, [40.0], atol=1e-6)
+
     def test_absent_ev_below_min_soc_stays_feasible(self):
         """An EV that is not connected at all, with soc_init below soc_min,
         must not make the LP infeasible (no recovery is possible)."""
