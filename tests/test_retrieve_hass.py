@@ -3941,6 +3941,46 @@ class TestRestHistoryEpochGrid(unittest.IsolatedAsyncioTestCase):
 
         self.assertAlmostEqual(df.loc[bucket, self.LOAD], 400.0 / 3.0)
 
+    async def test_recent_carried_state_weights_first_in_day_bucket(self):
+        day = pd.Timestamp("2026-02-20", tz="UTC")
+        rh = self._rh("30min")
+        payloads = {
+            (day.date(), self.LOAD): self._rows(
+                [
+                    ((day - pd.Timedelta(minutes=20)).isoformat(), "100"),
+                    ((day + pd.Timedelta(minutes=10)).isoformat(), "200"),
+                    ((day + pd.Timedelta(hours=1)).isoformat(), "300"),
+                ]
+            )
+        }
+
+        df = await self._get(rh, payloads, days=pd.date_range(day, periods=1, freq="D"))
+
+        self.assertAlmostEqual(df.loc[day, self.LOAD], 5000.0 / 30.0)
+
+    async def test_carried_only_sensor_keeps_other_sensor_day_data(self):
+        day = pd.Timestamp("2026-02-20", tz="UTC")
+        rh = self._rh("30min")
+        payloads = {
+            (day.date(), self.LOAD): self._rows(
+                [((day - pd.Timedelta(minutes=30)).isoformat(), "500")]
+            ),
+            (day.date(), self.PV): self._rows(
+                [(day.isoformat(), "100"), ((day + pd.Timedelta(hours=1)).isoformat(), "200")]
+            ),
+        }
+
+        df = await self._get(
+            rh,
+            payloads,
+            days=pd.date_range(day, periods=1, freq="D"),
+            record_staleness=True,
+        )
+
+        self.assertEqual(df.loc[day, self.LOAD], 500.0)
+        self.assertEqual(df.loc[day, self.PV], 100.0)
+        self.assertEqual(rh.bucket_row_count[self.LOAD].loc[day], 0)
+
     def _process(self, rows, day, is_last_day, freq="7min", **kwargs):
         rh = self._rh(freq)
         with time_machine.travel(self.NOW, tick=False):

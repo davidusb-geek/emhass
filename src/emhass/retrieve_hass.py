@@ -1642,27 +1642,30 @@ class RetrieveHass:
         in_day = ~early & np.asarray(
             changed <= day_start + pd.Timedelta(days=1) + _REPLY_TIME_MARGIN
         )
+        all_values = _numeric_states(df_raw["state"])
+        carried_position = None
         if before.any() and not np.asarray(changed == day_start).any():
-            carried = np.flatnonzero(before)[changed[before].argmax()]
-            if changed[carried] < day_start - _REPLY_TIME_MARGIN:
-                # An older Home Assistant carried state represents the value at day start,
-                # not its old last_changed time. Keep recent rows at their real timestamps:
-                # they may contribute to the first bucket across midnight.
-                in_day[carried] = True
-                stamps = changed.to_series(index=range(len(changed)))
-                stamps.iloc[carried] = day_start
-                order = np.r_[carried, np.delete(np.arange(len(changed)), carried)]
-                changed = pd.DatetimeIndex(stamps.iloc[order])
-                df_raw, in_day = df_raw.iloc[order].reset_index(drop=True), in_day[order]
+            carried_position = np.flatnonzero(before)[changed[before].argmax()]
+            # Keep the carried state separate from the source rows. A recent row keeps
+            # its real time for margin weighting; an older one still supplies the start
+            # state, but neither is an observation inside this requested day.
+            in_day[carried_position] = True
+        carried_state = all_values.iloc[carried_position] if carried_position is not None else None
+        kept_positions = np.flatnonzero(in_day)
+        carried_kept_position = (
+            int(np.flatnonzero(kept_positions == carried_position)[0])
+            if carried_position is not None
+            else None
+        )
         if not in_day.all():
             self.logger.warning(
                 f"Left out {int((~in_day).sum())} of {len(df_raw)} history rows of {var} "
                 f"for {day_start.date()}: they are dated outside the requested day."
             )
-            df_raw, changed = df_raw[in_day], changed[in_day]
-            if len(df_raw) == 0:
-                return None
-        values = _numeric_states(df_raw["state"])
+        df_raw, changed = df_raw.iloc[kept_positions], changed[kept_positions]
+        values = all_values.iloc[kept_positions]
+        if not len(df_raw) and carried_state is None:
+            return None
         if state_counts is not None:
             # Rows whose state is neither a finite number nor a marker of no reading
             no_reading = df_raw["state"].isna() | df_raw["state"].isin(
@@ -1675,14 +1678,23 @@ class RetrieveHass:
         states = df_tp[var].sort_index(kind="stable")
         day_end = day_start + pd.Timedelta(days=1)
         window_states = states[(states.index >= day_start) & (states.index < day_end)]
-        if window_states.empty:
+        if window_states.empty and carried_state is None:
             return None
-        last_state = window_states.iloc[-1]
+        last_state = window_states.iloc[-1] if not window_states.empty else np.nan
         raw_states = df_tp[var] if staleness is not None else None
+        if raw_states is not None and carried_kept_position is not None:
+            order = np.r_[
+                carried_kept_position, np.delete(np.arange(len(values)), carried_kept_position)
+            ]
+            raw_index = changed[order].tolist()
+            raw_index[0] = day_start
+            raw_states = pd.Series(
+                values.iloc[order].to_numpy(), index=pd.DatetimeIndex(raw_index), name=var
+            )
         # Weight only time within this requested day. The day-edge bucket is partial
         # when the step does not divide a day; adjacent day's half is merged later.
         core_frame, weighted_sum, valid_seconds = self._time_weighted_resample(
-            window_states, day_start, day_end
+            window_states, day_start, day_end, prefix_state=carried_state
         )
         # Preserve the existing one-hour request margin outside the requested day.
         # Complete outside buckets remain available to callers. The final requested
@@ -1703,6 +1715,16 @@ class RetrieveHass:
             outside_day = (margin_frame.index + self.freq <= day_start) | (
                 margin_frame.index >= day_end
             )
+            if carried_kept_position is not None:
+                carried_timestamp = changed[carried_kept_position]
+                carried_bucket = carried_timestamp.floor(self.freq)
+                if carried_bucket + self.freq <= day_start:
+                    other_bucket_rows = (
+                        (states.index.floor(self.freq) == carried_bucket)
+                        & (states.index != carried_timestamp)
+                    ).any()
+                    if not other_bucket_rows:
+                        outside_day &= margin_frame.index != carried_bucket
             df_tp = core_frame.combine_first(margin_frame.loc[outside_day])
             if is_last_day:
                 right_boundary = (margin_frame.index < day_end) & (
@@ -1743,23 +1765,35 @@ class RetrieveHass:
             )
             row_means = states.resample(self.freq, origin="epoch").mean()
             unavailable.append(self._unavailable_buckets(states, row_means, after))
-        if not hold_unchanged_tail or pd.isna(last_state) or tail.empty:
+        tail_state = carried_state if window_states.empty else last_state
+        if not hold_unchanged_tail or pd.isna(tail_state) or tail.empty:
             return df_tp
         self.logger.info(
             f"Holding the last state of {var} for {len(tail)} bucket(s) after its last "
             "recorded change: the history cannot show whether the sensor is still reporting."
         )
-        return pd.concat([df_tp, pd.DataFrame({var: last_state}, index=tail)])
+        return pd.concat([df_tp, pd.DataFrame({var: tail_state}, index=tail)])
 
     def _time_weighted_resample(
-        self, states: pd.Series, day_start: pd.Timestamp, day_end: pd.Timestamp
+        self,
+        states: pd.Series,
+        day_start: pd.Timestamp,
+        day_end: pd.Timestamp,
+        prefix_state: float | None = None,
     ) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
         """Average each observed bucket by how long its numeric state held.
 
         A bucket with no history rows remains NaN. Inside an observed bucket the
         preceding state contributes only up to its first row; markers end that
-        state's interval and never contribute duration themselves.
+        state's interval and never contribute duration themselves. A carried state can
+        supply the first bucket's prefix on this private resampling copy without
+        becoming a source row elsewhere in history processing.
         """
+        if prefix_state is not None:
+            prefix_index = pd.DatetimeIndex([day_start])
+            prefix_index.name = states.index.name
+            prefix = pd.Series([prefix_state], index=prefix_index, name=states.name)
+            states = pd.concat([prefix, states])
         if states.empty:
             empty = pd.Series(dtype=float, index=pd.DatetimeIndex([], tz="UTC"))
             return pd.DataFrame({states.name: empty}), empty, empty
