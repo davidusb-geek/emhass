@@ -2643,7 +2643,7 @@ class Optimization:
             step_gain = chg_dt * np.minimum(avail, eff)
         else:
             pv = np.maximum(np.asarray(solar_power[:n_steps], dtype=float), 0.0)
-            step_gain = np.minimum(chg_dt * avail, pv * eff * self.time_step)
+            step_gain = np.minimum(chg_dt * np.minimum(avail, eff), pv * eff * self.time_step)
         derating = batt_conf["charge_derating"][k]
         if not derating:
             return float(start_wh) + float(np.sum(step_gain))
@@ -2665,6 +2665,82 @@ class Optimization:
             reach = max(best, reach + min(gain_max, chg_dt * fraction))
             low = max(low - drop_max, floor_wh)
         return reach
+
+    def _joint_pv_recovery_shortfalls(
+        self,
+        low_batteries: list[int],
+        low_gaps: dict[int, float],
+        batt_conf: dict,
+        pv_power: np.ndarray,
+    ) -> np.ndarray:
+        """Minimize per-battery recovery shortfalls under shared PV and charge caps.
+
+        The variables are AC-side input energy per battery and timestep. This
+        keeps both the shared PV limit and each battery's efficiency, availability,
+        input-power limit, and a conservative derating cap in one small LP. A
+        shortfall lets the caller relax only recovery requirements that cannot
+        all be met together.
+        """
+        from scipy.optimize import linprog
+        from scipy.sparse import coo_matrix
+
+        n_batteries = len(low_batteries)
+        n_steps = self.num_timesteps
+        n_charge_vars = n_batteries * n_steps
+        n_vars = n_charge_vars + n_batteries
+        row_indices = []
+        col_indices = []
+        values = []
+        bounds = [(0.0, None)] * n_vars
+
+        for i, k in enumerate(low_batteries):
+            eff = float(batt_conf["eff_chg"][k])
+            max_charge = float(batt_conf["charge_power_max"][k])
+            charge_ceiling = np.asarray(self.param_batt_charge_ceiling[k].value, dtype=float)
+            derating_fraction = min(
+                (
+                    float(power_fraction)
+                    for threshold, power_fraction in (batt_conf["charge_derating"][k] or ())
+                    if float(threshold) <= float(batt_conf["soc_min"][k]) + 1e-9
+                ),
+                default=1.0,
+            )
+            input_power_cap = np.minimum.reduce(
+                (
+                    np.full(n_steps, max_charge),
+                    charge_ceiling / eff,
+                    np.full(n_steps, max_charge * derating_fraction / eff),
+                )
+            )
+            for t in range(n_steps):
+                var = i * n_steps + t
+                bounds[var] = (0.0, float(input_power_cap[t] * self.time_step))
+                row_indices.append(t)
+                col_indices.append(var)
+                values.append(1.0)
+                row_indices.append(n_steps + i)
+                col_indices.append(var)
+                values.append(-eff)
+
+            slack_var = n_charge_vars + i
+            row_indices.append(n_steps + i)
+            col_indices.append(slack_var)
+            values.append(-1.0)
+
+        constraints = coo_matrix(
+            (values, (row_indices, col_indices)), shape=(n_steps + n_batteries, n_vars)
+        ).tocsr()
+        limits = np.concatenate(
+            (
+                np.maximum(np.asarray(pv_power[:n_steps], dtype=float), 0.0) * self.time_step,
+                -np.asarray([low_gaps[k] for k in low_batteries], dtype=float),
+            )
+        )
+        objective = np.concatenate((np.zeros(n_charge_vars), np.ones(n_batteries)))
+        result = linprog(objective, A_ub=constraints, b_ub=limits, bounds=bounds, method="highs")
+        if not result.success:
+            return np.asarray([low_gaps[k] for k in low_batteries], dtype=float)
+        return np.maximum(result.x[n_charge_vars:], 0.0)
 
     def _normalize_soc_arg(
         self, value: float | list | None, name: str = "soc_init/soc_final"
@@ -4865,7 +4941,7 @@ class Optimization:
         # whole fleet, so these sum battery power over k).
 
         # No charge from grid: total battery charge power cannot exceed PV production
-        if self.optim_conf["set_nocharge_from_grid"]:
+        if self.optim_conf.get("set_nocharge_from_grid", False):
             constraints.append(sum(p_sto_neg) + p_pv >= 0)
 
         # No discharge to grid: prevent battery energy from reaching the grid. Hybrid inverters
@@ -9980,6 +10056,18 @@ class Optimization:
             ]
             if low_batteries:
                 pv_power = np.maximum(np.asarray(self.param_pv_forecast.value, dtype=float), 0.0)
+                load_power = np.maximum(
+                    np.asarray(self.param_load_forecast.value, dtype=float), 0.0
+                )
+                grid_import_limit = self._prepare_power_limit_array(
+                    self.plant_conf.get("maximum_power_from_grid", 9000),
+                    "maximum_power_from_grid",
+                    self.num_timesteps,
+                )
+                pv_power = np.minimum(
+                    pv_power,
+                    np.maximum(pv_power + grid_import_limit - load_power, 0.0),
+                )
                 low_gaps = {k: float(self.param_soc_low_gap[k].value) for k in low_batteries}
                 required_pv_wh = sum(
                     low_gaps[k] / float(batt_conf["eff_chg"][k]) for k in low_batteries
@@ -9990,8 +10078,9 @@ class Optimization:
                         self.param_batt_charge_ceiling[k].value, dtype=float
                     )
                     total_charge_power += np.minimum(
-                        float(batt_conf["charge_power_max"][k]), charge_ceiling
-                    ) / float(batt_conf["eff_chg"][k])
+                        float(batt_conf["charge_power_max"][k]),
+                        charge_ceiling / float(batt_conf["eff_chg"][k]),
+                    )
                 available_pv_wh = float(
                     np.sum(np.minimum(pv_power, total_charge_power)) * self.time_step
                 )
@@ -10005,7 +10094,23 @@ class Optimization:
                         )
                         self.param_soc_low_required[k].value = 0.0
                 else:
-                    for k in low_batteries:
+                    shortfalls = self._joint_pv_recovery_shortfalls(
+                        low_batteries, low_gaps, batt_conf, pv_power
+                    )
+                    reachable_together = []
+                    for k, shortfall in zip(low_batteries, shortfalls, strict=True):
+                        if shortfall > 1e-3:
+                            self.logger.warning(
+                                f"Battery {k}: soc_init={soc_init_list[k]} is below soc_min and "
+                                "cannot recover jointly with the other low-SOC batteries "
+                                "using the available PV forecast; the minimum SOC is not "
+                                "enforced for it in this run."
+                            )
+                            self.param_soc_low_required[k].value = 0.0
+                        else:
+                            reachable_together.append(k)
+
+                    for k in reachable_together:
                         avail_k = (
                             avail_list[k]
                             if avail_list is not None

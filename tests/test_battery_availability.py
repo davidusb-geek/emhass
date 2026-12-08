@@ -71,6 +71,29 @@ def run(opt, **kwargs):
     return res
 
 
+def run_pv_scenario(opt, pv_power, load_power, soc_init, soc_final, battery_availability=None):
+    """Run the no-grid recovery path with caller-supplied PV/load profiles."""
+    index = pd.date_range("2026-11-01", periods=N, freq="30min", tz="Europe/Brussels")
+    p_pv = pd.Series(pv_power, index=index)
+    p_load = pd.Series(load_power, index=index)
+    df_input = pd.DataFrame(index=index)
+    df_input["unit_load_cost"] = [0.05] * N
+    df_input["unit_prod_price"] = [0.01] * N
+    return opt.perform_naive_mpc_optim(
+        df_input,
+        p_pv,
+        p_load,
+        N,
+        soc_init=soc_init,
+        soc_final=soc_final,
+        battery_availability=battery_availability,
+        def_total_hours=[],
+        def_total_timestep=[],
+        def_start_timestep=[],
+        def_end_timestep=[],
+    )
+
+
 def _warned(warning, text):
     """True if a mocked logger.warning call contained text."""
     return any(text in str(call.args[0]) for call in warning.call_args_list if call.args)
@@ -283,6 +306,7 @@ class TestBatteryAvailability(unittest.TestCase):
             res = run(opt, soc_init=[0.05, 0.15], soc_final=[0.05, 0.15])
 
         self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertEqual(len(res), N)
         self.assertEqual(opt.param_soc_low_required[0].value, 0.0)
         self.assertEqual(opt.param_soc_low_required[1].value, 0.0)
         np.testing.assert_allclose(res["P_batt_0"].to_numpy(), 0.0, atol=1e-6)
@@ -342,6 +366,133 @@ class TestBatteryAvailability(unittest.TestCase):
         np.testing.assert_allclose(res["SOC_opt_0"].to_numpy(), soc_init[0], atol=1e-6)
         np.testing.assert_allclose(res["SOC_opt_1"].to_numpy(), soc_init[1], atol=1e-6)
         self.assertTrue(_warned(warning, "available PV forecast"))
+
+    def test_pv_recovery_respects_input_charge_power_and_efficiency(self):
+        """The no-grid estimates use the same input-side cap and efficiency as the solver."""
+        plant = {
+            "number_of_batteries": 2,
+            "battery_nominal_energy_capacity": [10000, 10000],
+            "battery_charge_power_max": [5000, 5000],
+            "battery_discharge_power_max": [5000, 5000],
+            "battery_charge_efficiency": [0.5, 0.5],
+            "battery_discharge_efficiency": [1.0, 1.0],
+            "battery_minimum_state_of_charge": [0.3, 0.3],
+            "battery_maximum_state_of_charge": [0.9, 0.9],
+            "battery_target_state_of_charge": [0.5, 0.5],
+        }
+        opt = build_optimization(
+            optim_overrides={"set_nocharge_from_grid": True}, plant_overrides=plant
+        )
+        reach_wh = opt._max_charge_reach_wh(
+            0,
+            opt._battery_conf_as_lists(),
+            np.ones(2),
+            2,
+            1300.0,
+            solar_power=np.array([20000.0, 2000.0]),
+        )
+        self.assertAlmostEqual(reach_wh - 1300.0, 1750.0, places=6)
+
+        with mock.patch.object(opt.logger, "warning", wraps=opt.logger.warning) as warning:
+            res = run_pv_scenario(
+                opt,
+                [20000.0, 2000.0] + [0.0] * (N - 2),
+                [0.0] * N,
+                soc_init=[0.13, 0.13],
+                soc_final=[0.13, 0.13],
+            )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertEqual(opt.param_soc_low_required[0].value, 0.0)
+        self.assertEqual(opt.param_soc_low_required[1].value, 0.0)
+        self.assertEqual(len(res), N)
+        self.assertTrue(_warned(warning, "cannot recover using the available PV forecast"))
+
+    def test_joint_pv_recovery_respects_battery_availability_windows(self):
+        """Recovery flags are relaxed only when their shared PV window is short."""
+        plant = {
+            "number_of_batteries": 3,
+            "battery_nominal_energy_capacity": [1000, 1000, 1000],
+            "battery_charge_power_max": [200, 200, 200],
+            "battery_discharge_power_max": [200, 200, 200],
+            "battery_charge_efficiency": [1.0, 1.0, 1.0],
+            "battery_discharge_efficiency": [1.0, 1.0, 1.0],
+            "battery_minimum_state_of_charge": [0.1, 0.1, 0.1],
+            "battery_maximum_state_of_charge": [0.9, 0.9, 0.9],
+            "battery_target_state_of_charge": [0.5, 0.5, 0.5],
+        }
+        availability = [
+            [1.0] + [0.0] * (N - 1),
+            [1.0] + [0.0] * (N - 1),
+            [0.0, 1.0] + [0.0] * (N - 2),
+        ]
+
+        for first_slot_pv, expected_joint_recovery in ((100.0, False), (160.0, True)):
+            with self.subTest(first_slot_pv=first_slot_pv):
+                opt = build_optimization(
+                    optim_overrides={"set_nocharge_from_grid": True}, plant_overrides=plant
+                )
+                with mock.patch.object(opt.logger, "warning", wraps=opt.logger.warning) as warning:
+                    run_pv_scenario(
+                        opt,
+                        [first_slot_pv, 200.0] + [0.0] * (N - 2),
+                        [0.0] * N,
+                        soc_init=[0.06, 0.06, 0.09],
+                        soc_final=[0.1, 0.1, 0.1],
+                        battery_availability=availability,
+                    )
+
+                self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+                requirements = [p.value for p in opt.param_soc_low_required]
+                if expected_joint_recovery:
+                    self.assertEqual(requirements, [1.0, 1.0, 1.0])
+                    self.assertFalse(_warned(warning, "recover jointly"))
+                else:
+                    self.assertEqual(requirements[2], 1.0)
+                    self.assertLess(sum(requirements[:2]), 2.0)
+                    self.assertTrue(_warned(warning, "recover jointly"))
+
+    def test_no_grid_recovery_uses_grid_import_limit_when_accounting_for_load(self):
+        """PV used by load is chargeable only when the grid can serve that load."""
+        plant = {
+            "battery_nominal_energy_capacity": 10000,
+            "battery_charge_power_max": 5000,
+            "battery_discharge_power_max": 5000,
+            "battery_charge_efficiency": 1.0,
+            "battery_discharge_efficiency": 1.0,
+            "battery_minimum_state_of_charge": 0.1,
+            "battery_maximum_state_of_charge": 0.9,
+            "battery_target_state_of_charge": 0.5,
+        }
+        for max_grid_import, expected_recovery in ((0, False), (50000, True)):
+            with self.subTest(max_grid_import=max_grid_import):
+                opt = build_optimization(
+                    optim_overrides={"set_nocharge_from_grid": True},
+                    plant_overrides={**plant, "maximum_power_from_grid": max_grid_import},
+                )
+                res = run_pv_scenario(
+                    opt,
+                    [1000.0] + [0.0] * (N - 1),
+                    [1000.0] + [0.0] * (N - 1),
+                    soc_init=0.05,
+                    soc_final=0.1,
+                )
+
+                self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+                self.assertEqual(opt.param_soc_low_required[0].value, float(expected_recovery))
+                if expected_recovery:
+                    self.assertGreaterEqual(res["SOC_opt"].iloc[0], 0.1 - 1e-4)
+                else:
+                    self.assertAlmostEqual(res["SOC_opt"].iloc[0], 0.05, places=4)
+
+    def test_missing_no_grid_policy_defaults_to_grid_charging_allowed(self):
+        """Direct battery callers may omit set_nocharge_from_grid."""
+        opt = build_optimization()
+        opt.optim_conf.pop("set_nocharge_from_grid")
+        res = run(opt, soc_init=0.5, soc_final=0.5)
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertEqual(len(res), N)
 
     def test_mask_change_on_the_same_problem_is_honoured(self):
         """The ceilings are Parameters: a new mask on a reused (cached)
