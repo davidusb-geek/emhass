@@ -3745,8 +3745,70 @@ class TestRestHistoryEpochGrid(unittest.IsolatedAsyncioTestCase):
         # Across the seven-minute bucket: 50 W for 30 s, 100 W for 90 s, 200 W
         # for 90 s, 300 W for 30 s, then 600 W for the three minutes after midnight.
         self.assertAlmostEqual(df[self.LOAD].get(straddle), 2425.0 / 7.0)
-        # Day 1 contributes 10 W for one minute and 20 W for the remaining two.
-        self.assertAlmostEqual(df[self.PV].get(straddle), 50.0 / 3.0)
+        # Day 1's held 2 W contributes for four minutes before midnight, then day 2
+        # contributes 10 W for one minute and 20 W for the remaining two.
+        self.assertAlmostEqual(df[self.PV].get(straddle), 58.0 / 7.0)
+
+    async def test_held_state_before_midnight_weights_the_straddling_bucket(self):
+        """The previous day's last value holds through midnight inside a bucket."""
+        days = pd.date_range("2025-12-31", periods=2, freq="D", tz="UTC")
+        midnight = days[1]
+        rh = self._rh("25min")
+        straddle = midnight.floor(rh.freq)
+        self.assertEqual(straddle, pd.Timestamp("2025-12-31T23:50:00Z"))
+
+        payloads = {
+            (days[0].date(), self.LOAD): self._rows(
+                [
+                    (days[0].isoformat(), "0"),
+                    ((midnight - pd.Timedelta(minutes=26)).isoformat(), "3000"),
+                ]
+            ),
+            (days[1].date(), self.LOAD): self._rows(
+                [
+                    (midnight.isoformat(), "3000"),
+                    ((midnight + pd.Timedelta(minutes=5)).isoformat(), "0"),
+                ]
+            ),
+        }
+
+        df = await self._get(rh, payloads, days=days)
+
+        # Exact piecewise-constant reference: 15 minutes at 3000 W, then 10 at 0.
+        bucket_end = straddle + rh.freq
+        segments = [
+            (straddle, midnight + pd.Timedelta(minutes=5), 3000.0),
+            (midnight + pd.Timedelta(minutes=5), bucket_end, 0.0),
+        ]
+        watt_seconds = sum((end - start).total_seconds() * value for start, end, value in segments)
+        expected = watt_seconds / rh.freq.total_seconds()
+        self.assertEqual(expected, 1800.0)
+        self.assertAlmostEqual(df[self.LOAD].loc[straddle], expected)
+
+    async def test_straddling_bucket_without_an_in_bucket_row_stays_empty(self):
+        """A held value does not populate a bucket that has no source row on either day."""
+        days = pd.date_range("2025-12-31", periods=2, freq="D", tz="UTC")
+        midnight = days[1]
+        rh = self._rh("25min")
+        straddle = midnight.floor(rh.freq)
+        payloads = {
+            (days[0].date(), self.LOAD): self._rows(
+                [
+                    (days[0].isoformat(), "0"),
+                    ((midnight - pd.Timedelta(minutes=26)).isoformat(), "3000"),
+                ]
+            ),
+            (days[1].date(), self.LOAD): self._rows(
+                [
+                    ((midnight - pd.Timedelta(minutes=26)).isoformat(), "3000"),
+                    ((midnight + pd.Timedelta(minutes=16)).isoformat(), "0"),
+                ]
+            ),
+        }
+
+        df = await self._get(rh, payloads, days=days)
+
+        self.assertTrue(pd.isna(df[self.LOAD].loc[straddle]))
 
     async def test_staleness_at_the_bucket_across_midnight(self):
         """The later real reading is the bucket's last state and the readings add up; the
