@@ -1643,18 +1643,17 @@ class RetrieveHass:
             changed <= day_start + pd.Timedelta(days=1) + _REPLY_TIME_MARGIN
         )
         if before.any() and not np.asarray(changed == day_start).any():
-            # The state carried into the day, as an older Home Assistant dates it (its own
-            # last_changed, hours or months before): it is the state at the day's start,
-            # so the newest row before the start is kept there, first in the reply as
-            # Home Assistant puts its carried state (record_staleness reads it so). A
-            # reply that already has a row at the day's start does not need it.
             carried = np.flatnonzero(before)[changed[before].argmax()]
-            in_day[carried] = True
-            stamps = changed.to_series(index=range(len(changed)))
-            stamps.iloc[carried] = day_start
-            order = np.r_[carried, np.delete(np.arange(len(changed)), carried)]
-            changed = pd.DatetimeIndex(stamps.iloc[order])
-            df_raw, in_day = df_raw.iloc[order].reset_index(drop=True), in_day[order]
+            if changed[carried] < day_start - _REPLY_TIME_MARGIN:
+                # An older Home Assistant carried state represents the value at day start,
+                # not its old last_changed time. Keep recent rows at their real timestamps:
+                # they may contribute to the first bucket across midnight.
+                in_day[carried] = True
+                stamps = changed.to_series(index=range(len(changed)))
+                stamps.iloc[carried] = day_start
+                order = np.r_[carried, np.delete(np.arange(len(changed)), carried)]
+                changed = pd.DatetimeIndex(stamps.iloc[order])
+                df_raw, in_day = df_raw.iloc[order].reset_index(drop=True), in_day[order]
         if not in_day.all():
             self.logger.warning(
                 f"Left out {int((~in_day).sum())} of {len(df_raw)} history rows of {var} "

@@ -3912,6 +3912,35 @@ class TestRestHistoryEpochGrid(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(df.loc[bucket, self.LOAD], 150.0)
 
+    async def test_first_requested_day_keeps_recent_carried_row_in_left_margin_bucket(self):
+        day = pd.Timestamp("2026-02-20", tz="UTC")
+        payloads = {
+            (day.date(), self.LOAD): self._rows(
+                [
+                    ("2026-02-19T23:56:00+00:00", "100"),
+                    ("2026-02-20T00:01:00+00:00", "300"),
+                    ("2026-02-20T00:10:00+00:00", "400"),
+                ]
+            )
+        }
+        bucket = pd.Timestamp("2026-02-19 23:55", tz="UTC")
+        rh = self._rh("7min")
+        with (
+            time_machine.travel(
+                datetime.datetime(2026, 2, 21, 0, 20, tzinfo=datetime.UTC), tick=False
+            ),
+            patch.object(RetrieveHass, "_fetch_live_state", new=AsyncMock(return_value={})),
+            patch.object(RetrieveHass, "_live_state_is_fresh", return_value=True),
+        ):
+            df = await self._get(
+                rh,
+                payloads,
+                days=pd.date_range(day, periods=1, freq="D"),
+                hold_unchanged_tail=True,
+            )
+
+        self.assertAlmostEqual(df.loc[bucket, self.LOAD], 400.0 / 3.0)
+
     def _process(self, rows, day, is_last_day, freq="7min", **kwargs):
         rh = self._rh(freq)
         with time_machine.travel(self.NOW, tick=False):
