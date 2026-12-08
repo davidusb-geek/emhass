@@ -12533,22 +12533,85 @@ class Optimization:
             cp.INFEASIBLE,
             cp.INFEASIBLE_INACCURATE,
         ):
-            for k in soc_low_unverified_batteries:
-                self.param_soc_low_required[k].value = 0.0
-                self.logger.warning(
-                    f"Battery {k}: the main optimization is infeasible with its below-minimum "
-                    "SOC recovery requirement and a mandatory scalar load whose scheduling "
-                    "constraints are not represented by the recovery estimate; retrying "
-                    "without that minimum-SOC requirement."
+            unverified = list(dict.fromkeys(soc_low_unverified_batteries))
+            original_required = {k: float(self.param_soc_low_required[k].value) for k in unverified}
+            accepted_relaxation = None
+            inconclusive_trial = False
+
+            def solve_recovery_trial() -> bool:
+                try:
+                    self.prob.solve(solver=selected_solver, warm_start=warm_start, **solver_opts)
+                except Exception as e:
+                    self.logger.warning(
+                        f"Solver {selected_solver} failed during an unverified SOC recovery "
+                        f"trial: {e}"
+                    )
+                    self.prob._status = None
+                feasible_incumbent = (
+                    self.prob.status == "user_limit" and self._has_feasible_incumbent(self.prob)
                 )
-            try:
-                self.prob.solve(solver=selected_solver, warm_start=warm_start, **solver_opts)
-            except Exception as e:
-                self.logger.warning(
-                    f"Solver {selected_solver} failed while retrying without unverified "
-                    f"SOC recovery constraints: {e}"
+                return not self._needs_relaxed_retry(
+                    self.prob.status, self.prob.value, feasible_incumbent
                 )
-                self.prob._status = None
+
+            # First relax one battery at a time while every other recovery floor
+            # remains enabled. This preserves reachable floors when just one
+            # unsupported load constraint caused the infeasibility.
+            for candidate in unverified:
+                for k, required in original_required.items():
+                    self.param_soc_low_required[k].value = required
+                self.param_soc_low_required[candidate].value = 0.0
+                self.logger.info(
+                    "Testing below-minimum SOC recovery without battery %d's floor",
+                    candidate,
+                )
+                if solve_recovery_trial():
+                    accepted_relaxation = [candidate]
+                    break
+                if self.prob.status not in (cp.INFEASIBLE, cp.INFEASIBLE_INACCURATE):
+                    inconclusive_trial = True
+                    break
+
+            # If no single relaxation resolves the infeasibility, add floors to
+            # the relaxed set incrementally. The first feasible trial retains all
+            # other unverified batteries' original recovery requirements.
+            if accepted_relaxation is None and not inconclusive_trial and len(unverified) > 1:
+                for k, required in original_required.items():
+                    self.param_soc_low_required[k].value = required
+                cumulative_relaxation = []
+                for candidate in unverified:
+                    self.param_soc_low_required[candidate].value = 0.0
+                    cumulative_relaxation.append(candidate)
+                    # The first candidate alone was already tested above.
+                    if len(cumulative_relaxation) == 1:
+                        continue
+                    self.logger.info(
+                        "Testing below-minimum SOC recovery without batteries %s's floors",
+                        cumulative_relaxation,
+                    )
+                    if solve_recovery_trial():
+                        accepted_relaxation = cumulative_relaxation.copy()
+                        break
+                    if self.prob.status not in (cp.INFEASIBLE, cp.INFEASIBLE_INACCURATE):
+                        inconclusive_trial = True
+                        break
+
+            if accepted_relaxation is None:
+                # Do not leave parameters changed by a failed trial; the generic
+                # relaxed-model fallback below should retry with the original SOC
+                # requirements unless a feasible recovery trial was accepted.
+                for k, required in original_required.items():
+                    self.param_soc_low_required[k].value = required
+                if inconclusive_trial:
+                    self.prob._status = None
+            else:
+                for k in accepted_relaxation:
+                    self.logger.warning(
+                        f"Battery {k}: the main optimization is infeasible with its "
+                        "below-minimum SOC recovery requirement and a mandatory scalar "
+                        "load whose scheduling constraints are not represented by the "
+                        "recovery estimate; retrying without that minimum-SOC requirement."
+                    )
 
         # DP COP refinement. Self-triggering - corrects and re-solves only the
         # heat-pump tanks whose COP the static solve got wrong; a no-op when every
