@@ -2796,7 +2796,8 @@ class Optimization:
 
                 nominal_step_energy = nominal_power * self.time_step
                 exact_full_steps = (
-                    nominal_step_energy > 0.0
+                    semi_cont
+                    and nominal_step_energy > 0.0
                     and abs(
                         target_energy / nominal_step_energy
                         - round(target_energy / nominal_step_energy)
@@ -11566,6 +11567,11 @@ class Optimization:
                         )
                         self.param_soc_high_required[k].value = 0.0
 
+        # Batteries whose recovery feasibility cannot be represented by the
+        # auxiliary load model keep their hard SOC requirement for the main solve.
+        # If that solve is infeasible, retry once with only these floors relaxed.
+        soc_low_unverified_batteries = []
+
         # With grid charging disabled, recovery requirements share PV across
         # batteries and their availability windows. The allocation check uses the
         # same per-battery input-side limits as the solver and relaxes only the
@@ -11631,15 +11637,13 @@ class Optimization:
                     def_avail_list,
                 )
                 if scalar_load_requirements is None:
+                    soc_low_unverified_batteries.extend(individually_reachable)
                     for k in individually_reachable:
                         self.logger.warning(
                             f"Battery {k}: a mandatory scalar deferrable load has scheduling "
                             "constraints not represented by the PV recovery estimate; the "
-                            "minimum SOC is not enforced for it in this run."
+                            "main optimizer will check recovery feasibility."
                         )
-                        self.param_soc_low_required[k].value = 0.0
-                    individually_reachable = []
-                    shortfalls = np.asarray([], dtype=float)
                 else:
                     shortfalls = (
                         self._joint_pv_recovery_shortfalls(
@@ -11657,17 +11661,17 @@ class Optimization:
                         if individually_reachable
                         else np.asarray([], dtype=float)
                     )
-                for k, shortfall in zip(individually_reachable, shortfalls, strict=True):
-                    # HiGHS may leave a sub-centi-Wh residual around binary
-                    # recovery transitions; it is below meaningful SOC precision.
-                    if shortfall > 1e-2:
-                        self.logger.warning(
-                            f"Battery {k}: soc_init={soc_init_list[k]} is below soc_min and "
-                            "cannot recover jointly with the other low-SOC batteries "
-                            "using the available PV forecast; the minimum SOC is not "
-                            "enforced for it in this run."
-                        )
-                        self.param_soc_low_required[k].value = 0.0
+                    for k, shortfall in zip(individually_reachable, shortfalls, strict=True):
+                        # HiGHS may leave a sub-centi-Wh residual around binary
+                        # recovery transitions; it is below meaningful SOC precision.
+                        if shortfall > 1e-2:
+                            self.logger.warning(
+                                f"Battery {k}: soc_init={soc_init_list[k]} is below soc_min and "
+                                "cannot recover jointly with the other low-SOC batteries "
+                                "using the available PV forecast; the minimum SOC is not "
+                                "enforced for it in this run."
+                            )
+                            self.param_soc_low_required[k].value = 0.0
 
         # Update Window Mask Parameters for Deferrable Loads
         # This allows warm-starting even when time windows change
@@ -12235,6 +12239,13 @@ class Optimization:
                 # An active current-power pin is itself a mandatory t=0 load,
                 # even when the caller supplied no operating-time target.
                 self.param_load_active[k].value = 1.0
+                if not has_operating_requirement and k < len(self.param_window_masks):
+                    # With no energy target, the current-power pin is the only
+                    # required operation. Keep the profile active at t=0 for that
+                    # pin, but do not let prices schedule additional future load.
+                    pin_only_mask = np.zeros(n)
+                    pin_only_mask[0] = 1.0
+                    self.param_window_masks[k].value = pin_only_mask
             elif (has_operating_requirement or is_sequence) and not window_outside_horizon:
                 self.param_load_active[k].value = 1.0
             else:
@@ -12512,6 +12523,32 @@ class Optimization:
             # solve() raises, so a reused problem would republish the old plan as
             # Optimal. Mark the attempt as failed so the rescue path runs.
             self.prob._status = None
+
+        # The auxiliary PV estimate deliberately declines to model some scalar
+        # scheduling constraints. Keep their SOC requirements in the real problem
+        # first; only relax these floors and retry if the real solver proves that
+        # combination infeasible. This avoids discarding a feasible main schedule
+        # merely because its auxiliary feasibility model is incomplete.
+        if soc_low_unverified_batteries and self.prob.status in (
+            cp.INFEASIBLE,
+            cp.INFEASIBLE_INACCURATE,
+        ):
+            for k in soc_low_unverified_batteries:
+                self.param_soc_low_required[k].value = 0.0
+                self.logger.warning(
+                    f"Battery {k}: the main optimization is infeasible with its below-minimum "
+                    "SOC recovery requirement and a mandatory scalar load whose scheduling "
+                    "constraints are not represented by the recovery estimate; retrying "
+                    "without that minimum-SOC requirement."
+                )
+            try:
+                self.prob.solve(solver=selected_solver, warm_start=warm_start, **solver_opts)
+            except Exception as e:
+                self.logger.warning(
+                    f"Solver {selected_solver} failed while retrying without unverified "
+                    f"SOC recovery constraints: {e}"
+                )
+                self.prob._status = None
 
         # DP COP refinement. Self-triggering - corrects and re-solves only the
         # heat-pump tanks whose COP the static solve got wrong; a no-op when every
