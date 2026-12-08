@@ -182,4 +182,4 @@ def test_configuration_ui_handles_empty_load_peak_hour_periods_without_freezing(
     js = (UI_ROOT / "static" / "configuration_script.js").read_text(encoding="utf-8")
     assert "if (!Array.isArray(value))" in js
     assert "listViewRenderFailed = true" in js
-    assert "if (listViewRenderFailed)" in js
+    assert 'typeof listViewRenderFailed !== "undefined" && listViewRenderFailed' in js

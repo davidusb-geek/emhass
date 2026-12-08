@@ -1235,7 +1235,7 @@ async function saveConfiguration(param_definitions) {
 
   //if true, in list view
   if (Boolean(config_card.length)) {
-    if (listViewRenderFailed) {
+    if (typeof listViewRenderFailed !== "undefined" && listViewRenderFailed) {
       errorAlert(
         "Cannot save while the configuration form failed to render completely. Switch to YAML Box or Reset to Defaults first."
       );
