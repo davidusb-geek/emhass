@@ -181,5 +181,5 @@ def test_configuration_ui_handles_empty_load_peak_hour_periods_without_freezing(
     `for (let param of value)` and crash `window.onload` before button listeners are attached."""
     js = (UI_ROOT / "static" / "configuration_script.js").read_text(encoding="utf-8")
     assert "if (!Array.isArray(value))" in js
-    assert re.search(r"try\s*\{\s*loadConfigurationListView\(", js)
-    assert "each peak hour period must have both a start and an end time" in js
+    assert "listViewRenderFailed = true" in js
+    assert "if (listViewRenderFailed)" in js
