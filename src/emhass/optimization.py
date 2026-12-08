@@ -5467,7 +5467,7 @@ class Optimization:
         # this leaves each hybrid's remaining PV available for direct battery
         # charging after accounting for the DC input needed for its AC load.
         ac_backed_load = pv_only_ac + grid
-        ac_surplus = np.maximum(ac_backed_load - load, 0.0)
+        ac_surplus = np.minimum(pv_only_ac, np.maximum(ac_backed_load - load, 0.0))
         remaining_load = np.maximum(load - ac_backed_load, 0.0)
         direct_hybrid_dc = np.zeros(n)
         direct_hybrids.sort(key=lambda item: self._inverter_max_efficiency(item[0]), reverse=True)
