@@ -4015,6 +4015,32 @@ class TestRestHistoryEpochGrid(unittest.IsolatedAsyncioTestCase):
         pd.testing.assert_series_equal(staleness[0][1], expected_staleness[0][1])
         pd.testing.assert_index_equal(staleness[0][2], expected_staleness[0][2])
 
+    async def test_retained_margin_bucket_keeps_original_carried_marker(self):
+        day = pd.Timestamp("2026-02-20", tz="UTC")
+        bucket = pd.Timestamp("2026-02-19 23:30", tz="UTC")
+        rh = self._rh("30min")
+        payloads = {
+            (day.date(), self.LOAD): self._rows(
+                [
+                    ("2026-02-19T23:31:00+00:00", "100"),
+                    ("2026-02-19T23:40:00+00:00", "unavailable"),
+                    ("2026-02-20T00:10:00+00:00", "200"),
+                    ("2026-02-20T01:00:00+00:00", "300"),
+                ]
+            )
+        }
+
+        df = await self._get(
+            rh,
+            payloads,
+            days=pd.date_range(day, periods=1, freq="D"),
+            record_staleness=True,
+        )
+
+        self.assertEqual(df.loc[bucket, self.LOAD], 100.0)
+        self.assertIn(bucket, rh.marker_buckets[self.LOAD])
+        self.assertEqual(rh.bucket_row_count[self.LOAD].loc[bucket], 1)
+
     def _process(self, rows, day, is_last_day, freq="7min", **kwargs):
         rh = self._rh(freq)
         with time_machine.travel(self.NOW, tick=False):

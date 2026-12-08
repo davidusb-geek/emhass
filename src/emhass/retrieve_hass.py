@@ -1697,6 +1697,14 @@ class RetrieveHass:
             if carried_kept_position is not None and pd.isna(carried_state)
             else states
         )
+        staleness_states = states
+        if carried_kept_position is not None and pd.isna(carried_state):
+            clipped_marker = pd.Series(
+                [np.nan],
+                index=pd.DatetimeIndex([day_start], name=states.index.name),
+                name=var,
+            )
+            staleness_states = pd.concat([states, clipped_marker]).sort_index(kind="stable")
         # Weight only time within this requested day. The day-edge bucket is partial
         # when the step does not divide a day; adjacent day's half is merged later.
         core_frame, weighted_sum, valid_seconds = self._time_weighted_resample(
@@ -1759,7 +1767,9 @@ class RetrieveHass:
             )
             bucket_rows.append((weighted_sum, valid_seconds, numeric_source_buckets))
         if staleness is not None:
-            staleness.append(self._staleness_buckets(raw_states, metadata_states, df_tp.index, day))
+            staleness.append(
+                self._staleness_buckets(raw_states, staleness_states, df_tp.index, day)
+            )
         tail = self._tail_buckets(last_core_bucket, day, is_last_day)
         if unavailable is not None:
             # The bucket holding the day's last instant, which may end after midnight
