@@ -860,7 +860,10 @@ def test_no_grid_recovery_can_use_shared_pv_to_charge_hybrid_without_local_pv():
     "pv_source_curve",
     [None, [[1000, 1.0], [4000, 1.0]]],
 )
-def test_no_grid_recovery_allocates_shared_ac_by_each_chargers_efficiency(pv_source_curve):
+@pytest.mark.parametrize("charger_curve", [False, True])
+def test_no_grid_recovery_allocates_shared_ac_by_each_chargers_efficiency(
+    pv_source_curve, charger_curve
+):
     """Fleet PV cannot cover recovery gaps beyond the shared AC input budget."""
     opt = build_multi(
         n_inv=3,
@@ -869,6 +872,7 @@ def test_no_grid_recovery_allocates_shared_ac_by_each_chargers_efficiency(pv_sou
         cap_in=[0, 5000, 5000],
         eff_ac_dc=[1.0, 0.5, 1.0],
         curves_dc_ac=[pv_source_curve or [], [], []],
+        curves_ac_dc=[[], [], [[1000, 1.0], [4000, 1.0]] if charger_curve else []],
         optim_overrides={"set_nocharge_from_grid": True},
         plant_overrides={
             "battery_nominal_energy_capacity": [2000, 2000],

@@ -2874,7 +2874,26 @@ class Optimization:
             inverter_index: position * n_steps
             for position, inverter_index in enumerate(shared_gate_inverters)
         }
-        sequence_start = shared_gate_start + n_shared_gate_vars
+        shared_curve_layout = {}
+        shared_curve_u_offset = 0
+        shared_curve_binary_offset = 0
+        for inverter_index, (spec, _pv) in enumerate(shared_inverter_paths or []):
+            curve = spec["curve_ac_dc"] if exact_shared_inverter_bus else None
+            if curve is None:
+                continue
+            n_segments = len(curve[0]) - 1
+            shared_curve_layout[inverter_index] = {
+                "n_segments": n_segments,
+                "u_offset": shared_curve_u_offset,
+                "binary_offset": shared_curve_binary_offset,
+            }
+            shared_curve_u_offset += n_segments * n_steps
+            shared_curve_binary_offset += max(0, n_segments - 1) * n_steps
+        shared_curve_u_start = shared_gate_start + n_shared_gate_vars
+        n_shared_curve_u_vars = shared_curve_u_offset
+        shared_curve_binary_start = shared_curve_u_start + n_shared_curve_u_vars
+        n_shared_curve_binary_vars = shared_curve_binary_offset
+        sequence_start = shared_curve_binary_start + n_shared_curve_binary_vars
         sequence_var_indices = {}
         next_sequence_var = sequence_start
         for load_index, options in sequence_load_options:
@@ -3238,6 +3257,7 @@ class Optimization:
 
                     local_direct = []
                     ac_input_row = {}
+                    charger_dc_row = {}
                     for k in spec["batteries"]:
                         charge_offset = battery_charge_offsets.get(k)
                         direct_var = shared_direct_start + k * n_steps + t
@@ -3260,15 +3280,19 @@ class Optimization:
 
                         if charge_offset is not None:
                             charge_var = charge_offset + t
-                            eff_ac_dc = float(spec["eff_ac_dc"])
-                            if eff_ac_dc > 0:
-                                ac_input_row[charge_var] = 1.0 / eff_ac_dc
-                                ac_input_row[direct_var] = -1.0 / eff_ac_dc
+                            if spec["curve_ac_dc"] is None:
+                                eff_ac_dc = float(spec["eff_ac_dc"])
+                                if eff_ac_dc > 0:
+                                    ac_input_row[charge_var] = 1.0 / eff_ac_dc
+                                    ac_input_row[direct_var] = -1.0 / eff_ac_dc
+                                else:
+                                    add_row(
+                                        {charge_var: 1.0, direct_var: -1.0},
+                                        0.0,
+                                    )
                             else:
-                                add_row(
-                                    {charge_var: 1.0, direct_var: -1.0},
-                                    0.0,
-                                )
+                                charger_dc_row[charge_var] = 1.0
+                                charger_dc_row[direct_var] = -1.0
 
                         low_index = low_batteries.index(k) if k in low_batteries else None
                         support_index = (
@@ -3282,6 +3306,44 @@ class Optimization:
                     for direct_var in local_direct:
                         dc_source_row[direct_var] = 1.0
 
+                    charger_curve = spec["curve_ac_dc"]
+                    if charger_curve is not None:
+                        layout = shared_curve_layout[inverter_index]
+                        ac_points, dc_points = charger_curve
+                        ac_widths = np.diff(ac_points) * self.time_step
+                        dc_widths = np.diff(dc_points) * self.time_step
+                        curve_u_indices = []
+                        for segment in range(layout["n_segments"]):
+                            u_index = (
+                                shared_curve_u_start + layout["u_offset"] + segment * n_steps + t
+                            )
+                            curve_u_indices.append(u_index)
+                            charger_dc_row[u_index] = -float(dc_widths[segment])
+                            ac_input_row[u_index] = float(ac_widths[segment])
+                        add_equality(charger_dc_row, 0.0)
+                        if inverter_index in shared_gate_offsets:
+                            gate_var = shared_gate_start + shared_gate_offsets[inverter_index] + t
+                            if curve_u_indices:
+                                add_row(
+                                    {curve_u_indices[0]: 1.0, gate_var: 1.0},
+                                    1.0,
+                                )
+                        for segment in range(layout["n_segments"] - 1):
+                            binary_index = (
+                                shared_curve_binary_start
+                                + layout["binary_offset"]
+                                + segment * n_steps
+                                + t
+                            )
+                            add_row(
+                                {curve_u_indices[segment + 1]: 1.0, binary_index: -1.0},
+                                0.0,
+                            )
+                            add_row(
+                                {binary_index: 1.0, curve_u_indices[segment]: -1.0},
+                                0.0,
+                            )
+
                     if curved_pv_source:
                         ac_reach = float(self._inverter_ac_reach(spec, max(pv[t], 0.0)))
                         add_row({output_var: 1.0}, ac_reach * self.time_step)
@@ -3290,7 +3352,7 @@ class Optimization:
                         add_row(dc_source_row, pv_wh)
 
                     cap_in_wh = float(spec["cap_in"] * self.time_step)
-                    if spec["eff_ac_dc"] <= 0:
+                    if spec["curve_ac_dc"] is None and spec["eff_ac_dc"] <= 0:
                         add_row(ac_input_row, 0.0)
                     elif inverter_index in shared_gate_offsets:
                         gate_var = shared_gate_start + shared_gate_offsets[inverter_index] + t
@@ -3518,6 +3580,8 @@ class Optimization:
             )
             bounds.extend((0.0, None) for _ in range(n_shared_direct_vars))
             bounds.extend((0.0, 1.0) for _ in range(n_shared_gate_vars))
+            bounds.extend((0.0, 1.0) for _ in range(n_shared_curve_u_vars))
+            bounds.extend((0.0, 1.0) for _ in range(n_shared_curve_binary_vars))
         bounds.extend((0.0, 1.0) for _ in range(next_sequence_var - sequence_start))
         state_bounds = []
         for _i, k in enumerate(low_batteries):
@@ -3542,6 +3606,7 @@ class Optimization:
             has_derating
             or bool(sequence_var_indices)
             or n_inverter_curve_binary_vars > 0
+            or n_shared_curve_binary_vars > 0
             or n_low_recovered_vars > 0
         )
         objective = np.zeros(n_vars if use_milp else n_base_vars)
@@ -3569,6 +3634,9 @@ class Optimization:
             inverter_curve_binary_start : inverter_curve_binary_start + n_inverter_curve_binary_vars
         ] = 1
         integrality[shared_gate_start : shared_gate_start + n_shared_gate_vars] = 1
+        integrality[
+            shared_curve_binary_start : shared_curve_binary_start + n_shared_curve_binary_vars
+        ] = 1
         integrality[low_recovered_start:indicator_start] = 1
         integrality[indicator_start:] = 1
         slack_objective = np.zeros(n_vars)
@@ -5742,13 +5810,13 @@ class Optimization:
         ]
 
         if all(
-            spec["curve_ac_dc"] is None
-            and (spec["curve_dc_ac"] is None or spec["shape"] == "pv_only")
+            spec["curve_dc_ac"] is None or spec["shape"] == "pv_only"
             for spec in self.inverter_specs
         ):
             # The recovery MILP can allocate scalar-efficiency inverter paths
             # directly, including direct hybrid PV and its AC-bus surplus. A
-            # curve on a PV-only inverter is represented by its AC reach bound.
+            # curve on a PV-only inverter uses its AC reach bound, while a
+            # battery inverter's AC-to-DC curve is allocated in the shared LP.
             # Pass raw PV as a safe individual-reach upper bound; the joint
             # model applies conversion losses and shared inverter caps exactly.
             return (
