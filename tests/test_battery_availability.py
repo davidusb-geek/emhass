@@ -282,6 +282,40 @@ class TestBatteryAvailability(unittest.TestCase):
                 self.assertEqual(warned, not recoverable)
                 self.assertEqual(opt.param_soc_low_required[1].value, float(recoverable))
 
+    def test_no_grid_recovery_uses_derating_at_step_start_soc(self):
+        """Use full rate below the threshold and derated rate above it."""
+        for soc_init, soc_min, recoverable in ((0.05, 0.1, True), (0.11, 0.15, False)):
+            with self.subTest(soc_init=soc_init, soc_min=soc_min):
+                plant = {
+                    "battery_nominal_energy_capacity": 1000,
+                    "battery_charge_power_max": 200,
+                    "battery_discharge_power_max": 200,
+                    "battery_charge_efficiency": 1.0,
+                    "battery_discharge_efficiency": 1.0,
+                    "battery_minimum_state_of_charge": soc_min,
+                    "battery_maximum_state_of_charge": 0.9,
+                    "battery_target_state_of_charge": 0.5,
+                    "battery_charge_power_derating": [[0.1, 0.1]],
+                }
+                opt = build_optimization(
+                    optim_overrides={"set_nocharge_from_grid": True}, plant_overrides=plant
+                )
+
+                with mock.patch.object(opt.logger, "warning", wraps=opt.logger.warning) as warning:
+                    res = run_pv_scenario(
+                        opt,
+                        [200.0] + [0.0] * (N - 1),
+                        [0.0] * N,
+                        soc_init=soc_init,
+                        soc_final=soc_min,
+                    )
+
+                self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+                self.assertEqual(opt.param_soc_low_required[0].value, float(recoverable))
+                self.assertEqual(_warned(warning, "recover jointly"), not recoverable)
+                if recoverable:
+                    self.assertGreaterEqual(res["SOC_opt"].iloc[0], soc_min - 1e-4)
+
     def test_absent_ev_below_min_soc_stays_feasible(self):
         """An EV that is not connected at all, with soc_init below soc_min,
         must not make the LP infeasible (no recovery is possible)."""
