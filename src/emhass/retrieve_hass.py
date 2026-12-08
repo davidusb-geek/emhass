@@ -1599,7 +1599,7 @@ class RetrieveHass:
         ``unavailable`` collects the buckets where the sensor was unavailable or unknown.
         ``staleness`` collects the (last real state per bucket, real readings per
         bucket, marker buckets) triple described for ``record_staleness`` in
-        :meth:`get_data`. ``bucket_rows`` collects the (sum, number of numeric rows)
+        :meth:`get_data`. ``bucket_rows`` collects the (time-weighted sum, valid seconds)
         pair per bucket, to merge a bucket that holds rows from two days.
         """
         # Only the two columns read below: a frame of every key the rows carry would have
@@ -1672,28 +1672,53 @@ class RetrieveHass:
             counts[0] += int((values.isna() & ~no_reading).sum())
             counts[1] += int(values.notna().sum())
         df_tp = pd.DataFrame({var: values.to_numpy()}, index=changed)
-        states = df_tp[var].sort_index()
-        last_state = states.iloc[-1]
+        states = df_tp[var].sort_index(kind="stable")
+        day_end = day_start + pd.Timedelta(days=1)
+        window_states = states[(states.index >= day_start) & (states.index < day_end)]
+        if window_states.empty:
+            return None
+        last_state = window_states.iloc[-1]
         raw_states = df_tp[var] if staleness is not None else None
-        # Every day on one grid anchored on the epoch. With a step that divides a day
-        # these are the buckets from each day's own midnight; with one that does not,
-        # the bucket across midnight gets rows from both days and is merged later.
-        resampler = df_tp.resample(self.freq, origin="epoch")
+        # Weight only time within this requested day. The day-edge bucket is partial
+        # when the step does not divide a day; adjacent day's half is merged later.
+        core_frame, weighted_sum, valid_seconds = self._time_weighted_resample(
+            window_states, day_start, day_end
+        )
+        # Preserve the existing one-hour request margin outside the requested day.
+        # Those complete outside buckets remain available to callers, but they do
+        # not participate in the within-day or cross-midnight weighted totals.
+        outside_rows = (states.index < day_start) | (states.index >= day_end)
+        df_tp = core_frame
+        if outside_rows.any():
+            margin_states = states[
+                (states.index >= day_start - _REPLY_TIME_MARGIN)
+                & (states.index <= day_end + _REPLY_TIME_MARGIN)
+            ]
+            margin_frame, _, _ = self._time_weighted_resample(
+                margin_states,
+                day_start - _REPLY_TIME_MARGIN,
+                day_end + _REPLY_TIME_MARGIN + self.freq,
+            )
+            outside_day = (margin_frame.index + self.freq <= day_start) | (
+                margin_frame.index >= day_end
+            )
+            df_tp = core_frame.combine_first(margin_frame.loc[outside_day])
+        last_core_bucket = core_frame.index[-1]
         if bucket_rows is not None:
-            bucket_rows.append((resampler[var].sum(), resampler[var].count()))
-        df_tp = resampler.mean()
+            bucket_rows.append((weighted_sum, valid_seconds))
         if staleness is not None:
             staleness.append(self._staleness_buckets(raw_states, states, df_tp.index, day))
-        tail = self._tail_buckets(df_tp.index[-1], day, is_last_day)
+        tail = self._tail_buckets(last_core_bucket, day, is_last_day)
         if unavailable is not None:
             # The bucket holding the day's last instant, which may end after midnight
             day_end = (self._as_utc(day) + pd.Timedelta(days=1)).ceil(self.freq) - self.freq
             after = (
                 tail
                 if is_last_day
-                else pd.date_range(df_tp.index[-1] + self.freq, day_end, freq=self.freq)
+                else pd.date_range(last_core_bucket + self.freq, day_end, freq=self.freq)
             )
-            unavailable.append(self._unavailable_buckets(states, df_tp[var], after))
+            row_means = states.resample(self.freq, origin="epoch").mean()
+            unavailable.append(self._unavailable_buckets(states, row_means, after))
         if not hold_unchanged_tail or pd.isna(last_state) or tail.empty:
             return df_tp
         self.logger.info(
@@ -1701,6 +1726,69 @@ class RetrieveHass:
             "recorded change: the history cannot show whether the sensor is still reporting."
         )
         return pd.concat([df_tp, pd.DataFrame({var: last_state}, index=tail)])
+
+    def _time_weighted_resample(
+        self, states: pd.Series, day_start: pd.Timestamp, day_end: pd.Timestamp
+    ) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
+        """Average each observed bucket by how long its numeric state held.
+
+        A bucket with no history rows remains NaN. Inside an observed bucket the
+        preceding state contributes only up to its first row; markers end that
+        state's interval and never contribute duration themselves.
+        """
+        if states.empty:
+            empty = pd.Series(dtype=float, index=pd.DatetimeIndex([], tz="UTC"))
+            return pd.DataFrame({states.name: empty}), empty, empty
+
+        states = states.sort_index(kind="stable")
+        # Keep the complete regular grid, including empty buckets between rows.
+        bucket_index = states.resample(self.freq, origin="epoch").size().index
+        timestamps = states.index.as_unit("ns").asi8
+        values = states.to_numpy(dtype=float)
+        step_ns = self.freq.value
+        bucket_ns = (timestamps // step_ns) * step_ns
+        occupied, group_ids = np.unique(bucket_ns, return_inverse=True)
+
+        next_same_bucket = np.r_[bucket_ns[1:] == bucket_ns[:-1], False]
+        interval_end = np.where(
+            next_same_bucket,
+            np.r_[timestamps[1:], timestamps[-1]],
+            np.minimum(occupied[group_ids] + step_ns, day_end.value),
+        )
+        interval_duration = np.maximum(interval_end - timestamps, 0) / 1e9
+        numeric = np.isfinite(values) & (interval_duration > 0)
+        sums = np.bincount(
+            group_ids,
+            weights=np.where(numeric, values * interval_duration, 0.0),
+            minlength=len(occupied),
+        )
+        seconds = np.bincount(
+            group_ids,
+            weights=np.where(numeric, interval_duration, 0.0),
+            minlength=len(occupied),
+        )
+
+        # Each occupied bucket can inherit the state that was already in force at
+        # its start, but only across this bucket's prefix. Empty buckets stay empty.
+        first_positions = np.searchsorted(timestamps, occupied, side="left")
+        previous_positions = first_positions - 1
+        has_previous = previous_positions >= 0
+        previous_values = np.full(len(occupied), np.nan, dtype=float)
+        previous_values[has_previous] = values[previous_positions[has_previous]]
+        prefix_start = np.maximum(occupied, day_start.value)
+        prefix_end = timestamps[first_positions]
+        prefix_duration = np.maximum(prefix_end - prefix_start, 0) / 1e9
+        prefix_numeric = np.isfinite(previous_values) & (prefix_duration > 0)
+        sums += np.where(prefix_numeric, previous_values * prefix_duration, 0.0)
+        seconds += np.where(prefix_numeric, prefix_duration, 0.0)
+
+        occupied_index = pd.to_datetime(occupied, utc=True)
+        weighted_sum = pd.Series(sums, index=occupied_index, name=states.name)
+        valid_seconds = pd.Series(seconds, index=occupied_index, name=states.name)
+        bucket_mean = (weighted_sum / valid_seconds.where(valid_seconds > 0)).reindex(bucket_index)
+        weighted_sum = weighted_sum.reindex(bucket_index, fill_value=0.0)
+        valid_seconds = valid_seconds.reindex(bucket_index, fill_value=0.0)
+        return bucket_mean.to_frame(), weighted_sum, valid_seconds
 
     @staticmethod
     def _as_utc(day: pd.Timestamp) -> pd.Timestamp:
@@ -1916,7 +2004,7 @@ class RetrieveHass:
 
         With a time step that does not divide a day, the bucket across midnight is
         resampled once from each day's rows, so ``df_final`` holds it twice. Each
-        sensor's value there becomes the mean of all the bucket's numeric rows. A
+        sensor's value there becomes the mean weighted by valid time from both halves. A
         bucket listed as unavailable from one day's side is dropped from the list
         when the other day has a reading in it.
         """
@@ -1926,10 +2014,10 @@ class RetrieveHass:
             merged = self.df_final[~duplicated].copy()
             for var, parts in bucket_rows_by_var.items():
                 sums = pd.concat([total for total, _ in parts])
-                counts = pd.concat([rows for _, rows in parts])
+                seconds = pd.concat([duration for _, duration in parts])
                 sums = sums[sums.index.isin(straddling)].groupby(level=0).sum()
-                counts = counts[counts.index.isin(straddling)].groupby(level=0).sum()
-                merged.loc[counts.index, var] = sums / counts.where(counts > 0)
+                seconds = seconds[seconds.index.isin(straddling)].groupby(level=0).sum()
+                merged.loc[seconds.index, var] = sums / seconds.where(seconds > 0)
             self.df_final = merged
         for var, buckets in list(self.unavailable_buckets.items()):
             if var in self.df_final.columns:

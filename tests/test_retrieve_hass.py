@@ -3709,9 +3709,9 @@ class TestRestHistoryEpochGrid(unittest.IsolatedAsyncioTestCase):
                 expected = utils.set_df_index_freq(pd.concat(days, axis=0))
                 pd.testing.assert_frame_equal(df, expected)
 
-    async def test_the_bucket_across_midnight_is_the_mean_of_all_its_rows(self):
-        """Each day's half of the straddling bucket is weighted by its rows; a sensor with
-        rows on one side only keeps that side's mean."""
+    async def test_the_bucket_across_midnight_is_weighted_by_held_time(self):
+        """Each day's half of the straddling bucket contributes its valid held time; a
+        sensor with rows on one side only keeps that side's weighted mean."""
         rh = self._rh("7min")
         days = self.DAYS[:2]
         midnight = days[1]
@@ -3742,9 +3742,11 @@ class TestRestHistoryEpochGrid(unittest.IsolatedAsyncioTestCase):
         }
         df = await self._get(rh, payloads, days=days)
         self.assertTrue(df.index.is_unique)
-        # (100 + 200 + 300 + 600) / 4, not day 1's half alone (200) or the halves' mean (400)
-        self.assertEqual(df[self.LOAD].get(straddle), 300.0)
-        self.assertEqual(df[self.PV].get(straddle), 15.0)
+        # Across the seven-minute bucket: 50 W for 30 s, 100 W for 90 s, 200 W
+        # for 90 s, 300 W for 30 s, then 600 W for the three minutes after midnight.
+        self.assertAlmostEqual(df[self.LOAD].get(straddle), 2425.0 / 7.0)
+        # Day 1 contributes 10 W for one minute and 20 W for the remaining two.
+        self.assertAlmostEqual(df[self.PV].get(straddle), 50.0 / 3.0)
 
     async def test_staleness_at_the_bucket_across_midnight(self):
         """The later real reading is the bucket's last state and the readings add up; the
@@ -3827,6 +3829,52 @@ class TestRestHistoryEpochGrid(unittest.IsolatedAsyncioTestCase):
                 **kwargs,
             )
         return rh, frame
+
+    async def test_rest_change_only_rows_are_weighted_by_the_time_each_state_held(self):
+        day = pd.Timestamp("2026-02-19", tz="UTC")
+        rows = [(day + pd.Timedelta(seconds=second), "3000") for second in range(0, 600, 5)]
+        rows.extend(
+            [
+                (day + pd.Timedelta(minutes=10), "0"),
+                (day + pd.Timedelta(hours=1), "500"),
+            ]
+        )
+        rh = self._rh("30min")
+        frame = await self._get(
+            rh,
+            {(day.date(), self.LOAD): self._rows((at.isoformat(), value) for at, value in rows)},
+            days=pd.date_range(day, periods=1, freq="D"),
+        )
+
+        bucket = day
+        self.assertEqual(frame.index.freq, rh.freq)
+        # 3000 W held for ten minutes and 0 W held for the remaining twenty.
+        self.assertEqual(frame.loc[bucket, self.LOAD], 1000.0)
+        # The row at 01:00 makes the intervening bucket visible, but a carried state
+        # does not turn an otherwise empty bucket into a reading.
+        self.assertTrue(np.isnan(frame.loc[bucket + pd.Timedelta(minutes=30), self.LOAD]))
+
+    def test_markers_end_weighting_and_empty_buckets_stay_nan(self):
+        day = pd.Timestamp("2026-02-19", tz="UTC")
+        rows = [
+            (day, "100"),
+            (day + pd.Timedelta(minutes=10), "200"),
+            (day + pd.Timedelta(minutes=20), "unknown"),
+            (day + pd.Timedelta(minutes=25), "400"),
+            (day + pd.Timedelta(hours=1), "unavailable"),
+            (day + pd.Timedelta(hours=2, minutes=10), "700"),
+        ]
+        _, frame = self._process(
+            [(at.isoformat(), value) for at, value in rows], day.date(), False, freq="30min"
+        )
+
+        self.assertEqual(frame.loc[day, self.LOAD], 200.0)
+        self.assertTrue(np.isnan(frame.loc[day + pd.Timedelta(minutes=30), self.LOAD]))
+        self.assertTrue(np.isnan(frame.loc[day + pd.Timedelta(hours=1), self.LOAD]))
+        self.assertTrue(np.isnan(frame.loc[day + pd.Timedelta(hours=1, minutes=30), self.LOAD]))
+        # unavailable ends the last known numeric state; the late row alone weights
+        # its occupied bucket.
+        self.assertEqual(frame.loc[day + pd.Timedelta(hours=2), self.LOAD], 700.0)
 
     def test_tail_hold_when_the_first_bucket_starts_before_midnight(self):
         """The last day's only row is the state HA carries in at midnight, which sits in
