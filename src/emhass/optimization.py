@@ -2666,6 +2666,61 @@ class Optimization:
             low = max(low - drop_max, floor_wh)
         return reach
 
+    def _no_grid_sequence_load_options(
+        self,
+        def_start_timestep: list,
+        def_end_timestep: list,
+        def_avail_list: list | None,
+    ) -> list[tuple[int, np.ndarray]]:
+        """Return the feasible placements of mandatory sequence loads.
+
+        Sequence loads are mandatory unless a max-cost setting makes an
+        unstarted load optional. Their placement binaries are included in the
+        PV recovery check so a pinned load cannot be mistaken for chargeable
+        surplus.
+        """
+        result = []
+        n = self.num_timesteps
+        nominal_powers = self.optim_conf.get("nominal_power_of_deferrable_loads", [])
+        max_costs = self.optim_conf.get("deferrable_load_max_cost") or []
+        for k, power in enumerate(nominal_powers):
+            if not isinstance(power, list):
+                continue
+            running = bool(self.param_def_current_state[k].value)
+            if not running and k < len(max_costs) and max_costs[k] > 0:
+                continue
+            options = self._sequence_placements(k, n)
+            elapsed = int(self.param_current_operating_timesteps[k].value)
+            sequence_length = min(max(0, len(power) - elapsed), n)
+            start, end, _ = self.validate_def_timewindow(
+                def_start_timestep[k],
+                def_end_timestep[k],
+                sequence_length,
+                n,
+                is_sequence=True,
+            )
+            raw_start, raw_end = def_start_timestep[k], def_end_timestep[k]
+            configured = (raw_start > 0 or raw_end > 0) and raw_start <= raw_end
+            effective_size = max(0, min(n, raw_end) - max(0, raw_start))
+            allowed = np.zeros(n, dtype=bool)
+            if end > start:
+                allowed[start:end] = True
+            elif not (configured and effective_size <= 0):
+                allowed[:] = True
+            availability = (
+                np.asarray(def_avail_list[k], dtype=float)
+                if def_avail_list is not None
+                else np.ones(n)
+            )
+            feasible = [
+                row
+                for row in options
+                if np.all(allowed[row > 0]) and np.all(availability[row > 0] >= 1.0)
+            ]
+            if feasible:
+                result.append((k, np.asarray(feasible, dtype=float)))
+        return result
+
     def _joint_pv_recovery_shortfalls(
         self,
         low_batteries: list[int],
@@ -2673,6 +2728,7 @@ class Optimization:
         batt_conf: dict,
         soc_init: list[float],
         pv_power: np.ndarray,
+        sequence_load_options: list[tuple[int, np.ndarray]] | None = None,
     ) -> np.ndarray:
         """Minimize recovery shortfalls under PV, load, and battery limits.
 
@@ -2688,6 +2744,16 @@ class Optimization:
 
         n_batteries = len(low_batteries)
         n_steps = self.num_timesteps
+        solve_started = time.perf_counter()
+        timeout = utils.bounded_solver_option(
+            "lp_solver_timeout", self.optim_conf.get("lp_solver_timeout", 180), 180, self.logger
+        )
+        deadline = solve_started + float(timeout)
+
+        def remaining_time() -> float:
+            return max(0.01, deadline - time.perf_counter())
+
+        sequence_load_options = sequence_load_options or []
         n_charge_vars = n_batteries * n_steps
         n_slack_vars = n_batteries
         derating_tables = [batt_conf["charge_derating"][k] or () for k in low_batteries]
@@ -2745,7 +2811,18 @@ class Optimization:
         n_grid_vars = n_steps if joint_load_balance else 0
         inverter_start = grid_start + n_grid_vars
         n_inverter_vars = n_steps if joint_hybrid_balance else 0
-        indicator_start = inverter_start + n_inverter_vars
+        sequence_start = inverter_start + n_inverter_vars
+        sequence_var_indices = {}
+        next_sequence_var = sequence_start
+        for load_index, options in sequence_load_options:
+            if len(options) > 1:
+                sequence_var_indices[load_index] = list(
+                    range(next_sequence_var, next_sequence_var + len(options))
+                )
+                next_sequence_var += len(options)
+        state_start = next_sequence_var
+        n_state_vars = n_batteries * (n_steps + 1)
+        indicator_start = state_start + n_state_vars
         n_base_vars = indicator_start
         support_bounds = [
             (0.0, float(support_power_caps[k][t] * self.time_step))
@@ -2755,6 +2832,10 @@ class Optimization:
 
         pv_available = np.maximum(np.asarray(pv_power[:n_steps], dtype=float), 0.0)
         load_power = np.maximum(np.asarray(self.param_load_forecast.value, dtype=float), 0.0)
+        fixed_sequence_load = np.zeros(n_steps)
+        for _load_index, options in sequence_load_options:
+            if len(options) == 1:
+                fixed_sequence_load += options[0]
         grid_import_limit = np.zeros(n_steps)
         inverter_dc_efficiency = 1.0
         inverter_dc_power_cap = 0.0
@@ -2806,17 +2887,55 @@ class Optimization:
                     values.append(value)
             row_upper.append(upper)
 
+        def add_equality(coefficients: dict[int, float], value: float) -> None:
+            add_row(coefficients, value)
+            add_row({col: -coef for col, coef in coefficients.items()}, -value)
+
         # Shared PV input limit and each battery's stored-energy requirement.
         for t in range(n_steps):
+            pv_row = {i * n_steps + t: 1.0 for i in range(n_batteries)}
+            if not joint_load_balance:
+                for load_index, options in sequence_load_options:
+                    indices = sequence_var_indices.get(load_index)
+                    if indices is not None:
+                        for index, option in zip(indices, options, strict=True):
+                            pv_row[index] = float(option[t] * self.time_step)
             add_row(
-                {i * n_steps + t: 1.0 for i in range(n_batteries)},
-                float(pv_available[t] * self.time_step),
+                pv_row,
+                float(
+                    (pv_available[t] - (0.0 if joint_load_balance else fixed_sequence_load[t]))
+                    * self.time_step
+                ),
             )
         for i, k in enumerate(low_batteries):
             eff = float(batt_conf["eff_chg"][k])
             coefficients = {i * n_steps + t: -eff for t in range(n_steps)}
             coefficients[n_charge_vars + i] = -1.0
             add_row(coefficients, -float(low_gaps[k]))
+
+        # Track each low battery's stored energy through the horizon. The
+        # recurrence keeps SOC threshold rows linear in horizon length instead
+        # of rebuilding a dense prefix sum for every timestep.
+        for i, k in enumerate(low_batteries):
+            state_offset = state_start + i * (n_steps + 1)
+            eff = float(batt_conf["eff_chg"][k])
+            add_equality({state_offset: 1.0}, float(soc_init[k]) * float(batt_conf["cap"][k]))
+            for t in range(n_steps):
+                add_equality(
+                    {
+                        state_offset + t + 1: 1.0,
+                        state_offset + t: -1.0,
+                        i * n_steps + t: -eff,
+                    },
+                    0.0,
+                )
+
+        # Mandatory sequence choices are exact one-of-placement decisions.
+        for load_index, _options in sequence_load_options:
+            indices = sequence_var_indices.get(load_index)
+            if indices is not None:
+                add_row(dict.fromkeys(indices, 1.0), 1.0)
+                add_row(dict.fromkeys(indices, -1.0), -1.0)
 
         # Above-minimum batteries can discharge to serve household load, subject
         # to their power availability and aggregate stored-energy budgets.
@@ -2829,12 +2948,19 @@ class Optimization:
         if joint_ac_balance:
             for t in range(n_steps):
                 coefficients = {i * n_steps + t: 1.0 for i in range(n_batteries)}
+                for load_index, options in sequence_load_options:
+                    indices = sequence_var_indices.get(load_index)
+                    if indices is not None:
+                        for index, option in zip(indices, options, strict=True):
+                            coefficients[index] = float(option[t] * self.time_step)
                 for j in range(len(support_batteries)):
                     coefficients[support_start + j * n_steps + t] = -1.0
                 coefficients[grid_start + t] = -1.0
                 add_row(
                     coefficients,
-                    float((pv_available[t] - load_power[t]) * self.time_step),
+                    float(
+                        (pv_available[t] - load_power[t] - fixed_sequence_load[t]) * self.time_step
+                    ),
                 )
         elif joint_hybrid_balance:
             for t in range(n_steps):
@@ -2847,13 +2973,85 @@ class Optimization:
                 # AC bus: inverter output and grid import supply household load.
                 add_row(
                     {
-                        grid_start + t: -1.0,
-                        inverter_start + t: -inverter_dc_efficiency,
+                        **{grid_start + t: -1.0, inverter_start + t: -inverter_dc_efficiency},
+                        **{
+                            index: float(option[t] * self.time_step)
+                            for load_index, options in sequence_load_options
+                            for indices in [sequence_var_indices.get(load_index)]
+                            if indices is not None
+                            for index, option in zip(indices, options, strict=True)
+                        },
                     },
-                    -float(load_power[t] * self.time_step),
+                    -float((load_power[t] + fixed_sequence_load[t]) * self.time_step),
                 )
 
+        # A shared deferrable-load group can also cap battery charge power.
+        # Include both battery terms and any mandatory sequence load that is
+        # scheduled by this recovery feasibility model.
+        for group in self.optim_conf.get("deferrable_load_groups") or []:
+            max_power = group.get("max_power")
+            if max_power is None:
+                continue
+            limits = np.asarray(max_power, dtype=float).ravel()
+            if limits.size == 1:
+                limits = np.full(n_steps, limits[0])
+            elif limits.size >= n_steps:
+                limits = limits[:n_steps]
+            else:
+                continue
+            weights = group.get("weights") or {}
+            members = [utils.parse_deferrable_group_member(name) for name in group["names"]]
+            fixed_group_load = np.zeros(n_steps)
+            for name, (kind, index) in zip(group["names"], members, strict=True):
+                if kind == "deferrable":
+                    weight = float(weights.get(name, 1))
+                    for load_index, options in sequence_load_options:
+                        if load_index != index:
+                            continue
+                        if len(options) == 1:
+                            fixed_group_load += weight * options[0]
+            for t in range(n_steps):
+                coefficients = {}
+                for name, (kind, index) in zip(group["names"], members, strict=True):
+                    battery_weight = weights.get(name) or {}
+                    if kind == "battery":
+                        charge_weight = float(battery_weight.get("charge", 1))
+                        discharge_weight = float(battery_weight.get("discharge", 0))
+                        if index in low_batteries:
+                            coefficients[low_batteries.index(index) * n_steps + t] = charge_weight
+                        if index in support_batteries:
+                            coefficients[
+                                support_start + support_batteries.index(index) * n_steps + t
+                            ] = discharge_weight
+                    elif index in sequence_var_indices:
+                        weight = float(weights.get(name, 1))
+                        options = next(opts for li, opts in sequence_load_options if li == index)
+                        for var_index, option in zip(
+                            sequence_var_indices[index], options, strict=True
+                        ):
+                            coefficients[var_index] = weight * float(option[t] * self.time_step)
+                if np.isfinite(limits[t]):
+                    add_row(
+                        coefficients,
+                        float((limits[t] - fixed_group_load[t]) * self.time_step),
+                    )
+
         if self.optim_conf.get("set_battery_dynamic", False):
+            for i, k in enumerate(low_batteries):
+                max_charge = float(batt_conf["charge_power_max"][k])
+                ramp_up = self.time_step * self.optim_conf["battery_dynamic_max"] * max_charge
+                ramp_down = self.time_step * self.optim_conf["battery_dynamic_min"] * max_charge
+                for t in range(n_steps - 1):
+                    current = i * n_steps + t
+                    next_step = current + 1
+                    add_row(
+                        {current: 1.0, next_step: -1.0},
+                        ramp_up * self.time_step,
+                    )
+                    add_row(
+                        {next_step: 1.0, current: -1.0},
+                        -ramp_down * self.time_step,
+                    )
             for j, k in enumerate(support_batteries):
                 max_discharge = float(self.param_battery_discharge_power_max[k].value)
                 ramp_up = (
@@ -2903,17 +3101,9 @@ class Optimization:
                 for threshold_index, (threshold, _power_fraction) in enumerate(table):
                     indicator = table_start + threshold_index * n_steps + t
                     threshold_wh = float(threshold) * cap
-                    previous_charge = {i * n_steps + previous_t: -eff for previous_t in range(t)}
-                    add_row(
-                        {**previous_charge, indicator: cap},
-                        init_wh - threshold_wh + cap,
-                    )
-                    previous_charge = {i * n_steps + previous_t: eff for previous_t in range(t)}
-                    previous_charge[indicator] = -cap
-                    add_row(
-                        previous_charge,
-                        threshold_wh - recovery_margin - init_wh,
-                    )
+                    state = state_start + i * (n_steps + 1) + t
+                    add_row({state: -1.0, indicator: cap}, -threshold_wh + cap)
+                    add_row({state: 1.0, indicator: -cap}, threshold_wh - recovery_margin)
             next_indicator += len(table) * n_steps
 
         matrix = coo_matrix(
@@ -2928,27 +3118,38 @@ class Optimization:
             bounds.extend(
                 (0.0, float(inverter_dc_power_cap * self.time_step)) for _ in range(n_steps)
             )
+        bounds.extend((0.0, 1.0) for _ in range(next_sequence_var - sequence_start))
+        state_bounds = []
+        for _i, k in enumerate(low_batteries):
+            cap = float(batt_conf["cap"][k])
+            init_wh = float(soc_init[k]) * cap
+            state_bounds.append((init_wh, init_wh))
+            state_bounds.extend((0.0, cap) for _ in range(n_steps))
+        bounds.extend(state_bounds)
+        bounds.extend((0.0, 1.0) for _ in range(n_indicators))
 
-        if not has_derating:
-            objective = np.zeros(n_base_vars)
-            objective[n_charge_vars:support_start] = 1.0
+        use_milp = has_derating or bool(sequence_var_indices)
+        objective = np.zeros(n_vars if use_milp else n_base_vars)
+        objective[n_charge_vars:support_start] = 1.0
+        if not use_milp:
             result = linprog(
                 objective,
                 A_ub=matrix,
                 b_ub=np.asarray(row_upper),
                 bounds=bounds,
                 method="highs",
+                options={"time_limit": remaining_time()},
             )
-            if not result.success:
+            if not result.success or result.x is None:
                 return np.asarray([low_gaps[k] for k in low_batteries], dtype=float)
             return np.maximum(result.x[n_charge_vars:support_start], 0.0)
 
-        bounds.extend([(0.0, 1.0)] * n_indicators)
         variable_bounds = Bounds(
             np.asarray([lower for lower, _ in bounds]),
             np.asarray([np.inf if upper is None else upper for _, upper in bounds]),
         )
         integrality = np.zeros(n_vars, dtype=int)
+        integrality[sequence_start:state_start] = 1
         integrality[indicator_start:] = 1
         slack_objective = np.zeros(n_vars)
         slack_objective[n_charge_vars:support_start] = 1.0
@@ -2960,10 +3161,12 @@ class Optimization:
             integrality=integrality,
             bounds=variable_bounds,
             constraints=constraints,
-            options={"mip_rel_gap": 0.0},
+            options={"mip_rel_gap": 0.0, "time_limit": remaining_time()},
         )
         if not slack_result.success or slack_result.x is None:
-            return np.asarray([low_gaps[k] for k in low_batteries], dtype=float)
+            if slack_result.x is None:
+                return np.asarray([low_gaps[k] for k in low_batteries], dtype=float)
+            return np.maximum(slack_result.x[n_charge_vars:support_start], 0.0)
 
         # Among minimum-shortfall solutions, minimize charge input to avoid
         # moving later steps into a lower derating band unnecessarily.
@@ -2986,10 +3189,10 @@ class Optimization:
             integrality=integrality,
             bounds=variable_bounds,
             constraints=secondary_constraints,
-            options={"mip_rel_gap": 0.0},
+            options={"mip_rel_gap": 0.0, "time_limit": remaining_time()},
         )
         if not input_result.success or input_result.x is None:
-            return np.asarray([low_gaps[k] for k in low_batteries], dtype=float)
+            return np.maximum(slack_result.x[n_charge_vars:support_start], 0.0)
         return np.maximum(input_result.x[n_charge_vars:support_start], 0.0)
 
     def _normalize_soc_arg(
@@ -10086,6 +10289,21 @@ class Optimization:
         # [None, 0] instead of [0, 0], causing TypeError in validate_def_timewindow.
         def_start_timestep = [s if s is not None else 0 for s in def_start_timestep]
         def_end_timestep = [e if e is not None else 0 for e in def_end_timestep]
+        def_avail_list = None
+        if def_availability is not None:
+            def_avail_list = self._normalize_availability(
+                def_availability,
+                self.num_timesteps,
+                num_deferrable_loads,
+                "def_availability",
+                "number_of_deferrable_loads",
+            )
+
+        # These runtime states are also needed by the pre-solve recovery check
+        # when it builds the placements of a currently running sequence load.
+        self._update_def_current_state_params(num_deferrable_loads)
+        self._update_def_current_power_params(num_deferrable_loads)
+        self._update_def_current_operating_timesteps_params(num_deferrable_loads)
 
         # Above one inverter each inverter gets its own PV series, and the aggregate
         # the rest of this method uses is rebuilt from them (#1150).
@@ -10319,22 +10537,8 @@ class Optimization:
                         np.maximum(pv_power + grid_import_limit - load_power, 0.0),
                     )
                 low_gaps = {k: float(self.param_soc_low_gap[k].value) for k in low_batteries}
-                shortfalls = self._joint_pv_recovery_shortfalls(
-                    low_batteries, low_gaps, batt_conf, soc_init_list, pv_power
-                )
-                for k, shortfall in zip(low_batteries, shortfalls, strict=True):
-                    if shortfall > 1e-3:
-                        self.logger.warning(
-                            f"Battery {k}: soc_init={soc_init_list[k]} is below soc_min and "
-                            "cannot recover jointly with the other low-SOC batteries "
-                            "using the available PV forecast; the minimum SOC is not "
-                            "enforced for it in this run."
-                        )
-                        self.param_soc_low_required[k].value = 0.0
-
+                individually_reachable = []
                 for k in low_batteries:
-                    if self.param_soc_low_required[k].value == 0.0:
-                        continue
                     avail_k = (
                         avail_list[k]
                         if avail_list is not None
@@ -10360,21 +10564,39 @@ class Optimization:
                             "this run."
                         )
                         self.param_soc_low_required[k].value = 0.0
+                    else:
+                        individually_reachable.append(k)
+
+                sequence_load_options = self._no_grid_sequence_load_options(
+                    def_start_timestep, def_end_timestep, def_avail_list
+                )
+                shortfalls = (
+                    self._joint_pv_recovery_shortfalls(
+                        individually_reachable,
+                        low_gaps,
+                        batt_conf,
+                        soc_init_list,
+                        pv_power,
+                        sequence_load_options,
+                    )
+                    if individually_reachable
+                    else np.asarray([], dtype=float)
+                )
+                for k, shortfall in zip(individually_reachable, shortfalls, strict=True):
+                    if shortfall > 1e-3:
+                        self.logger.warning(
+                            f"Battery {k}: soc_init={soc_init_list[k]} is below soc_min and "
+                            "cannot recover jointly with the other low-SOC batteries "
+                            "using the available PV forecast; the minimum SOC is not "
+                            "enforced for it in this run."
+                        )
+                        self.param_soc_low_required[k].value = 0.0
 
         # Update Window Mask Parameters for Deferrable Loads
         # This allows warm-starting even when time windows change
         n = len(p_pv)
         # Per-load availability (def_availability), validated before any
         # parameter is written; applied after the mask-widening steps below.
-        def_avail_list = None
-        if def_availability is not None:
-            def_avail_list = self._normalize_availability(
-                def_availability,
-                n,
-                num_deferrable_loads,
-                "def_availability",
-                "number_of_deferrable_loads",
-            )
         # Track which loads have a configured-but-empty window so we can
         # also deactivate their binary vars and energy constraints below.
         # An empty window means the user's [start, end] is entirely outside
