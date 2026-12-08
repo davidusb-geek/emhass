@@ -1681,16 +1681,22 @@ class RetrieveHass:
         if window_states.empty and carried_state is None:
             return None
         last_state = window_states.iloc[-1] if not window_states.empty else np.nan
-        raw_states = df_tp[var] if staleness is not None else None
-        if raw_states is not None and carried_kept_position is not None:
+        clipped_states = df_tp[var]
+        if carried_kept_position is not None:
             order = np.r_[
                 carried_kept_position, np.delete(np.arange(len(values)), carried_kept_position)
             ]
             raw_index = changed[order].tolist()
             raw_index[0] = day_start
-            raw_states = pd.Series(
+            clipped_states = pd.Series(
                 values.iloc[order].to_numpy(), index=pd.DatetimeIndex(raw_index), name=var
             )
+        raw_states = clipped_states if staleness is not None else None
+        metadata_states = (
+            clipped_states.sort_index(kind="stable")
+            if carried_kept_position is not None and pd.isna(carried_state)
+            else states
+        )
         # Weight only time within this requested day. The day-edge bucket is partial
         # when the step does not divide a day; adjacent day's half is merged later.
         core_frame, weighted_sum, valid_seconds = self._time_weighted_resample(
@@ -1753,7 +1759,7 @@ class RetrieveHass:
             )
             bucket_rows.append((weighted_sum, valid_seconds, numeric_source_buckets))
         if staleness is not None:
-            staleness.append(self._staleness_buckets(raw_states, states, df_tp.index, day))
+            staleness.append(self._staleness_buckets(raw_states, metadata_states, df_tp.index, day))
         tail = self._tail_buckets(last_core_bucket, day, is_last_day)
         if unavailable is not None:
             # The bucket holding the day's last instant, which may end after midnight
@@ -1763,8 +1769,8 @@ class RetrieveHass:
                 if is_last_day
                 else pd.date_range(last_core_bucket + self.freq, day_end, freq=self.freq)
             )
-            row_means = states.resample(self.freq, origin="epoch").mean()
-            unavailable.append(self._unavailable_buckets(states, row_means, after))
+            row_means = metadata_states.resample(self.freq, origin="epoch").mean()
+            unavailable.append(self._unavailable_buckets(metadata_states, row_means, after))
         tail_state = carried_state if window_states.empty else last_state
         if not hold_unchanged_tail or pd.isna(tail_state) or tail.empty:
             return df_tp

@@ -3981,6 +3981,40 @@ class TestRestHistoryEpochGrid(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(df.loc[day, self.PV], 100.0)
         self.assertEqual(rh.bucket_row_count[self.LOAD].loc[day], 0)
 
+    def test_carried_unavailable_marker_is_normalized_for_core_metadata(self):
+        day = pd.Timestamp("2026-02-20", tz="UTC")
+        unavailable = []
+        staleness = []
+
+        rh, frame = self._process(
+            [("2026-02-19T23:40:00+00:00", "unavailable")],
+            day.date(),
+            True,
+            freq="30min",
+            unavailable=unavailable,
+            staleness=staleness,
+        )
+        expected_unavailable = []
+        expected_staleness = []
+        _, expected_frame = self._process(
+            [(day.isoformat(), "unavailable")],
+            day.date(),
+            True,
+            freq="30min",
+            unavailable=expected_unavailable,
+            staleness=expected_staleness,
+        )
+
+        self.assertTrue(np.isnan(frame.loc[day, self.LOAD]))
+        self.assertIn(day, unavailable[0])
+        self.assertIn(day, staleness[0][2])
+        self.assertEqual(staleness[0][1].loc[day], 0)
+        pd.testing.assert_frame_equal(frame, expected_frame)
+        pd.testing.assert_index_equal(unavailable[0], expected_unavailable[0])
+        pd.testing.assert_series_equal(staleness[0][0], expected_staleness[0][0])
+        pd.testing.assert_series_equal(staleness[0][1], expected_staleness[0][1])
+        pd.testing.assert_index_equal(staleness[0][2], expected_staleness[0][2])
+
     def _process(self, rows, day, is_last_day, freq="7min", **kwargs):
         rh = self._rh(freq)
         with time_machine.travel(self.NOW, tick=False):
