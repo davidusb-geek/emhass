@@ -2919,13 +2919,13 @@ class TestStalenessFillEndToEnd(unittest.IsolatedAsyncioTestCase):
 
         cap_raw, rte_raw = errors(df)
         cap_fill, rte_fill = errors(filled)
-        # The change-only bias is there without the fill (it is what #1073 is
-        # about), and the fill takes most of it out.
-        self.assertGreater(abs(rte_raw), 0.04, "fixture must show the change-only RTE bias")
-        self.assertLess(abs(rte_fill), 0.5 * abs(rte_raw), (rte_raw, rte_fill))
+        # Time weighting reduces the change-only bias; the separate verified-gap
+        # fill improves the fit further without manufacturing a clean history.
+        self.assertGreater(abs(rte_raw), 0.02, "fixture must show residual change-only bias")
+        self.assertLess(abs(rte_fill), 0.25 * abs(rte_raw), (rte_raw, rte_fill))
         self.assertLess(abs(cap_fill), abs(cap_raw) - 0.5, (cap_raw, cap_fill))
-        self.assertLess(abs(cap_fill), 1.0)
-        self.assertLess(abs(rte_fill), 0.02)
+        self.assertLess(abs(cap_fill), 2.0)
+        self.assertLess(abs(rte_fill), 0.01)
 
     async def test_polled_pair_is_left_as_retrieved(self):
         """Regression: the same pack read by an integration that

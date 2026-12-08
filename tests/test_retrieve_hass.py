@@ -3709,9 +3709,9 @@ class TestRestHistoryEpochGrid(unittest.IsolatedAsyncioTestCase):
                 expected = utils.set_df_index_freq(pd.concat(days, axis=0))
                 pd.testing.assert_frame_equal(df, expected)
 
-    async def test_the_bucket_across_midnight_is_the_mean_of_all_its_rows(self):
-        """Each day's half of the straddling bucket is weighted by its rows; a sensor with
-        rows on one side only keeps that side's mean."""
+    async def test_the_bucket_across_midnight_is_weighted_by_held_time(self):
+        """Each day's half of the straddling bucket contributes its valid held time; a
+        sensor with rows on one side only keeps that side's weighted mean."""
         rh = self._rh("7min")
         days = self.DAYS[:2]
         midnight = days[1]
@@ -3742,9 +3742,11 @@ class TestRestHistoryEpochGrid(unittest.IsolatedAsyncioTestCase):
         }
         df = await self._get(rh, payloads, days=days)
         self.assertTrue(df.index.is_unique)
-        # (100 + 200 + 300 + 600) / 4, not day 1's half alone (200) or the halves' mean (400)
-        self.assertEqual(df[self.LOAD].get(straddle), 300.0)
-        self.assertEqual(df[self.PV].get(straddle), 15.0)
+        # Across the seven-minute bucket: 50 W for 30 s, 100 W for 90 s, 200 W
+        # for 90 s, 300 W for 30 s, then 600 W for the three minutes after midnight.
+        self.assertAlmostEqual(df[self.LOAD].get(straddle), 2425.0 / 7.0)
+        # Day 1 contributes 10 W for one minute and 20 W for the remaining two.
+        self.assertAlmostEqual(df[self.PV].get(straddle), 50.0 / 3.0)
 
     async def test_staleness_at_the_bucket_across_midnight(self):
         """The later real reading is the bucket's last state and the readings add up; the
@@ -3815,6 +3817,230 @@ class TestRestHistoryEpochGrid(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(straddle - rh.freq, listed)
                 self.assertNotIn(straddle, listed)
 
+    async def test_unavailable_marker_bucket_is_kept_when_weighted_prefix_is_numeric(self):
+        day = pd.Timestamp("2026-02-20", tz="UTC")
+        rh = self._rh("7min")
+        payloads = {
+            (day.date(), self.LOAD): self._rows(
+                [
+                    ("2026-02-20T09:56:00+00:00", "500"),
+                    ("2026-02-20T09:58:00+00:00", "unavailable"),
+                    ("2026-02-20T10:05:00+00:00", "600"),
+                ]
+            )
+        }
+        bucket = pd.Timestamp("2026-02-20 09:57", tz="UTC")
+        with (
+            time_machine.travel(self.NOW, tick=False),
+            patch.object(RetrieveHass, "_fetch_live_state", new=AsyncMock(return_value={})),
+            patch.object(RetrieveHass, "_live_state_is_fresh", return_value=True),
+        ):
+            df = await self._get(
+                rh,
+                payloads,
+                days=pd.date_range(day, periods=1, freq="D"),
+                hold_unchanged_tail=True,
+            )
+
+        self.assertEqual(df.loc[bucket, self.LOAD], 500.0)
+        self.assertIn(bucket, rh.unavailable_buckets[self.LOAD])
+
+    async def test_last_requested_day_uses_margin_rows_in_its_midnight_bucket(self):
+        day = pd.Timestamp("2026-02-20", tz="UTC")
+        payloads = {
+            (day.date(), self.LOAD): self._rows(
+                [
+                    ("2026-02-20T00:00:00+00:00", "50"),
+                    ("2026-02-20T23:58:00+00:00", "100"),
+                    ("2026-02-21T00:01:00+00:00", "700"),
+                ]
+            ),
+            ((day + pd.Timedelta(days=1)).date(), self.LOAD): self._rows(
+                [
+                    ("2026-02-21T00:00:00+00:00", "100"),
+                    ("2026-02-21T00:01:00+00:00", "700"),
+                ]
+            ),
+        }
+        bucket = pd.Timestamp("2026-02-20 23:57", tz="UTC")
+        for requested_days in (1, 2):
+            with self.subTest(requested_days=requested_days):
+                rh = self._rh("7min")
+                with (
+                    time_machine.travel(
+                        datetime.datetime(2026, 2, 21, 0, 20, tzinfo=datetime.UTC), tick=False
+                    ),
+                    patch.object(RetrieveHass, "_fetch_live_state", new=AsyncMock(return_value={})),
+                    patch.object(RetrieveHass, "_live_state_is_fresh", return_value=True),
+                ):
+                    df = await self._get(
+                        rh,
+                        payloads,
+                        days=pd.date_range(day, periods=requested_days, freq="D"),
+                        hold_unchanged_tail=True,
+                    )
+
+                self.assertEqual(df.loc[bucket, self.LOAD], 350.0)
+
+    async def test_first_requested_day_uses_margin_rows_in_its_midnight_bucket(self):
+        day = pd.Timestamp("2026-02-20", tz="UTC")
+        payloads = {
+            (day.date(), self.LOAD): self._rows(
+                [
+                    ("2026-02-19T23:56:00+00:00", "100"),
+                    ("2026-02-20T00:00:00+00:00", "200"),
+                    ("2026-02-20T00:01:00+00:00", "300"),
+                    ("2026-02-20T00:10:00+00:00", "400"),
+                ]
+            )
+        }
+        bucket = pd.Timestamp("2026-02-19 23:55", tz="UTC")
+        rh = self._rh("7min")
+        with (
+            time_machine.travel(
+                datetime.datetime(2026, 2, 21, 0, 20, tzinfo=datetime.UTC), tick=False
+            ),
+            patch.object(RetrieveHass, "_fetch_live_state", new=AsyncMock(return_value={})),
+            patch.object(RetrieveHass, "_live_state_is_fresh", return_value=True),
+        ):
+            df = await self._get(
+                rh,
+                payloads,
+                days=pd.date_range(day, periods=1, freq="D"),
+                hold_unchanged_tail=True,
+            )
+
+        self.assertEqual(df.loc[bucket, self.LOAD], 150.0)
+
+    async def test_first_requested_day_keeps_recent_carried_row_in_left_margin_bucket(self):
+        day = pd.Timestamp("2026-02-20", tz="UTC")
+        payloads = {
+            (day.date(), self.LOAD): self._rows(
+                [
+                    ("2026-02-19T23:56:00+00:00", "100"),
+                    ("2026-02-20T00:01:00+00:00", "300"),
+                    ("2026-02-20T00:10:00+00:00", "400"),
+                ]
+            )
+        }
+        bucket = pd.Timestamp("2026-02-19 23:55", tz="UTC")
+        rh = self._rh("7min")
+        with (
+            time_machine.travel(
+                datetime.datetime(2026, 2, 21, 0, 20, tzinfo=datetime.UTC), tick=False
+            ),
+            patch.object(RetrieveHass, "_fetch_live_state", new=AsyncMock(return_value={})),
+            patch.object(RetrieveHass, "_live_state_is_fresh", return_value=True),
+        ):
+            df = await self._get(
+                rh,
+                payloads,
+                days=pd.date_range(day, periods=1, freq="D"),
+                hold_unchanged_tail=True,
+            )
+
+        self.assertAlmostEqual(df.loc[bucket, self.LOAD], 400.0 / 3.0)
+
+    async def test_recent_carried_state_weights_first_in_day_bucket(self):
+        day = pd.Timestamp("2026-02-20", tz="UTC")
+        rh = self._rh("30min")
+        payloads = {
+            (day.date(), self.LOAD): self._rows(
+                [
+                    ((day - pd.Timedelta(minutes=20)).isoformat(), "100"),
+                    ((day + pd.Timedelta(minutes=10)).isoformat(), "200"),
+                    ((day + pd.Timedelta(hours=1)).isoformat(), "300"),
+                ]
+            )
+        }
+
+        df = await self._get(rh, payloads, days=pd.date_range(day, periods=1, freq="D"))
+
+        self.assertAlmostEqual(df.loc[day, self.LOAD], 5000.0 / 30.0)
+
+    async def test_carried_only_sensor_keeps_other_sensor_day_data(self):
+        day = pd.Timestamp("2026-02-20", tz="UTC")
+        rh = self._rh("30min")
+        payloads = {
+            (day.date(), self.LOAD): self._rows(
+                [((day - pd.Timedelta(minutes=30)).isoformat(), "500")]
+            ),
+            (day.date(), self.PV): self._rows(
+                [(day.isoformat(), "100"), ((day + pd.Timedelta(hours=1)).isoformat(), "200")]
+            ),
+        }
+
+        df = await self._get(
+            rh,
+            payloads,
+            days=pd.date_range(day, periods=1, freq="D"),
+            record_staleness=True,
+        )
+
+        self.assertEqual(df.loc[day, self.LOAD], 500.0)
+        self.assertEqual(df.loc[day, self.PV], 100.0)
+        self.assertEqual(rh.bucket_row_count[self.LOAD].loc[day], 0)
+
+    def test_carried_unavailable_marker_is_normalized_for_core_metadata(self):
+        day = pd.Timestamp("2026-02-20", tz="UTC")
+        unavailable = []
+        staleness = []
+
+        rh, frame = self._process(
+            [("2026-02-19T23:40:00+00:00", "unavailable")],
+            day.date(),
+            True,
+            freq="30min",
+            unavailable=unavailable,
+            staleness=staleness,
+        )
+        expected_unavailable = []
+        expected_staleness = []
+        _, expected_frame = self._process(
+            [(day.isoformat(), "unavailable")],
+            day.date(),
+            True,
+            freq="30min",
+            unavailable=expected_unavailable,
+            staleness=expected_staleness,
+        )
+
+        self.assertTrue(np.isnan(frame.loc[day, self.LOAD]))
+        self.assertIn(day, unavailable[0])
+        self.assertIn(day, staleness[0][2])
+        self.assertEqual(staleness[0][1].loc[day], 0)
+        pd.testing.assert_frame_equal(frame, expected_frame)
+        pd.testing.assert_index_equal(unavailable[0], expected_unavailable[0])
+        pd.testing.assert_series_equal(staleness[0][0], expected_staleness[0][0])
+        pd.testing.assert_series_equal(staleness[0][1], expected_staleness[0][1])
+        pd.testing.assert_index_equal(staleness[0][2], expected_staleness[0][2])
+
+    async def test_retained_margin_bucket_keeps_original_carried_marker(self):
+        day = pd.Timestamp("2026-02-20", tz="UTC")
+        bucket = pd.Timestamp("2026-02-19 23:30", tz="UTC")
+        rh = self._rh("30min")
+        payloads = {
+            (day.date(), self.LOAD): self._rows(
+                [
+                    ("2026-02-19T23:31:00+00:00", "100"),
+                    ("2026-02-19T23:40:00+00:00", "unavailable"),
+                    ("2026-02-20T00:10:00+00:00", "200"),
+                    ("2026-02-20T01:00:00+00:00", "300"),
+                ]
+            )
+        }
+
+        df = await self._get(
+            rh,
+            payloads,
+            days=pd.date_range(day, periods=1, freq="D"),
+            record_staleness=True,
+        )
+
+        self.assertEqual(df.loc[bucket, self.LOAD], 100.0)
+        self.assertIn(bucket, rh.marker_buckets[self.LOAD])
+        self.assertEqual(rh.bucket_row_count[self.LOAD].loc[bucket], 1)
+
     def _process(self, rows, day, is_last_day, freq="7min", **kwargs):
         rh = self._rh(freq)
         with time_machine.travel(self.NOW, tick=False):
@@ -3827,6 +4053,52 @@ class TestRestHistoryEpochGrid(unittest.IsolatedAsyncioTestCase):
                 **kwargs,
             )
         return rh, frame
+
+    async def test_rest_change_only_rows_are_weighted_by_the_time_each_state_held(self):
+        day = pd.Timestamp("2026-02-19", tz="UTC")
+        rows = [(day + pd.Timedelta(seconds=second), "3000") for second in range(0, 600, 5)]
+        rows.extend(
+            [
+                (day + pd.Timedelta(minutes=10), "0"),
+                (day + pd.Timedelta(hours=1), "500"),
+            ]
+        )
+        rh = self._rh("30min")
+        frame = await self._get(
+            rh,
+            {(day.date(), self.LOAD): self._rows((at.isoformat(), value) for at, value in rows)},
+            days=pd.date_range(day, periods=1, freq="D"),
+        )
+
+        bucket = day
+        self.assertEqual(frame.index.freq, rh.freq)
+        # 3000 W held for ten minutes and 0 W held for the remaining twenty.
+        self.assertEqual(frame.loc[bucket, self.LOAD], 1000.0)
+        # The row at 01:00 makes the intervening bucket visible, but a carried state
+        # does not turn an otherwise empty bucket into a reading.
+        self.assertTrue(np.isnan(frame.loc[bucket + pd.Timedelta(minutes=30), self.LOAD]))
+
+    def test_markers_end_weighting_and_empty_buckets_stay_nan(self):
+        day = pd.Timestamp("2026-02-19", tz="UTC")
+        rows = [
+            (day, "100"),
+            (day + pd.Timedelta(minutes=10), "200"),
+            (day + pd.Timedelta(minutes=20), "unknown"),
+            (day + pd.Timedelta(minutes=25), "400"),
+            (day + pd.Timedelta(hours=1), "unavailable"),
+            (day + pd.Timedelta(hours=2, minutes=10), "700"),
+        ]
+        _, frame = self._process(
+            [(at.isoformat(), value) for at, value in rows], day.date(), False, freq="30min"
+        )
+
+        self.assertEqual(frame.loc[day, self.LOAD], 200.0)
+        self.assertTrue(np.isnan(frame.loc[day + pd.Timedelta(minutes=30), self.LOAD]))
+        self.assertTrue(np.isnan(frame.loc[day + pd.Timedelta(hours=1), self.LOAD]))
+        self.assertTrue(np.isnan(frame.loc[day + pd.Timedelta(hours=1, minutes=30), self.LOAD]))
+        # unavailable ends the last known numeric state; the late row alone weights
+        # its occupied bucket.
+        self.assertEqual(frame.loc[day + pd.Timedelta(hours=2), self.LOAD], 700.0)
 
     def test_tail_hold_when_the_first_bucket_starts_before_midnight(self):
         """The last day's only row is the state HA carries in at midnight, which sits in

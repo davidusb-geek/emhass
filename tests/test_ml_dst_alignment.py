@@ -445,7 +445,10 @@ class TestRestUnchangedSensorState(unittest.TestCase):
             [("500", "2026-02-20T00:00:00+00:00"), ("520", "2026-02-20T06:10:00+00:00")]
         )
         self.assertEqual(frame.index[-1], pd.Timestamp("2026-02-20 10:00", tz="UTC"))
-        self.assertTrue((frame["sensor.load"].iloc[6:] == 520.0).all())
+        self.assertAlmostEqual(
+            frame.loc[pd.Timestamp("2026-02-20 06:00", tz="UTC"), "sensor.load"], 516.6666666667
+        )
+        self.assertTrue((frame["sensor.load"].iloc[7:] == 520.0).all())
 
     def test_unavailable_last_state_is_not_held(self):
         frame = self._process(
