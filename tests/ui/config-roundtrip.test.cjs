@@ -249,3 +249,11 @@ test('the list loader renders nothing when no template is given', () => {
   assert.equal(s.ctx.loadConfigurationListView(defs, {}, null), 1);
   assert.deepEqual(s.inserted, []);
 });
+
+test('an explicitly empty load_peak_hour_periods object renders without throwing and round-trips as {} (#1446)', async () => {
+  const s = setup({ getConfig: () => ({ ...CUSTOM, load_peak_hour_periods: {} }) });
+  await s.ctx.window.onload();
+  await s.nodes.save.listeners.click();
+  assert.equal(s.posts.length, 1);
+  assert.deepEqual(s.posts[0].load_peak_hour_periods, {});
+});
