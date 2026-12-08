@@ -2756,8 +2756,10 @@ class Optimization:
         sequence_load_options = sequence_load_options or []
         n_charge_vars = n_batteries * n_steps
         n_slack_vars = n_batteries
+        slack_end = n_charge_vars + n_slack_vars
         low_derating_tables = [batt_conf["charge_derating"][k] or () for k in low_batteries]
         charge_bounds = []
+        low_discharge_bounds = []
 
         for k in low_batteries:
             eff = float(batt_conf["eff_chg"][k])
@@ -2769,6 +2771,18 @@ class Optimization:
             )
             charge_bounds.extend(
                 (0.0, float(input_power_cap[t] * self.time_step)) for t in range(n_steps)
+            )
+            discharge_power_cap = float(self.param_battery_discharge_power_max[k].value)
+            discharge_ceiling = np.asarray(self.param_batt_discharge_ceiling[k].value, dtype=float)
+            eff_dis = float(batt_conf["eff_dis"][k])
+            low_discharge_bounds.extend(
+                (
+                    0.0,
+                    float(
+                        eff_dis * min(discharge_power_cap, discharge_ceiling[t]) * self.time_step
+                    ),
+                )
+                for t in range(n_steps)
             )
 
         # With one inverter, load supply belongs in the recovery allocation. A
@@ -2810,7 +2824,9 @@ class Optimization:
                     support_energy_caps[k] = energy_cap
                     support_charge_power_caps[k] = charge_power_cap
 
-        support_start = n_charge_vars + n_slack_vars
+        low_discharge_start = n_charge_vars + n_slack_vars
+        n_low_discharge_vars = n_batteries * n_steps
+        support_start = low_discharge_start + n_low_discharge_vars
         n_support_vars = len(support_batteries) * n_steps
         support_charge_start = support_start + n_support_vars
         n_support_charge_vars = len(support_batteries) * n_steps
@@ -2844,7 +2860,11 @@ class Optimization:
         n_state_vars = n_batteries * (n_steps + 1)
         support_state_start = state_start + n_state_vars
         n_support_state_vars = len(support_batteries) * (n_steps + 1)
-        indicator_start = support_state_start + n_support_state_vars
+        low_recovered_start = support_state_start + n_support_state_vars
+        n_low_recovered_vars = n_batteries * n_steps
+        low_direction_start = low_recovered_start + n_low_recovered_vars
+        n_low_direction_vars = n_batteries * n_steps
+        indicator_start = low_direction_start + n_low_direction_vars
         n_base_vars = indicator_start
         support_discharge_bounds = [
             (0.0, float(support_power_caps[k][t] * self.time_step))
@@ -2929,6 +2949,9 @@ class Optimization:
         for i, k in enumerate(low_batteries):
             eff = float(batt_conf["eff_chg"][k])
             coefficients = {i * n_steps + t: -eff for t in range(n_steps)}
+            eff_dis = float(batt_conf["eff_dis"][k])
+            for t in range(n_steps):
+                coefficients[low_discharge_start + i * n_steps + t] = 1.0 / eff_dis
             coefficients[n_charge_vars + i] = -1.0
             add_row(coefficients, -float(low_gaps[k]))
 
@@ -2938,16 +2961,77 @@ class Optimization:
         for i, k in enumerate(low_batteries):
             state_offset = state_start + i * (n_steps + 1)
             eff = float(batt_conf["eff_chg"][k])
+            eff_dis = float(batt_conf["eff_dis"][k])
+            cap = float(batt_conf["cap"][k])
+            minimum_energy = float(batt_conf["soc_min"][k]) * cap
+            recovery_margin = max(cap * 1e-6, 1e-3)
+            init_wh = float(soc_init[k]) * cap
+            low_recovery_m = max(minimum_energy - init_wh, 0.0)
+            high_recovery_m = max(cap - minimum_energy + recovery_margin, 0.0)
             add_equality({state_offset: 1.0}, float(soc_init[k]) * float(batt_conf["cap"][k]))
             for t in range(n_steps):
+                charge_var = i * n_steps + t
+                discharge_var = low_discharge_start + i * n_steps + t
+                direction_var = low_direction_start + i * n_steps + t
+                recovered_var = low_recovered_start + i * n_steps + t
+                # Match the main battery direction binary: a battery cannot charge
+                # and discharge in the same timestep.
+                add_row(
+                    {charge_var: 1.0, direction_var: float(charge_bounds[charge_var][1])},
+                    float(charge_bounds[charge_var][1]),
+                )
+                add_row(
+                    {
+                        discharge_var: 1.0,
+                        direction_var: -float(low_discharge_bounds[i * n_steps + t][1]),
+                    },
+                    0.0,
+                )
                 add_equality(
                     {
                         state_offset + t + 1: 1.0,
                         state_offset + t: -1.0,
-                        i * n_steps + t: -eff,
+                        charge_var: -eff,
+                        discharge_var: 1.0 / eff_dis,
                     },
                     0.0,
                 )
+                # Recovery is a one-way transition at the battery's minimum SOC.
+                # Discharge can resume only in the step after the trajectory has
+                # reached that floor, matching soc_low_recovered in the main model.
+                add_row(
+                    {
+                        state_offset + t + 1: -1.0,
+                        recovered_var: low_recovery_m,
+                    },
+                    -minimum_energy + low_recovery_m,
+                )
+                add_row(
+                    {
+                        state_offset + t + 1: 1.0,
+                        recovered_var: -high_recovery_m,
+                    },
+                    minimum_energy - recovery_margin,
+                )
+                if t == 0:
+                    add_row({discharge_var: 1.0}, 0.0)
+                else:
+                    add_row(
+                        {
+                            discharge_var: 1.0,
+                            low_recovered_start + i * n_steps + t - 1: -float(
+                                low_discharge_bounds[i * n_steps + t][1]
+                            ),
+                        },
+                        0.0,
+                    )
+                    add_row(
+                        {
+                            recovered_var: 1.0,
+                            low_recovered_start + i * n_steps + t - 1: -1.0,
+                        },
+                        0.0,
+                    )
 
         # Healthy batteries can take an earlier PV surplus and discharge it to
         # the household in a later step. Track their stored energy as well as
@@ -2998,10 +3082,20 @@ class Optimization:
                 {support_start + j * n_steps + t: 1.0 for t in range(n_steps)},
                 support_energy_caps[k],
             )
+        for i, k in enumerate(low_batteries):
+            discharge_energy_cap = float(batt_conf["eff_dis"][k]) * float(
+                self.param_batt_discharge_energy_max[k].value
+            )
+            add_row(
+                {low_discharge_start + i * n_steps + t: 1.0 for t in range(n_steps)},
+                discharge_energy_cap,
+            )
 
         if joint_ac_balance:
             for t in range(n_steps):
                 coefficients = {i * n_steps + t: 1.0 for i in range(n_batteries)}
+                for i in range(n_batteries):
+                    coefficients[low_discharge_start + i * n_steps + t] = -1.0
                 for j in range(len(support_batteries)):
                     coefficients[support_charge_start + j * n_steps + t] = 1.0
                 for load_index, options in sequence_load_options:
@@ -3022,6 +3116,8 @@ class Optimization:
             for t in range(n_steps):
                 # DC bus: PV and battery discharge supply charge plus inverter input.
                 dc_balance = {i * n_steps + t: 1.0 for i in range(n_batteries)}
+                for i in range(n_batteries):
+                    dc_balance[low_discharge_start + i * n_steps + t] = -1.0
                 for j in range(len(support_batteries)):
                     dc_balance[support_start + j * n_steps + t] = -1.0
                     dc_balance[support_charge_start + j * n_steps + t] = 1.0
@@ -3104,7 +3200,11 @@ class Optimization:
                         charge_weight = float(battery_weight.get("charge", 1))
                         discharge_weight = float(battery_weight.get("discharge", 0))
                         if index in low_batteries:
-                            coefficients[low_batteries.index(index) * n_steps + t] = charge_weight
+                            low_index = low_batteries.index(index)
+                            coefficients[low_index * n_steps + t] = charge_weight
+                            coefficients[low_discharge_start + low_index * n_steps + t] = (
+                                discharge_weight
+                            )
                         if index in support_batteries:
                             support_index = support_batteries.index(index)
                             coefficients[support_start + support_index * n_steps + t] = (
@@ -3129,6 +3229,7 @@ class Optimization:
         if self.optim_conf.get("set_battery_dynamic", False):
             for i, k in enumerate(low_batteries):
                 max_charge = float(batt_conf["charge_power_max"][k])
+                max_discharge = float(self.param_battery_discharge_power_max[k].value)
                 ramp_up = self.time_step * self.optim_conf["battery_dynamic_max"] * max_charge
                 ramp_down = self.time_step * self.optim_conf["battery_dynamic_min"] * max_charge
                 for t in range(n_steps - 1):
@@ -3142,6 +3243,23 @@ class Optimization:
                         {next_step: 1.0, current: -1.0},
                         -ramp_down * self.time_step,
                     )
+                discharge_ramp_up = (
+                    self.time_step
+                    * self.optim_conf["battery_dynamic_max"]
+                    * max_discharge
+                    * self.time_step
+                )
+                discharge_ramp_down = (
+                    self.time_step
+                    * self.optim_conf["battery_dynamic_min"]
+                    * max_discharge
+                    * self.time_step
+                )
+                for t in range(1, n_steps):
+                    current = low_discharge_start + i * n_steps + t
+                    previous = current - 1
+                    add_row({current: 1.0, previous: -1.0}, discharge_ramp_up)
+                    add_row({current: -1.0, previous: 1.0}, -discharge_ramp_down)
             for j, k in enumerate(support_batteries):
                 max_discharge = float(self.param_battery_discharge_power_max[k].value)
                 max_charge = float(batt_conf["charge_power_max"][k])
@@ -3230,6 +3348,7 @@ class Optimization:
         bounds = (
             charge_bounds
             + [(0.0, None)] * n_slack_vars
+            + low_discharge_bounds
             + support_discharge_bounds
             + support_charge_bounds
         )
@@ -3261,11 +3380,18 @@ class Optimization:
             support_state_bounds.append((init_wh, init_wh))
             support_state_bounds.extend((minimum_wh, cap) for _ in range(n_steps))
         bounds.extend(support_state_bounds)
+        bounds.extend((0.0, 1.0) for _ in range(n_low_recovered_vars))
+        bounds.extend((0.0, 1.0) for _ in range(n_low_direction_vars))
         bounds.extend((0.0, 1.0) for _ in range(n_indicators))
 
-        use_milp = has_derating or bool(sequence_var_indices) or n_inverter_curve_binary_vars > 0
+        use_milp = (
+            has_derating
+            or bool(sequence_var_indices)
+            or n_inverter_curve_binary_vars > 0
+            or n_low_recovered_vars > 0
+        )
         objective = np.zeros(n_vars if use_milp else n_base_vars)
-        objective[n_charge_vars:support_start] = 1.0
+        objective[n_charge_vars:slack_end] = 1.0
         if not use_milp:
             result = linprog(
                 objective,
@@ -3277,7 +3403,7 @@ class Optimization:
             )
             if not result.success or result.x is None:
                 return np.asarray([low_gaps[k] for k in low_batteries], dtype=float)
-            return np.maximum(result.x[n_charge_vars:support_start], 0.0)
+            return np.maximum(result.x[n_charge_vars:slack_end], 0.0)
 
         variable_bounds = Bounds(
             np.asarray([lower for lower, _ in bounds]),
@@ -3286,9 +3412,10 @@ class Optimization:
         integrality = np.zeros(n_vars, dtype=int)
         integrality[sequence_start:state_start] = 1
         integrality[inverter_curve_binary_start:sequence_start] = 1
+        integrality[low_recovered_start:indicator_start] = 1
         integrality[indicator_start:] = 1
         slack_objective = np.zeros(n_vars)
-        slack_objective[n_charge_vars:support_start] = 1.0
+        slack_objective[n_charge_vars:slack_end] = 1.0
         constraints = LinearConstraint(
             matrix, np.full(len(row_upper), -np.inf), np.asarray(row_upper)
         )
@@ -3302,7 +3429,7 @@ class Optimization:
         if not slack_result.success or slack_result.x is None:
             if slack_result.x is None:
                 return np.asarray([low_gaps[k] for k in low_batteries], dtype=float)
-            return np.maximum(slack_result.x[n_charge_vars:support_start], 0.0)
+            return np.maximum(slack_result.x[n_charge_vars:slack_end], 0.0)
 
         # Among minimum-shortfall solutions, minimize charge input to avoid
         # moving later steps into a lower derating band unnecessarily.
@@ -3314,7 +3441,7 @@ class Optimization:
         slack_row = coo_matrix(
             (
                 np.ones(n_slack_vars),
-                (np.zeros(n_slack_vars, dtype=int), np.arange(n_charge_vars, support_start)),
+                (np.zeros(n_slack_vars, dtype=int), np.arange(n_charge_vars, slack_end)),
             ),
             shape=(1, n_vars),
         ).tocsr()
@@ -3331,8 +3458,8 @@ class Optimization:
             options={"mip_rel_gap": 0.0, "time_limit": remaining_time()},
         )
         if not input_result.success or input_result.x is None:
-            return np.maximum(slack_result.x[n_charge_vars:support_start], 0.0)
-        return np.maximum(input_result.x[n_charge_vars:support_start], 0.0)
+            return np.maximum(slack_result.x[n_charge_vars:slack_end], 0.0)
+        return np.maximum(input_result.x[n_charge_vars:slack_end], 0.0)
 
     def _normalize_soc_arg(
         self, value: float | list | None, name: str = "soc_init/soc_final"
@@ -5490,7 +5617,11 @@ class Optimization:
 
         chargers = []
         for spec in self.inverter_specs:
-            if not spec["batteries"] or spec["cap_in"] <= 0:
+            if (
+                not spec["batteries"]
+                or not recovery_batteries.intersection(spec["batteries"])
+                or spec["cap_in"] <= 0
+            ):
                 continue
             chargers.append(spec)
         battery_dc = self._inverter_ac_to_dc_fleet_reach(ac_surplus, chargers)
@@ -10929,7 +11060,9 @@ class Optimization:
                     else np.asarray([], dtype=float)
                 )
                 for k, shortfall in zip(individually_reachable, shortfalls, strict=True):
-                    if shortfall > 1e-3:
+                    # HiGHS may leave a sub-centi-Wh residual around binary
+                    # recovery transitions; it is below meaningful SOC precision.
+                    if shortfall > 1e-2:
                         self.logger.warning(
                             f"Battery {k}: soc_init={soc_init_list[k]} is below soc_min and "
                             "cannot recover jointly with the other low-SOC batteries "
