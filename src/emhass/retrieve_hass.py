@@ -1686,8 +1686,9 @@ class RetrieveHass:
             window_states, day_start, day_end
         )
         # Preserve the existing one-hour request margin outside the requested day.
-        # Those complete outside buckets remain available to callers, but they do
-        # not participate in the within-day or cross-midnight weighted totals.
+        # Complete outside buckets remain available to callers. The final requested
+        # day also uses margin rows in its right-edge bucket, which has no next-day
+        # request to supply that half.
         outside_rows = (states.index < day_start) | (states.index >= day_end)
         df_tp = core_frame
         if outside_rows.any():
@@ -1704,9 +1705,21 @@ class RetrieveHass:
                 margin_frame.index >= day_end
             )
             df_tp = core_frame.combine_first(margin_frame.loc[outside_day])
+            if is_last_day:
+                right_boundary = (margin_frame.index < day_end) & (
+                    margin_frame.index + self.freq > day_end
+                )
+                has_margin_rows = (
+                    (states.index >= day_end) & (states.index < day_end + self.freq)
+                ).any()
+                if right_boundary.any() and has_margin_rows:
+                    boundary_index = margin_frame.index[right_boundary]
+                    df_tp.loc[boundary_index] = margin_frame.loc[boundary_index]
         last_core_bucket = core_frame.index[-1]
         if bucket_rows is not None:
-            numeric_source_buckets = window_states[window_states.notna()].index.floor(self.freq)
+            numeric_source_buckets = (
+                window_states[window_states.notna()].index.floor(self.freq).unique()
+            )
             bucket_rows.append((weighted_sum, valid_seconds, numeric_source_buckets))
         if staleness is not None:
             staleness.append(self._staleness_buckets(raw_states, states, df_tp.index, day))
