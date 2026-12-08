@@ -833,13 +833,26 @@ def _write_index_html(
     return index_path
 
 
-def _synthetic_entity_value(entity_id: str, ts: pd.Timestamp) -> float:
+def _heater_pulse_active(hour: float) -> bool:
+    return (5.5 <= hour < 8.0) or (17.5 <= hour < 20.5)
+
+
+def _synthetic_entity_value(entity_id: str, ts: pd.Timestamp) -> float | str:
     eid = entity_id.lower()
     hour = ts.hour + ts.minute / 60.0
+    if "floor_heater_switch" in eid or eid.startswith("switch."):
+        return "on" if _heater_pulse_active(hour) else "off"
+    if "p_deferrable" in eid:
+        return 1800.0 if _heater_pulse_active(hour) else 0.0
     if "soc" in eid or "state_of_charge" in eid:
         return 55.0
     if "photovoltaic" in eid or "pv" in eid:
         return round(float(max(0.0, 3200.0 * np.exp(-(((hour - 12.5) / 3.2) ** 2)))), 2)
+    if "outdoor_temperature" in eid or "temp_out" in eid:
+        return round(float(8.0 + 4.5 * np.sin((hour - 9.0) * np.pi / 12.0)), 2)
+    if "temp_air_in" in eid or "temp_predicted" in eid:
+        pulse_boost = 1.6 if _heater_pulse_active(hour) else -0.4
+        return round(float(20.2 + 0.7 * np.sin((hour - 10.0) * np.pi / 12.0) + pulse_boost), 2)
     if "temp" in eid:
         return round(float(16.0 + 4.0 * np.sin((hour - 9.0) * np.pi / 12.0)), 2)
     return round(float(420.0 + 260.0 * np.sin((hour - 7.0) * np.pi / 12.0) ** 2), 2)
@@ -863,30 +876,44 @@ async def _start_local_mock_ha() -> tuple[Any, str]:
         raw_start = request.match_info.get("start", "")
         now_utc = pd.Timestamp.now(tz="UTC")
         try:
-            start_ts = pd.Timestamp(raw_start)
+            parsed_start = pd.Timestamp(raw_start)
+            if pd.isna(parsed_start):
+                raise ValueError("NaT start timestamp")
             start_ts = (
-                start_ts.tz_localize("UTC")
-                if start_ts.tzinfo is None
-                else start_ts.tz_convert("UTC")
+                parsed_start.tz_localize("UTC")
+                if parsed_start.tzinfo is None
+                else parsed_start.tz_convert("UTC")
             )
         except Exception:
             start_ts = now_utc - pd.Timedelta(days=1)
+
+        default_end = min(start_ts + pd.Timedelta(days=1), now_utc)
         raw_end = request.query.get("end_time")
-        try:
-            end_ts = pd.Timestamp(raw_end) if raw_end else now_utc
-            end_ts = (
-                end_ts.tz_localize("UTC") if end_ts.tzinfo is None else end_ts.tz_convert("UTC")
-            )
-        except Exception:
-            end_ts = now_utc
+        if raw_end:
+            try:
+                parsed_end = pd.Timestamp(raw_end)
+                if pd.isna(parsed_end):
+                    raise ValueError("NaT end timestamp")
+                end_ts = (
+                    parsed_end.tz_localize("UTC")
+                    if parsed_end.tzinfo is None
+                    else parsed_end.tz_convert("UTC")
+                )
+            except Exception:
+                end_ts = default_end
+        else:
+            end_ts = default_end
+
         if end_ts > now_utc:
             end_ts = now_utc
-        if end_ts <= start_ts:
-            end_ts = start_ts + pd.Timedelta(minutes=30)
-        grid = pd.date_range(start_ts, end_ts, freq="15min")
+
         entities = [e for e in request.query.get("filter_entity_id", "").split(",") if e]
         if not entities:
             entities = ["sensor.power_load_no_var_loads"]
+        if end_ts <= start_ts:
+            return web.json_response([[] for _ in entities])
+
+        grid = pd.date_range(start_ts, end_ts, freq="15min")
         payload = []
         for ent in entities:
             rows = []
@@ -941,14 +968,21 @@ async def _start_local_mock_ha() -> tuple[Any, str]:
 async def _serve_scenario(scen_dir: Path, host: str, port: int) -> None:
     mock_runner, mock_ha_url = await _start_local_mock_ha()
     try:
+        import yaml
+
         (scen_dir / "secrets_emhass.yaml").write_text(
-            f"server_ip: {host}\n"
-            f"hass_url: {mock_ha_url}\n"
-            "long_lived_token: local_offline_mock_ha_token_for_webui_testing\n"
-            "time_zone: Europe/Paris\n"
-            "Latitude: 45.83\n"
-            "Longitude: 6.86\n"
-            "Altitude: 4807.8\n",
+            yaml.safe_dump(
+                {
+                    "server_ip": str(host),
+                    "hass_url": str(mock_ha_url),
+                    "long_lived_token": "local_offline_mock_ha_token_for_webui_testing",
+                    "time_zone": "Europe/Paris",
+                    "Latitude": 45.83,
+                    "Longitude": 6.86,
+                    "Altitude": 4807.8,
+                },
+                sort_keys=False,
+            ),
             encoding="utf-8",
         )
         # Ensure live button clicks in Basic mode (with empty runtime JSON) use self-contained methods
@@ -989,9 +1023,10 @@ async def _serve_scenario(scen_dir: Path, host: str, port: int) -> None:
         )
         print(f"Local offline mock Home Assistant active at {mock_ha_url}", flush=True)
         if token_file.exists():
-            token_value = token_file.read_text(encoding="utf-8").strip()
-            print(f"Sign in at http://{host}:{port}/login using token below:", flush=True)
-            print(f"API token: {token_value}", flush=True)
+            print(
+                f"Sign in at http://{host}:{port}/login using token file: {token_file}",
+                flush=True,
+            )
         print("Press Ctrl+C to stop.\n", flush=True)
         config = uvicorn.Config(
             web_server.app, host=host, port=port, log_level="warning", proxy_headers=False

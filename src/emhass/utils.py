@@ -13184,14 +13184,10 @@ def log_runtime_banner(logger, optim_conf: dict | None = None):
     def _resolve_ver() -> str:
         from importlib.metadata import version as _pkg_version
 
-        try:
-            from emhass import __version__ as _src_ver
+        import emhass
 
-            if _src_ver:
-                return str(_src_ver)
-        except ImportError:
-            pass
-        return _pkg_version("emhass")
+        src_ver = getattr(emhass, "__version__", "")
+        return str(src_ver) if src_ver else _pkg_version("emhass")
 
     try:
         import platform as _plat
