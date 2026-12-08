@@ -174,3 +174,12 @@ def test_plotly_responsive_relayout_does_not_freeze_width():
     assert "delete plotDiv.layout.width" in fn_body
     assert "delete plotDiv.layout.height" in fn_body
     assert "ResizeObserver" in js
+
+
+def test_configuration_ui_handles_empty_load_peak_hour_periods_without_freezing():
+    """Regression for #1446: an empty object (`load_peak_hour_periods: {}`) must not fall into
+    `for (let param of value)` and crash `window.onload` before button listeners are attached."""
+    js = (UI_ROOT / "static" / "configuration_script.js").read_text(encoding="utf-8")
+    assert "if (!Array.isArray(value))" in js
+    assert re.search(r"try\s*\{\s*loadConfigurationListView\(", js)
+    assert "each peak hour period must have both a start and an end time" in js

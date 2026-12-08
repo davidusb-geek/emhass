@@ -119,8 +119,17 @@ window.onload = async function () {
     document.getElementById("alert-text").textContent += "\r\n\u2022 Reload the page to try again.";
     return;
   }
-  //load list parameter page (default)
-  loadConfigurationListView(param_definitions, config, list_template);
+  //load list parameter page (default); catch unexpected render errors so controls (#defaults, #json-toggle) still bind (#1446)
+  try {
+    loadConfigurationListView(param_definitions, config, list_template);
+  } catch (err) {
+    console.error("Error rendering configuration list view:", err);
+    errorAlert(
+      "Unable to render one or more configuration fields (" +
+        (err && err.message ? err.message : String(err)) +
+        "). You can switch to YAML Box or Reset to Defaults to recover."
+    );
+  }
 
   //add event listener to save button
   document
@@ -751,6 +760,37 @@ function buildParamElement(
     }
     //for items such as load_peak_hour_periods (object of objects with arrays)
     // exclude null: typeof null === "object" is a JS gotcha — null elements must fall to the array branch
+    if (!Array.isArray(value)) {
+      let periodSource = value;
+      const entries = Object.values(periodSource);
+      if (
+        entries.length === 0 &&
+        parameter_definition_object &&
+        parameter_definition_object["default_value"] &&
+        typeof parameter_definition_object["default_value"] === "object" &&
+        !Array.isArray(parameter_definition_object["default_value"])
+      ) {
+        periodSource = parameter_definition_object["default_value"];
+      }
+      let periodInputs = "";
+      for (let param of Object.values(periodSource)) {
+        if (!param || typeof param !== "object") {
+          continue;
+        }
+        for (let items of Object.values(param)) {
+          const itemVal =
+            items && typeof items === "object" ? Object.values(items)[0] : items;
+          periodInputs += `<input class="param_input" type="${type}" placeholder="${escapeHtml(itemVal ?? "")}" value="${escapeHtml(
+            itemVal ?? ""
+          )}">`;
+        }
+        periodInputs += `</br>`;
+      }
+      if (!periodInputs && type === "time") {
+        periodInputs = `<input class="param_input" type="time" placeholder="" value=""><input class="param_input" type="time" placeholder="" value=""></br>`;
+      }
+      return periodInputs;
+    }
     if (typeof Object.values(value)[0] === "object" && Object.values(value)[0] !== null) {
       for (let param of Object.values(value)) {
         for (let items of Object.values(param)) {
@@ -1302,12 +1342,33 @@ async function saveConfiguration(param_definitions) {
             parameter_definition_object["input"] == "array.time" &&
             param_values.length % 2 === 0
           ) {
-            config[parameter_definition_name] = {};
-            for (let i = 0; i < param_values.length; i++) {
-              config[parameter_definition_name][
-                "period_hp_" +
-                  (Object.keys(config[parameter_definition_name]).length + 1)
-              ] = [{ start: param_values[i] }, { end: param_values[++i] }];
+            const periods = {};
+            for (let i = 0; i < param_values.length; i += 2) {
+              const startVal = String(param_values[i] ?? "").trim();
+              const endVal = String(param_values[i + 1] ?? "").trim();
+              if (!startVal && !endVal) {
+                continue;
+              }
+              if (!startVal || !endVal) {
+                errorAlert(
+                  parameter_definition_name +
+                    ": each peak hour period must have both a start and an end time."
+                );
+                return 0;
+              }
+              periods["period_hp_" + (Object.keys(periods).length + 1)] = [
+                { start: startVal },
+                { end: endVal },
+              ];
+            }
+            if (Object.keys(periods).length === 0) {
+              const fallback = parameter_definition_object["default_value"];
+              config[parameter_definition_name] =
+                fallback && typeof fallback === "object"
+                  ? JSON.parse(JSON.stringify(fallback))
+                  : {};
+            } else {
+              config[parameter_definition_name] = periods;
             }
             continue;
           }
