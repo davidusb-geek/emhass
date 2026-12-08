@@ -12596,6 +12596,32 @@ class Optimization:
                         inconclusive_trial = True
                         break
 
+            # Cumulative relaxation finds a feasible set, but some earlier
+            # candidates may not have been necessary. Restore each relaxed floor
+            # once in a bounded shrink pass, keeping it restored whenever the
+            # main problem remains feasible.
+            if accepted_relaxation is not None and len(accepted_relaxation) > 1:
+                needs_feasible_resolve = False
+                for candidate in accepted_relaxation.copy():
+                    self.param_soc_low_required[candidate].value = original_required[candidate]
+                    self.logger.info(
+                        "Testing whether battery %d's SOC recovery floor can be preserved",
+                        candidate,
+                    )
+                    if solve_recovery_trial():
+                        accepted_relaxation.remove(candidate)
+                        needs_feasible_resolve = False
+                    else:
+                        self.param_soc_low_required[candidate].value = 0.0
+                        needs_feasible_resolve = True
+                if needs_feasible_resolve and not solve_recovery_trial():
+                    self.logger.warning(
+                        "Could not re-solve the last feasible unverified SOC recovery "
+                        "configuration after testing floor restoration; retrying the "
+                        "generic relaxed optimization fallback."
+                    )
+                    self.prob._status = None
+
             if accepted_relaxation is None:
                 # Do not leave parameters changed by a failed trial; the generic
                 # relaxed-model fallback below should retry with the original SOC

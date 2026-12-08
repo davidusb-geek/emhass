@@ -1018,6 +1018,65 @@ class TestBatteryAvailability(unittest.TestCase):
         self.assertAlmostEqual(float(res["SOC_opt_0"].iloc[-1]), 0.05, delta=1e-4)
         self.assertGreaterEqual(float(res["SOC_opt_1"].iloc[-1]), 0.3 - 1e-4)
 
+    def test_cumulative_unverified_retry_restores_every_feasible_floor(self):
+        """Cumulative fallback is shrunk to preserve all independently recoverable floors."""
+        optim = {
+            "set_nocharge_from_grid": True,
+            "number_of_deferrable_loads": 1,
+            "nominal_power_of_deferrable_loads": [1000],
+            "treat_deferrable_load_as_semi_cont": [False],
+            "set_deferrable_load_single_constant": [False],
+            "set_deferrable_startup_penalty": [1.0],
+            "operating_hours_of_each_deferrable_load": [0],
+            "start_timesteps_of_each_deferrable_load": [0],
+            "end_timesteps_of_each_deferrable_load": [3],
+        }
+        plant = {
+            "number_of_batteries": 3,
+            "battery_nominal_energy_capacity": [2000, 2000, 2000],
+            "battery_charge_power_max": [1000, 1000, 1000],
+            "battery_discharge_power_max": [1000, 1000, 1000],
+            "battery_charge_efficiency": [1.0, 1.0, 1.0],
+            "battery_discharge_efficiency": [1.0, 1.0, 1.0],
+            "battery_minimum_state_of_charge": [0.3, 0.3, 0.3],
+            "battery_maximum_state_of_charge": [0.9, 0.9, 0.9],
+            "battery_target_state_of_charge": [0.5, 0.5, 0.5],
+            "maximum_power_from_grid": 0,
+        }
+        opt = build_optimization(optim_overrides=optim, plant_overrides=plant)
+        index = pd.date_range("2026-11-01", periods=N, freq="30min", tz="Europe/Brussels")
+        p_pv = pd.Series([1000.0, 1000.0, 1000.0] + [0.0] * (N - 3), index=index)
+        p_load = pd.Series([0.0] * N, index=index)
+        df_input = pd.DataFrame(index=index)
+        df_input["unit_load_cost"] = [0.05] * N
+        df_input["unit_prod_price"] = [0.01] * N
+
+        res = opt.perform_naive_mpc_optim(
+            df_input,
+            p_pv,
+            p_load,
+            N,
+            soc_init=[0.05, 0.05, 0.05],
+            soc_final=[0.05, 0.05, 0.05],
+            def_total_hours=[0],
+            def_total_timestep=[2],
+            def_start_timestep=[1],
+            def_end_timestep=[3],
+            battery_availability=[
+                [1.0, 0.0, 0.0] + [0.0] * (N - 3),
+                [0.0, 1.0, 0.0] + [0.0] * (N - 3),
+                [0.0, 0.0, 1.0] + [0.0] * (N - 3),
+            ],
+            def_availability=[[0.0, 1.0, 1.0] + [0.0] * (N - 3)],
+        )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertEqual([p.value for p in opt.param_soc_low_required], [1.0, 0.0, 0.0])
+        self.assertAlmostEqual(float(res["SOC_opt_0"].iloc[-1]), 0.3, delta=1e-4)
+        self.assertAlmostEqual(float(res["SOC_opt_1"].iloc[-1]), 0.05, delta=1e-4)
+        self.assertAlmostEqual(float(res["SOC_opt_2"].iloc[-1]), 0.05, delta=1e-4)
+        np.testing.assert_allclose(res["P_deferrable0"].iloc[1:3], 1000.0, atol=1.0)
+
     def test_joint_pv_recovery_respects_battery_availability_windows(self):
         """Recovery flags are relaxed only when their shared PV window is short."""
         plant = {
