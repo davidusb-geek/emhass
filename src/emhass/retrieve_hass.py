@@ -1715,6 +1715,16 @@ class RetrieveHass:
                 if right_boundary.any() and has_margin_rows:
                     boundary_index = margin_frame.index[right_boundary]
                     df_tp.loc[boundary_index] = margin_frame.loc[boundary_index]
+            if is_first_day:
+                left_boundary = (margin_frame.index < day_start) & (
+                    margin_frame.index + self.freq > day_start
+                )
+                has_margin_rows = (
+                    (states.index >= day_start - self.freq) & (states.index < day_start)
+                ).any()
+                if left_boundary.any() and has_margin_rows:
+                    boundary_index = margin_frame.index[left_boundary]
+                    df_tp.loc[boundary_index] = margin_frame.loc[boundary_index]
         last_core_bucket = core_frame.index[-1]
         if bucket_rows is not None:
             numeric_source_buckets = (
