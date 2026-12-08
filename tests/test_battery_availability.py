@@ -49,8 +49,9 @@ def scenario():
     return p_pv, p_load, df_input
 
 
-def capped_recovery_case():
-    """Seven-battery case that reaches the bounded SOC recovery subset fallback."""
+def capped_recovery_case(load_start=1, load_steps=6):
+    """Seven-battery fixture that reaches later SOC recovery subsets."""
+    load_end = load_start + load_steps
     optim = {
         "set_nocharge_from_grid": True,
         "number_of_deferrable_loads": 1,
@@ -60,7 +61,7 @@ def capped_recovery_case():
         "set_deferrable_startup_penalty": [1.0],
         "operating_hours_of_each_deferrable_load": [0],
         "start_timesteps_of_each_deferrable_load": [0],
-        "end_timesteps_of_each_deferrable_load": [7],
+        "end_timesteps_of_each_deferrable_load": [load_end],
         "lp_solver_timeout": 45,
     }
     plant = {
@@ -1186,8 +1187,8 @@ class TestBatteryAvailability(unittest.TestCase):
         self.assertAlmostEqual(final_soc[3], 0.05, delta=1e-4)
         self.assertAlmostEqual(float(res["P_deferrable0"].iloc[0]), 1000.0, delta=1.0)
 
-    def test_unverified_retry_bounds_capped_search_and_retains_single_floor(self):
-        """The capped search finds an individually reachable floor under one shared time budget."""
+    def test_unverified_retry_complete_search_retains_reachable_floor(self):
+        """Complete seven-battery search retains the individually reachable floor."""
         opt, df_input, p_pv, p_load = capped_recovery_case()
 
         original_solve = cp.Problem.solve
@@ -1222,15 +1223,52 @@ class TestBatteryAvailability(unittest.TestCase):
         )
 
         time_limits = [solver_time_limit(call) for call in solve_calls]
-        self.assertEqual(
-            len(time_limits), 73
-        )  # initial, 7 singletons, 64 subsets, 1 retained-floor trial
+        # Initial solve, seven singleton trials, and 119 multi-floor subsets.
+        self.assertEqual(len(time_limits), 127)
         self.assertEqual(time_limits[0], 45)
         self.assertTrue(all(0 < limit <= 45 for limit in time_limits[1:]))
         self.assertTrue(
             all(a >= b for a, b in zip(time_limits[1:-1], time_limits[2:], strict=True))
         )
         self.assertLess(time_limits[-1], time_limits[1])
+
+    def test_unverified_retry_covers_all_seven_battery_subsets(self):
+        """The exact search retains both reachable floors when load frees two PV steps."""
+        opt, df_input, p_pv, p_load = capped_recovery_case(load_start=2, load_steps=5)
+        solve_calls = []
+        original_solve = cp.Problem.solve
+
+        def capture_solve(problem, *args, **kwargs):
+            solve_calls.append(kwargs.copy())
+            return original_solve(problem, *args, **kwargs)
+
+        with mock.patch.object(cp.Problem, "solve", new=capture_solve):
+            res = opt.perform_naive_mpc_optim(
+                df_input,
+                p_pv,
+                p_load,
+                N,
+                soc_init=[0.05] * 7,
+                soc_final=[0.05] * 7,
+                def_total_hours=[0],
+                def_total_timestep=[5],
+                def_start_timestep=[2],
+                def_end_timestep=[7],
+                battery_availability=np.eye(7, N).tolist(),
+                def_availability=[[0.0, 0.0] + [1.0] * 5 + [0.0] * (N - 7)],
+            )
+
+        recovery_flags = [int(p.value) for p in opt.param_soc_low_required]
+        final_soc = [float(res[f"SOC_opt_{k}"].iloc[-1]) for k in range(7)]
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertEqual(recovery_flags, [1, 1, 0, 0, 0, 0, 0])
+        self.assertAlmostEqual(final_soc[0], 0.3, delta=1e-4)
+        self.assertAlmostEqual(final_soc[1], 0.3, delta=1e-4)
+        for soc in final_soc[2:]:
+            self.assertAlmostEqual(soc, 0.05, delta=1e-4)
+        # Initial solve, seven single-floor trials, then 112 subsets through the
+        # first feasible five-floor relaxation.
+        self.assertEqual(len(solve_calls), 120)
 
     def test_unverified_retry_stops_solver_calls_at_shared_deadline(self):
         """A clocked retry phase stops before issuing another solve after deadline."""

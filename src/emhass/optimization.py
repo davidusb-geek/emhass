@@ -19,9 +19,10 @@ from emhass.coordinator.site import site_inverter, site_kind, site_problem
 # (see Optimization._get_stress_segments for why this bound is generous).
 STRESS_SEGMENTS_MAX = 100
 
-# Bound exact SOC-floor subset search for large battery fleets. If this is reached,
-# the recovery check still tries the all-relaxed set as a feasible fallback.
-MAX_SOC_RECOVERY_SUBSET_TRIALS = 64
+# Bound exact SOC-floor subset search for large battery fleets. 128 covers all
+# multi-floor subsets for seven batteries; larger fleets also get a bounded
+# single-retained-floor pass before the all-relaxed fallback.
+MAX_SOC_RECOVERY_SUBSET_TRIALS = 128
 
 # Keys the thermal model actually reads from a load's thermal_config (issue #943).
 # Any other key is silently ignored, so a typo such as the singular
@@ -12542,6 +12543,9 @@ class Optimization:
             original_required = {k: float(self.param_soc_low_required[k].value) for k in unverified}
             accepted_relaxation = None
             inconclusive_trial = False
+            # This budget applies only to the unverified-floor trial phase. The
+            # initial optimization and later binary-relaxed rescue each retain
+            # their existing solver timeout.
             retry_deadline = time.perf_counter() + float(timeout)
             retry_deadline_expired = False
 
