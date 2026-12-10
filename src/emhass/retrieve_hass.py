@@ -4350,7 +4350,7 @@ class RetrieveHass:
                     self.logger.error(HASS_REDIRECT_REFUSED)
                     return False
                 if 200 <= response.status < 300:
-                    self.logger.info("Successfully posted to %s = %r", entity_id, state)
+                    self.logger.info("Successfully posted to %s = %.300r", entity_id, state)
                     return True
                 self.logger.warning(f"Failed to post {entity_id}. Status code: {response.status}")
                 return False

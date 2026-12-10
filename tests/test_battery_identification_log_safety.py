@@ -3,6 +3,7 @@
 No real Home Assistant or Sigenergy actions; cache fixtures are isolated.
 """
 
+import contextlib
 import copy
 import io
 import json
@@ -81,6 +82,132 @@ class TestBatteryIdentificationLogSafety(unittest.IsolatedAsyncioTestCase):
             "0.9747 to 0.9747 (symmetric sqrt of the identified "
             "round-trip efficiency).\n",
         )
+
+    def test_malformed_numeric_fields_do_not_break_summary_or_recommendation(self):
+        for field in ("capacity_kwh", "round_trip_efficiency", "eta_charge_symmetric"):
+            for value in ("X" * 200_000, {"bad": "value"}, ["bad"], 10**400, True):
+                with self.subTest(field=field, kind=type(value).__name__):
+                    payload = copy.deepcopy(self.payload)
+                    if field == "eta_charge_symmetric":
+                        payload[field] = value
+                    else:
+                        payload[field]["value"] = value
+                    self.stream.seek(0)
+                    self.stream.truncate(0)
+                    stderr = io.StringIO()
+                    with contextlib.redirect_stderr(stderr):
+                        command_line._log_battery_identification_summary(
+                            self.logger, payload, self.plant_conf
+                        )
+                        command_line._log_battery_identification_recommendation(
+                            self.logger, payload, self.plant_conf
+                        )
+                    self.assertEqual(stderr.getvalue(), "")
+                    self.assert_safe_lines(2)
+                    self.assertLess(len(self.stream.getvalue()), 2000)
+                    self.assertIn("identification: capacity", self.stream.getvalue())
+                    self.assertIn("identification recommendation:", self.stream.getvalue())
+
+    async def test_deep_json_attempts_refit(self):
+        for count in (1, 2):
+            with self.subTest(count=count):
+                self.stream.seek(0)
+                self.stream.truncate(0)
+                with tempfile.TemporaryDirectory() as folder:
+                    path = pathlib.Path(folder) / "battery_identification.json"
+                    path.write_text("[" * 20_000 + "0" + "]" * 20_000)
+                    plant = dict(self.plant_conf, number_of_batteries=count)
+                    sensors = {
+                        "sensor_power_battery": "power" if count == 1 else ["p0", "p1"],
+                        "sensor_battery_state_of_charge": "soc" if count == 1 else ["s0", "s1"],
+                    }
+                    with patch.object(
+                        command_line,
+                        "retrieve_home_assistant_data",
+                        AsyncMock(return_value=(False, None, None)),
+                    ) as retrieve:
+                        await command_line.identify_battery(
+                            self.logger,
+                            {},
+                            plant,
+                            sensors,
+                            FakeRetrieveHass(),
+                            {"data_path": pathlib.Path(folder)},
+                            False,
+                            "unused.pkl",
+                        )
+                        retrieve.assert_awaited_once()
+                    self.assertEqual(
+                        self.stream.getvalue().count("result unreadable (RecursionError)"), 1
+                    )
+                    self.assertNotIn("failed unexpectedly", self.stream.getvalue())
+                    self.assertIsNone(command_line._read_raw_battery_identification_json(path))
+
+    async def test_non_object_json_attempts_refit(self):
+        for payload in ([], "invalid", 42, True):
+            with self.subTest(payload=payload), tempfile.TemporaryDirectory() as folder:
+                path = pathlib.Path(folder) / "battery_identification.json"
+                path.write_text(json.dumps(payload))
+                with patch.object(
+                    command_line,
+                    "retrieve_home_assistant_data",
+                    AsyncMock(return_value=(False, None, None)),
+                ) as retrieve:
+                    await command_line.identify_battery(
+                        self.logger,
+                        {},
+                        self.plant_conf,
+                        {"sensor_power_battery": "power", "sensor_battery_state_of_charge": "soc"},
+                        FakeRetrieveHass(),
+                        {"data_path": pathlib.Path(folder)},
+                        False,
+                        "unused.pkl",
+                    )
+                    retrieve.assert_awaited_once()
+                self.assertNotIn("failed unexpectedly", self.stream.getvalue())
+
+    async def test_agreement_hold_log_is_safe_for_single_and_multi_battery(self):
+        for count in (1, 2):
+            for eta in (0.994, "0.994\nERROR forged\x1b\u2028", True, float("inf"), 10**400):
+                with self.subTest(count=count, kind=type(eta).__name__):
+                    self.stream.seek(0)
+                    self.stream.truncate(0)
+                    entry = copy.deepcopy(self.payload)
+                    entry["eta_charge_symmetric"] = eta
+                    entry["last_attempt"] = {
+                        "status": "low_confidence",
+                        "attempted_at": datetime.now(UTC).isoformat(),
+                        "agreement_hold": True,
+                    }
+                    plant = self.plant_conf
+                    sensors = None
+                    cache = entry
+                    if count == 2:
+                        entry["sensors"] = {"power": "p0", "soc": "s0"}
+                        sibling = copy.deepcopy(self.payload)
+                        sibling["sensors"] = {"power": "p1", "soc": "s1"}
+                        cache = {"schema_version": 2, "batteries": {"0": entry, "1": sibling}}
+                        plant = {
+                            "number_of_batteries": 2,
+                            "battery_nominal_energy_capacity": [32240, 32240],
+                            "battery_charge_efficiency": [0.9747, 0.9747],
+                        }
+                        sensors = {
+                            "sensor_power_battery": ["p0", "p1"],
+                            "sensor_battery_state_of_charge": ["s0", "s1"],
+                        }
+                    stderr = io.StringIO()
+                    with contextlib.redirect_stderr(stderr):
+                        await self.assert_cache_hit_no_refit(cache, plant, sensors)
+                    self.assertEqual(stderr.getvalue(), "")
+                    self.assert_safe_lines(count * 2)
+                    lines = self.stream.getvalue()
+                    self.assertEqual(
+                        "stored estimate (one-way efficiency" in lines, eta in (0.994, 10**400)
+                    )
+                    self.assertLess(len(lines), 2000)
+                    if eta == 0.994:
+                        self.assertIn("one-way efficiency 0.994", lines)
 
     def test_none_ci_keeps_existing_wording(self):
         self.payload["capacity_kwh"].update(ci_low=None, ci_high=None)
@@ -260,6 +387,18 @@ class TestBatteryIdentificationLogSafety(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(session.post.call_args.kwargs["data"])["state"], payload)
         self.assert_safe_lines(1)
         self.assertIn(r"\nERROR forged\u2028", self.stream.getvalue())
+
+        # Large but serializable malformed states retain the original wire payload.
+        self.stream.seek(0)
+        self.stream.truncate(0)
+        payload = "X" * 200_000 + "\nERROR forged"
+        with patch.object(rh, "_get_session", AsyncMock(return_value=session)):
+            self.assertTrue(
+                await rh.post_scalar_sensor("sensor.battery_identified_capacity", payload, {})
+            )
+        self.assertEqual(json.loads(session.post.call_args.kwargs["data"])["state"], payload)
+        self.assert_safe_lines(1)
+        self.assertLess(len(self.stream.getvalue()), 500)
 
         # Normal numeric values retain the original exact logging format.
         self.stream.seek(0)

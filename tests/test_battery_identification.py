@@ -537,6 +537,52 @@ class TestIdentifyBatteryOrchestrator(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(rh2.published, {})
 
+    async def test_unreadable_cache_refit_recovers_and_warns_once(self):
+        for count in (1, 2):
+            for successful in (True, False):
+                with self.subTest(count=count, successful=successful):
+                    self._json_path().write_text("[" * 20_000 + "0" + "]" * 20_000)
+                    df = _make_history(
+                        10000.0,
+                        0.90,
+                        n_cycles=6 if successful else 1,
+                        soc_low=20.0 if successful else 50.0,
+                        soc_high=80.0 if successful else 54.0,
+                    )
+                    if count == 2:
+                        self._set_n2_config(["p0", "p1"], ["s0", "s1"])
+                        df = pd.concat(
+                            [
+                                df.rename(
+                                    columns={
+                                        "sensor_power_battery": "p0",
+                                        "sensor_battery_state_of_charge": "s0",
+                                    }
+                                ),
+                                df.rename(
+                                    columns={
+                                        "sensor_power_battery": "p1",
+                                        "sensor_battery_state_of_charge": "s1",
+                                    }
+                                ),
+                            ],
+                            axis=1,
+                        )
+                    with self.assertLogs("test_identify_battery", level="INFO") as cm:
+                        await self._run(self._conf(24), df=df)
+                    self.assertEqual(
+                        sum("result unreadable (RecursionError)" in m for m in cm.output), 1
+                    )
+                    self.assertFalse(any("failed unexpectedly" in m for m in cm.output))
+                    payload = json.loads(self._json_path().read_text())
+                    entries = [payload] if count == 1 else list(payload["batteries"].values())
+                    self.assertEqual(len(entries), count)
+                    for entry in entries:
+                        if successful:
+                            self.assertEqual(entry["status"], "ok")
+                        else:
+                            self.assertIn("last_attempt", entry)
+
     async def test_n1_backoff_expires_and_refits(self):
         """After the failure-only payload's mtime is aged past max_age (the
         mechanism the backoff rides on, since N=1 freshness is mtime-only via
