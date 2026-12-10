@@ -278,3 +278,15 @@ test('a timed-out save is reported as an unknown outcome whichever error the bro
   await plain.ctx.saveConfiguration({});
   assert.doesNotMatch(out2[0], /may still have saved/, 'an abort that is not our timeout is not an unknown outcome');
 });
+
+test('a list-view render error keeps recovery buttons bound and blocks list-view save (#1446)', async () => {
+  const s = setup(() => json(200, saved));
+  s.ctx.loadConfigurationListView = () => { throw new Error('broken field'); };
+  await s.load();
+  for (const id of ['defaults', 'json-toggle', 'save']) assert.equal(typeof s.nodes[id].listeners.click, 'function', id);
+  assert.match(s.nodes['alert-text'].textContent, /broken field/);
+  const res = await s.ctx.saveConfiguration({});
+  assert.equal(res, 0);
+  assert.match(s.nodes['alert-text'].textContent, /Cannot save while the configuration form failed to render/);
+  assert.deepEqual(setConfigCalls(s), []);
+});

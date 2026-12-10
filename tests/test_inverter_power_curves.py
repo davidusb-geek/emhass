@@ -697,13 +697,13 @@ def test_set_config_rejects_an_invalid_active_curve_without_touching_saved_files
     good = {"inverter_is_hybrid": True, DC_AC: DISCHARGE_CURVE}
     assert web.post(good)[0] == 200
     config_before = web.conf["config_path"].read_bytes()
-    params_before = (web.conf["data_path"] / "params.pkl").read_bytes()
+    params_before = (web.conf["data_path"] / "params.json").read_bytes()
     status, body = web.post({"inverter_is_hybrid": True, DC_AC: INVALID_CURVE})
     assert status == 400
     assert DC_AC in " ".join(body)
     assert "efficiency" in " ".join(body)
     assert web.conf["config_path"].read_bytes() == config_before
-    assert (web.conf["data_path"] / "params.pkl").read_bytes() == params_before
+    assert (web.conf["data_path"] / "params.json").read_bytes() == params_before
 
 
 def test_set_config_rejects_an_invalid_curve_even_while_hybrid_is_off(web):
@@ -744,7 +744,7 @@ def test_startup_params_survive_an_invalid_persisted_curve(web):
         web.ws._build_and_save_params(config, "profit", "INFO", web.conf["config_path"])
     )
     assert params["plant_conf"][DC_AC] == []
-    assert (web.conf["data_path"] / "params.pkl").exists()
+    assert (web.conf["data_path"] / "params.json").exists()
 
 
 # --------------------------------------------------------------------------- #
@@ -755,7 +755,7 @@ def test_startup_params_survive_an_invalid_persisted_curve(web):
 def _web_state(web) -> tuple[bytes, bytes]:
     return (
         web.conf["config_path"].read_bytes(),
-        (web.conf["data_path"] / "params.pkl").read_bytes(),
+        (web.conf["data_path"] / "params.json").read_bytes(),
     )
 
 
@@ -892,7 +892,7 @@ def test_startup_params_survive_a_saved_configuration_with_more_than_one_inverte
         web.ws._build_and_save_params(config, "profit", "INFO", web.conf["config_path"])
     )
     assert params["plant_conf"]["number_of_inverters"] == 2
-    assert (web.conf["data_path"] / "params.pkl").exists()
+    assert (web.conf["data_path"] / "params.json").exists()
 
 
 class _AppLogCapture(logging.Handler):

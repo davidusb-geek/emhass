@@ -6,6 +6,7 @@ import contextlib
 import contextvars
 import copy
 import functools
+import locale
 import logging
 import math
 import operator
@@ -15,19 +16,18 @@ import re
 import socket
 import threading
 import time
-import uuid
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Self
 from urllib.parse import quote
 
-import aiofiles
 import aiohttp
 import numpy as np
 import orjson
 import pandas as pd
 
+from emhass import state_files
 from emhass.connection_manager import (
     HASS_HISTORY_TIMEOUT,
     HASS_REDIRECT_REFUSED,
@@ -120,14 +120,29 @@ async def run_metadata_io(func, /, *args):
     )
 
 
-def read_metadata_text(metadata_path: pathlib.Path) -> str | None:
+# metadata.json is a few KiB; a larger one is not EMHASS's
+_METADATA_MAX_BYTES = 16 << 20
+
+
+def _metadata_encoding() -> str:
+    """The platform's encoding, the one open() uses for text: metadata.json is written
+    and read in it (a currency sign is not UTF-8 on Windows)."""
+    return locale.getpreferredencoding(False)
+
+
+def read_metadata_text(metadata_path: pathlib.Path, nofollow: bool = False) -> str | None:
     """metadata.json's text, or None when there is no file. Text in the platform's
-    encoding, as save_metadata_entry writes it. Blocking: run it on the metadata thread
-    (run_metadata_io)."""
-    if not os.path.isfile(metadata_path):
+    encoding, as save_metadata_entry writes it. Only a regular file is read, opened
+    without blocking (a FIFO cannot hold the thread), and with ``nofollow`` not through a
+    link (state_files.read_regular_file); NotARegularFile or FileTooLarge (OSError)
+    otherwise. Blocking: run it on the metadata thread (run_metadata_io)."""
+    try:
+        content = state_files.read_regular_file(
+            metadata_path, nofollow=nofollow, max_size=_METADATA_MAX_BYTES
+        )
+    except FileNotFoundError:
         return None
-    with open(metadata_path) as file:
-        return file.read()
+    return content.decode(_metadata_encoding())
 
 
 def save_metadata_entry(
@@ -136,26 +151,46 @@ def save_metadata_entry(
     entry: dict,
     time_step: int,
     logger: logging.Logger,
+    nofollow: bool = True,
 ) -> None:
     """Save one entity's entry in metadata.json and lower its lowest_time_step to
-    time_step if needed, committed via an atomic os.replace so a reader never sees a
-    truncated or half-written document. Blocking: run it on the metadata thread
-    (run_metadata_io), where calls do not interleave."""
-    if os.path.isfile(metadata_path):
-        with open(metadata_path) as file:
-            content = file.read()
+    time_step if needed, committed whole (state_files.replace_whole_sync: a new temp
+    file with a random name, created exclusively without following a link, then
+    os.replace) so a reader never sees a truncated or half-written document. The file
+    read first is read as read_metadata_text reads it (with ``nofollow``, in a shared
+    layout, never through a link); one that cannot be read or parsed is set aside as
+    corrupt when it can be. A set-aside that fails (any OS error, a folder at
+    metadata_corrupt.json say) is logged and the fresh index, with the entry, is
+    still written. An index write that fails (any OS error: a folder at the name, a
+    permission error, a full or read-only disk) is logged and the call returns
+    without raising: the entity file is saved, its entry is not. Blocking: run it on
+    the metadata thread (run_metadata_io), where calls do not interleave."""
+    try:
+        content = read_metadata_text(metadata_path, nofollow)
+    except (OSError, ValueError):
+        content = ""  # not a file EMHASS wrote: handled as corrupt
+    if content is not None:
         try:
             metadata = orjson.loads(content)
+            if not isinstance(metadata, dict):
+                raise orjson.JSONDecodeError("not an object", "", 0)
         except orjson.JSONDecodeError:
             logger.error(f"Corrupted metadata file found at {metadata_path}. Creating a new one.")
             metadata = {}
             # Quarantine the corrupted file; tolerate it already having been moved
-            # by a concurrent process.
+            # by a concurrent process, or not being movable there (a folder at either
+            # name): the fresh index is still written when it can be.
             corrupt_path = metadata_path.with_name("metadata_corrupt.json")
             try:
                 os.replace(metadata_path, corrupt_path)
             except FileNotFoundError:
                 pass
+            except OSError as exc:
+                logger.error(
+                    "The corrupted metadata file could not be set aside as metadata_corrupt.json "
+                    "(%s)",
+                    type(exc).__name__,
+                )
     else:
         metadata = {}
     # Save entity metadata, key = entity_id
@@ -163,13 +198,23 @@ def save_metadata_entry(
     # Find lowest frequency to set for continual loop freq
     if metadata.get("lowest_time_step") is None or metadata["lowest_time_step"] > time_step:
         metadata["lowest_time_step"] = time_step
-    # Atomic commit: write to a per-process temp file then os.replace, so a
-    # concurrent reader always sees a complete document (old or new, never a
-    # partial write).
-    tmp_path = metadata_path.with_name(f"metadata.json.{os.getpid()}.tmp")
-    with open(tmp_path, "w") as file:
-        file.write(orjson.dumps(metadata, option=orjson.OPT_INDENT_2).decode())
-    os.replace(tmp_path, metadata_path)
+    try:
+        state_files.replace_whole_sync(
+            metadata_path,
+            orjson.dumps(metadata, option=orjson.OPT_INDENT_2)
+            .decode()
+            .encode(_metadata_encoding()),
+            state_files.SHARED_MODE,
+        )
+    except OSError as exc:
+        # Any OS error (a folder at metadata.json, a permission error, a full or
+        # read-only disk): the entity file is saved, its entry is not
+        logger.error(
+            "metadata.json of the saved entities could not be written (%s): the entry of %s "
+            "is not saved in it",
+            type(exc).__name__,
+            entity_id,
+        )
 
 
 header_accept = "application/json"
@@ -1554,8 +1599,9 @@ class RetrieveHass:
         ``unavailable`` collects the buckets where the sensor was unavailable or unknown.
         ``staleness`` collects the (last real state per bucket, real readings per
         bucket, marker buckets) triple described for ``record_staleness`` in
-        :meth:`get_data`. ``bucket_rows`` collects the (sum, number of numeric rows)
-        pair per bucket, to merge a bucket that holds rows from two days.
+        :meth:`get_data`. ``bucket_rows`` collects the (time-weighted sum, valid seconds,
+        numeric source buckets) per day, to merge buckets across days and distinguish a
+        numeric prefix estimate from an actual source row.
         """
         # Only the two columns read below: a frame of every key the rows carry would have
         # one column per distinct key, rows x keys cells for a reply of distinct keys.
@@ -1596,28 +1642,30 @@ class RetrieveHass:
         in_day = ~early & np.asarray(
             changed <= day_start + pd.Timedelta(days=1) + _REPLY_TIME_MARGIN
         )
+        all_values = _numeric_states(df_raw["state"])
+        carried_position = None
         if before.any() and not np.asarray(changed == day_start).any():
-            # The state carried into the day, as an older Home Assistant dates it (its own
-            # last_changed, hours or months before): it is the state at the day's start,
-            # so the newest row before the start is kept there, first in the reply as
-            # Home Assistant puts its carried state (record_staleness reads it so). A
-            # reply that already has a row at the day's start does not need it.
-            carried = np.flatnonzero(before)[changed[before].argmax()]
-            in_day[carried] = True
-            stamps = changed.to_series(index=range(len(changed)))
-            stamps.iloc[carried] = day_start
-            order = np.r_[carried, np.delete(np.arange(len(changed)), carried)]
-            changed = pd.DatetimeIndex(stamps.iloc[order])
-            df_raw, in_day = df_raw.iloc[order].reset_index(drop=True), in_day[order]
+            carried_position = np.flatnonzero(before)[changed[before].argmax()]
+            # Keep the carried state separate from the source rows. A recent row keeps
+            # its real time for margin weighting; an older one still supplies the start
+            # state, but neither is an observation inside this requested day.
+            in_day[carried_position] = True
+        carried_state = all_values.iloc[carried_position] if carried_position is not None else None
+        kept_positions = np.flatnonzero(in_day)
+        carried_kept_position = (
+            int(np.flatnonzero(kept_positions == carried_position)[0])
+            if carried_position is not None
+            else None
+        )
         if not in_day.all():
             self.logger.warning(
                 f"Left out {int((~in_day).sum())} of {len(df_raw)} history rows of {var} "
                 f"for {day_start.date()}: they are dated outside the requested day."
             )
-            df_raw, changed = df_raw[in_day], changed[in_day]
-            if len(df_raw) == 0:
-                return None
-        values = _numeric_states(df_raw["state"])
+        df_raw, changed = df_raw.iloc[kept_positions], changed[kept_positions]
+        values = all_values.iloc[kept_positions]
+        if not len(df_raw) and carried_state is None:
+            return None
         if state_counts is not None:
             # Rows whose state is neither a finite number nor a marker of no reading
             no_reading = df_raw["state"].isna() | df_raw["state"].isin(
@@ -1627,35 +1675,194 @@ class RetrieveHass:
             counts[0] += int((values.isna() & ~no_reading).sum())
             counts[1] += int(values.notna().sum())
         df_tp = pd.DataFrame({var: values.to_numpy()}, index=changed)
-        states = df_tp[var].sort_index()
-        last_state = states.iloc[-1]
-        raw_states = df_tp[var] if staleness is not None else None
-        # Every day on one grid anchored on the epoch. With a step that divides a day
-        # these are the buckets from each day's own midnight; with one that does not,
-        # the bucket across midnight gets rows from both days and is merged later.
-        resampler = df_tp.resample(self.freq, origin="epoch")
+        states = df_tp[var].sort_index(kind="stable")
+        day_end = day_start + pd.Timedelta(days=1)
+        window_states = states[(states.index >= day_start) & (states.index < day_end)]
+        if window_states.empty and carried_state is None:
+            return None
+        last_state = window_states.iloc[-1] if not window_states.empty else np.nan
+        clipped_states = df_tp[var]
+        if carried_kept_position is not None:
+            order = np.r_[
+                carried_kept_position, np.delete(np.arange(len(values)), carried_kept_position)
+            ]
+            raw_index = changed[order].tolist()
+            raw_index[0] = day_start
+            clipped_states = pd.Series(
+                values.iloc[order].to_numpy(), index=pd.DatetimeIndex(raw_index), name=var
+            )
+        raw_states = clipped_states if staleness is not None else None
+        metadata_states = (
+            clipped_states.sort_index(kind="stable")
+            if carried_kept_position is not None and pd.isna(carried_state)
+            else states
+        )
+        staleness_states = states
+        if carried_kept_position is not None and pd.isna(carried_state):
+            clipped_marker = pd.Series(
+                [np.nan],
+                index=pd.DatetimeIndex([day_start], name=states.index.name),
+                name=var,
+            )
+            staleness_states = pd.concat([states, clipped_marker]).sort_index(kind="stable")
+        # Weight only time within this requested day. The day-edge bucket is partial
+        # when the step does not divide a day; adjacent day's half is merged later.
+        core_frame, weighted_sum, valid_seconds = self._time_weighted_resample(
+            window_states, day_start, day_end, prefix_state=carried_state
+        )
+        # Preserve the existing one-hour request margin outside the requested day.
+        # Complete outside buckets remain available to callers. The final requested
+        # day also uses margin rows in its right-edge bucket, which has no next-day
+        # request to supply that half.
+        outside_rows = (states.index < day_start) | (states.index >= day_end)
+        df_tp = core_frame
+        if outside_rows.any():
+            margin_states = states[
+                (states.index >= day_start - _REPLY_TIME_MARGIN)
+                & (states.index <= day_end + _REPLY_TIME_MARGIN)
+            ]
+            margin_frame, _, _ = self._time_weighted_resample(
+                margin_states,
+                day_start - _REPLY_TIME_MARGIN,
+                day_end + _REPLY_TIME_MARGIN + self.freq,
+            )
+            outside_day = (margin_frame.index + self.freq <= day_start) | (
+                margin_frame.index >= day_end
+            )
+            if carried_kept_position is not None:
+                carried_timestamp = changed[carried_kept_position]
+                carried_bucket = carried_timestamp.floor(self.freq)
+                if carried_bucket + self.freq <= day_start:
+                    other_bucket_rows = (
+                        (states.index.floor(self.freq) == carried_bucket)
+                        & (states.index != carried_timestamp)
+                    ).any()
+                    if not other_bucket_rows:
+                        outside_day &= margin_frame.index != carried_bucket
+            df_tp = core_frame.combine_first(margin_frame.loc[outside_day])
+            if is_last_day:
+                right_boundary = (margin_frame.index < day_end) & (
+                    margin_frame.index + self.freq > day_end
+                )
+                has_margin_rows = (
+                    (states.index >= day_end) & (states.index < day_end + self.freq)
+                ).any()
+                if right_boundary.any() and has_margin_rows:
+                    boundary_index = margin_frame.index[right_boundary]
+                    df_tp.loc[boundary_index] = margin_frame.loc[boundary_index]
+            if is_first_day:
+                left_boundary = (margin_frame.index < day_start) & (
+                    margin_frame.index + self.freq > day_start
+                )
+                has_margin_rows = (
+                    (states.index >= day_start - self.freq) & (states.index < day_start)
+                ).any()
+                if left_boundary.any() and has_margin_rows:
+                    boundary_index = margin_frame.index[left_boundary]
+                    df_tp.loc[boundary_index] = margin_frame.loc[boundary_index]
+        last_core_bucket = core_frame.index[-1]
         if bucket_rows is not None:
-            bucket_rows.append((resampler[var].sum(), resampler[var].count()))
-        df_tp = resampler.mean()
+            numeric_source_buckets = (
+                window_states[window_states.notna()].index.floor(self.freq).unique()
+            )
+            bucket_rows.append((weighted_sum, valid_seconds, numeric_source_buckets))
         if staleness is not None:
-            staleness.append(self._staleness_buckets(raw_states, states, df_tp.index, day))
-        tail = self._tail_buckets(df_tp.index[-1], day, is_last_day)
+            staleness.append(
+                self._staleness_buckets(raw_states, staleness_states, df_tp.index, day)
+            )
+        tail = self._tail_buckets(last_core_bucket, day, is_last_day)
         if unavailable is not None:
             # The bucket holding the day's last instant, which may end after midnight
             day_end = (self._as_utc(day) + pd.Timedelta(days=1)).ceil(self.freq) - self.freq
             after = (
                 tail
                 if is_last_day
-                else pd.date_range(df_tp.index[-1] + self.freq, day_end, freq=self.freq)
+                else pd.date_range(last_core_bucket + self.freq, day_end, freq=self.freq)
             )
-            unavailable.append(self._unavailable_buckets(states, df_tp[var], after))
-        if not hold_unchanged_tail or pd.isna(last_state) or tail.empty:
+            row_means = metadata_states.resample(self.freq, origin="epoch").mean()
+            unavailable.append(self._unavailable_buckets(metadata_states, row_means, after))
+        tail_state = carried_state if window_states.empty else last_state
+        if not hold_unchanged_tail or pd.isna(tail_state) or tail.empty:
             return df_tp
         self.logger.info(
             f"Holding the last state of {var} for {len(tail)} bucket(s) after its last "
             "recorded change: the history cannot show whether the sensor is still reporting."
         )
-        return pd.concat([df_tp, pd.DataFrame({var: last_state}, index=tail)])
+        return pd.concat([df_tp, pd.DataFrame({var: tail_state}, index=tail)])
+
+    def _time_weighted_resample(
+        self,
+        states: pd.Series,
+        day_start: pd.Timestamp,
+        day_end: pd.Timestamp,
+        prefix_state: float | None = None,
+    ) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
+        """Average each observed bucket by how long its numeric state held.
+
+        A bucket with no history rows remains NaN. Inside an observed bucket the
+        preceding state contributes only up to its first row; markers end that
+        state's interval and never contribute duration themselves. A carried state can
+        supply the first bucket's prefix on this private resampling copy without
+        becoming a source row elsewhere in history processing.
+        """
+        if prefix_state is not None:
+            prefix_index = pd.DatetimeIndex([day_start])
+            prefix_index.name = states.index.name
+            prefix = pd.Series([prefix_state], index=prefix_index, name=states.name)
+            states = pd.concat([prefix, states])
+        if states.empty:
+            empty = pd.Series(dtype=float, index=pd.DatetimeIndex([], tz="UTC"))
+            return pd.DataFrame({states.name: empty}), empty, empty
+
+        states = states.sort_index(kind="stable")
+        # Keep the complete regular grid, including empty buckets between rows.
+        bucket_index = states.resample(self.freq, origin="epoch").size().index
+        timestamps = states.index.as_unit("ns").asi8
+        values = states.to_numpy(dtype=float)
+        step_ns = self.freq.value
+        bucket_ns = (timestamps // step_ns) * step_ns
+        occupied, group_ids = np.unique(bucket_ns, return_inverse=True)
+
+        next_same_bucket = np.r_[bucket_ns[1:] == bucket_ns[:-1], False]
+        interval_end = np.where(
+            next_same_bucket,
+            np.r_[timestamps[1:], timestamps[-1]],
+            np.minimum(occupied[group_ids] + step_ns, day_end.value),
+        )
+        interval_duration = np.maximum(interval_end - timestamps, 0) / 1e9
+        numeric = np.isfinite(values) & (interval_duration > 0)
+        sums = np.bincount(
+            group_ids,
+            weights=np.where(numeric, values * interval_duration, 0.0),
+            minlength=len(occupied),
+        )
+        seconds = np.bincount(
+            group_ids,
+            weights=np.where(numeric, interval_duration, 0.0),
+            minlength=len(occupied),
+        )
+
+        # Each occupied bucket can inherit the state that was already in force at
+        # its start, but only across this bucket's prefix. Empty buckets stay empty.
+        first_positions = np.searchsorted(timestamps, occupied, side="left")
+        previous_positions = first_positions - 1
+        has_previous = previous_positions >= 0
+        previous_values = np.full(len(occupied), np.nan, dtype=float)
+        previous_values[has_previous] = values[previous_positions[has_previous]]
+        prefix_start = np.maximum(occupied, day_start.value)
+        prefix_end = timestamps[first_positions]
+        prefix_duration = np.maximum(prefix_end - prefix_start, 0) / 1e9
+        prefix_numeric = np.isfinite(previous_values) & (prefix_duration > 0)
+        sums += np.where(prefix_numeric, previous_values * prefix_duration, 0.0)
+        seconds += np.where(prefix_numeric, prefix_duration, 0.0)
+
+        occupied_index = pd.to_datetime(occupied, utc=True)
+        weighted_sum = pd.Series(sums, index=occupied_index, name=states.name)
+        valid_seconds = pd.Series(seconds, index=occupied_index, name=states.name)
+        bucket_mean = (weighted_sum / valid_seconds.where(valid_seconds > 0)).reindex(bucket_index)
+        weighted_sum = weighted_sum.reindex(bucket_index, fill_value=0.0)
+        valid_seconds = valid_seconds.reindex(bucket_index, fill_value=0.0)
+        return bucket_mean.to_frame(), weighted_sum, valid_seconds
 
     @staticmethod
     def _as_utc(day: pd.Timestamp) -> pd.Timestamp:
@@ -1871,24 +2078,31 @@ class RetrieveHass:
 
         With a time step that does not divide a day, the bucket across midnight is
         resampled once from each day's rows, so ``df_final`` holds it twice. Each
-        sensor's value there becomes the mean of all the bucket's numeric rows. A
+        sensor's value there becomes the mean weighted by valid time from both halves. A
         bucket listed as unavailable from one day's side is dropped from the list
         when the other day has a reading in it.
         """
+        observed_buckets_by_var = {}
+        for var, parts in bucket_rows_by_var.items():
+            observed = pd.DatetimeIndex([], tz="UTC")
+            for _, _, source_buckets in parts:
+                observed = observed.union(source_buckets)
+            observed_buckets_by_var[var] = observed
+
         duplicated = self.df_final.index.duplicated()
         if duplicated.any():
             straddling = self.df_final.index[duplicated].unique()
             merged = self.df_final[~duplicated].copy()
             for var, parts in bucket_rows_by_var.items():
-                sums = pd.concat([total for total, _ in parts])
-                counts = pd.concat([rows for _, rows in parts])
+                sums = pd.concat([total for total, _, _ in parts])
+                seconds = pd.concat([duration for _, duration, _ in parts])
                 sums = sums[sums.index.isin(straddling)].groupby(level=0).sum()
-                counts = counts[counts.index.isin(straddling)].groupby(level=0).sum()
-                merged.loc[counts.index, var] = sums / counts.where(counts > 0)
+                seconds = seconds[seconds.index.isin(straddling)].groupby(level=0).sum()
+                merged.loc[seconds.index, var] = sums / seconds.where(seconds > 0)
             self.df_final = merged
         for var, buckets in list(self.unavailable_buckets.items()):
-            if var in self.df_final.columns:
-                observed = self.df_final[var].reindex(buckets).notna().to_numpy()
+            if var in observed_buckets_by_var:
+                observed = buckets.isin(observed_buckets_by_var[var])
                 self.unavailable_buckets[var] = buckets[~observed]
 
     async def _get_data_rest_api(
@@ -4031,12 +4245,12 @@ class RetrieveHass:
                 # the temp name unique even if the same entity is published
                 # concurrently (this write is not on the metadata thread).
                 entity_file = data_file_path(entities_path, entity_id + ".json")
-                tmp_entity_path = entity_file.with_name(
-                    f"{entity_id}.json.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+                await asyncio.to_thread(
+                    state_files.replace_whole_sync,
+                    entity_file,
+                    orjson.dumps(parsed, option=orjson.OPT_INDENT_2),
+                    state_files.SHARED_MODE,
                 )
-                async with aiofiles.open(tmp_entity_path, "w") as file:
-                    await file.write(orjson.dumps(parsed, option=orjson.OPT_INDENT_2).decode())
-                os.replace(tmp_entity_path, entity_file)
 
                 # Save the required metadata to json file, on the metadata thread
                 # (save_metadata_entry); the time step in minutes, a day included.
@@ -4057,6 +4271,7 @@ class RetrieveHass:
                     entry,
                     int(self.freq.total_seconds() / 60),
                     self.logger,
+                    state_files.shared_layout(self.emhass_conf),
                 )
                 self.logger.debug("Saved " + entity_id + " to json file")
 

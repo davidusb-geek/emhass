@@ -33,7 +33,7 @@ import pandas as pd
 import pytest
 import time_machine
 
-from emhass import command_line, last_run, optimization, plan_store, utils, web_server
+from emhass import command_line, last_run, optimization, plan_store, state_files, utils, web_server
 from emhass.command_line import (
     OptimizationCache,
     dayahead_forecast_optim,
@@ -803,9 +803,9 @@ def test_replace_file_leaves_the_old_file_until_the_new_one_is_whole(tmp_path):
     seen = []
     real_replace = os.replace
 
-    def replace(src, dst):
-        seen.append(pathlib.Path(dst).read_text())  # what a reader sees just before
-        real_replace(src, dst)
+    def replace(src, dst, **dir_fds):
+        seen.append(target.read_text())  # what a reader sees just before
+        real_replace(src, dst, **dir_fds)
 
     with patch("emhass.utils.os.replace", replace):
         asyncio.run(utils.replace_file(target, "new"))
@@ -1004,12 +1004,12 @@ def test_the_dry_run_url_refuses_what_it_cannot_do(action, body):
 
 
 def _write_params(data_path: pathlib.Path, configure=None) -> None:
-    """Save params.pkl as the web server does, for _load_params_and_runtime."""
+    """Save params.json as the web server does, for _load_params_and_runtime."""
     params = asyncio.run(_params(data_path))
     if configure is not None:
         configure(params)
     (data_path / web_server.params_file).write_bytes(
-        pickle.dumps((data_path / "config.json", params))
+        state_files.params_content(data_path / "config.json", params)
     )
 
 

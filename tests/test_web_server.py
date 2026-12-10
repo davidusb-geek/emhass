@@ -2,7 +2,6 @@ import asyncio
 import logging
 import os
 import pathlib
-import pickle
 import runpy
 import sys
 import tempfile
@@ -48,45 +47,69 @@ class TestWebServer(unittest.IsolatedAsyncioTestCase):
         self.enterContext(
             patch.object(web_server.app.logger, "handlers", web_server.app.logger.handlers[:])
         )
+        # params.json and injection_dict.json are written through this (state_files)
+        self.mock_write_private = self.enterContext(
+            patch("emhass.state_files.write_private", new_callable=AsyncMock)
+        )
 
     def test_mark_safe(self):
         self.assertEqual(web_server.mark_safe(None), "")
         self.assertEqual(web_server.mark_safe("<b>test</b>"), "<b>test</b>")
 
-    @patch("emhass.web_server.aiofiles.open")
-    @patch("os.path.exists")
-    async def test_index(self, mock_exists, mock_file):
-        mock_exists.return_value = True
-        mock_data = pickle.dumps({"table1": "<html>table</html>"})
-        f = AsyncMock()
-        f.read.return_value = mock_data
-        mock_file.return_value.__aenter__.return_value = f
+    def _private_folder_with(self, name: str, content: bytes) -> pathlib.Path:
+        """A temporary private folder (the default layout) holding the saved file
+        ``name``, read by the page as the web server reads it (state_files)."""
+        folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.mock_conf["data_path"] = folder
+        self.mock_conf["private_path"] = folder
+        (folder / name).write_bytes(content)
+        return folder
+
+    async def test_index(self):
+        # The saved results page (injection_dict.json) is rendered into the page
+        self._private_folder_with(
+            "injection_dict.json",
+            orjson.dumps({"table1": "<table>the saved results table</table>"}),
+        )
         response = await self.client.get("/")
         self.assertEqual(response.status_code, 200)
         result = await response.get_data(as_text=True)
         self.assertIn("EMHASS", result)
+        self.assertIn("<table>the saved results table</table>", result)
 
-    @patch("emhass.web_server.aiofiles.open")
-    @patch("os.path.exists")
-    async def test_configuration(self, mock_exists, mock_file):
-        mock_exists.return_value = True
-        mock_data = pickle.dumps((pathlib.Path("/config"), {"some": "param"}))
-        f = AsyncMock()
-        f.read.return_value = mock_data
-        mock_file.return_value.__aenter__.return_value = f
+    async def test_configuration(self):
+        # The saved params (params.json) are what the page is rendered with
+        saved = {"some": "param"}
+        self._private_folder_with(
+            "params.json", orjson.dumps({"config_path": "/config", "params": saved})
+        )
+        rendered = []
+        real_get_template = web_server.templates.get_template
+
+        class Recording:  # the real template, its render arguments recorded
+            def __init__(self, template):
+                self.template = template
+
+            def render(self, *args, **kwargs):
+                rendered.append(kwargs)
+                return self.template.render(*args, **kwargs)
+
+        def get_template(name):
+            return Recording(real_get_template(name))
+
+        self.enterContext(patch.object(web_server.templates, "get_template", get_template))
         response = await self.client.get("/configuration")
         self.assertEqual(response.status_code, 200)
+        self.assertEqual([kwargs["config"] for kwargs in rendered], [saved])
 
-    @patch("emhass.web_server.aiofiles.open")
-    @patch("os.path.exists")
-    async def test_template_action(self, mock_exists, mock_file):
-        mock_exists.return_value = True
-        mock_data = pickle.dumps({"table1": "data"})
-        f = AsyncMock()
-        f.read.return_value = mock_data
-        mock_file.return_value.__aenter__.return_value = f
+    async def test_template_action(self):
+        self._private_folder_with(
+            "injection_dict.json", orjson.dumps({"table1": "<table>the saved results data</table>"})
+        )
         response = await self.client.get("/template")
         self.assertEqual(response.status_code, 200)
+        result = await response.get_data(as_text=True)
+        self.assertIn("<table>the saved results data</table>", result)
 
     @patch("emhass.web_server.build_config")
     @patch("emhass.web_server.build_params")
@@ -146,7 +169,8 @@ class TestWebServer(unittest.IsolatedAsyncioTestCase):
         mock_p2c.return_value = {"new": "config"}
         response = await self.client.post("/set-config", json={"some": "data"})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(mock_replace.call_count, 2)  # config.json, then params.pkl
+        self.assertEqual(mock_replace.call_count, 1)  # config.json
+        self.assertEqual(self.mock_write_private.call_count, 1)  # params.json
 
     @patch("emhass.web_server.aiofiles.open")
     @patch("os.path.exists")
@@ -228,7 +252,8 @@ class TestWebServer(unittest.IsolatedAsyncioTestCase):
         }
         response = await self.client.post("/set-config", json={"heat_topology": good_topology})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(mock_replace.call_count, 2)  # config.json, then params.pkl
+        self.assertEqual(mock_replace.call_count, 1)  # config.json
+        self.assertEqual(self.mock_write_private.call_count, 1)  # params.json
 
     @patch("emhass.web_server.set_input_data_dict")
     @patch("emhass.web_server.perfect_forecast_optim")
@@ -524,6 +549,8 @@ class TestWebServer(unittest.IsolatedAsyncioTestCase):
     async def test_clear_file_log(self, mock_file):
         mock_path = MagicMock()
         web_server.emhass_conf["data_path"] = mock_path
+        # the data folder is the private folder: the file is emptied as before
+        self.enterContext(patch("emhass.state_files.shared_layout", return_value=False))
         mock_file_path = MagicMock()
         mock_path.__truediv__.return_value = mock_file_path
         mock_file_path.exists.return_value = True
@@ -576,23 +603,22 @@ class TestWebServer(unittest.IsolatedAsyncioTestCase):
         triggers a logged error and proceeds with empty runtime parameters.
         """
         mock_path_exists.return_value = True
+        # the saved params, read from params.json as the web server reads it
+        self._private_folder_with(
+            "params.json", orjson.dumps({"config_path": "/config", "params": {"optim_conf": {}}})
+        )
 
         # Mock .read() for everything
         def aiofiles_side_effect(file, mode="r", *args, **kwargs):
             context_mock = AsyncMock()
             file_handle = AsyncMock()
             context_mock.__aenter__.return_value = file_handle
-            filename = str(file)
-            if "params.pkl" in filename:
-                content = pickle.dumps((pathlib.Path("/config"), {"optim_conf": {}}))
-                file_handle.read.return_value = content
-            else:
-                log_content = (
-                    "2024-01-01 12:00:00,000 INFO >> Obtaining params\n"
-                    "2024-01-01 12:00:01,000 INFO >> Setting input data dict\n"
-                    "2024-01-01 12:00:02,000 INFO >> Performing optimization..."
-                )
-                file_handle.read.return_value = log_content
+            log_content = (
+                "2024-01-01 12:00:00,000 INFO >> Obtaining params\n"
+                "2024-01-01 12:00:01,000 INFO >> Setting input data dict\n"
+                "2024-01-01 12:00:02,000 INFO >> Performing optimization..."
+            )
+            file_handle.read.return_value = log_content
             return context_mock
 
         mock_file.side_effect = aiofiles_side_effect
@@ -644,17 +670,16 @@ class TestWebServer(unittest.IsolatedAsyncioTestCase):
     ):
         """Test that sending valid JSON works correctly."""
         mock_path_exists.return_value = True
+        self._private_folder_with(
+            "params.json", orjson.dumps({"config_path": "/config", "params": {"optim_conf": {}}})
+        )
 
         # Reuse side effect
         def aiofiles_side_effect(file, mode="r", *args, **kwargs):
             context_mock = AsyncMock()
             file_handle = AsyncMock()
             context_mock.__aenter__.return_value = file_handle
-            if "params.pkl" in str(file):
-                content = pickle.dumps((pathlib.Path("/config"), {"optim_conf": {}}))
-                file_handle.read.return_value = content
-            else:
-                file_handle.read.return_value = "INFO >> Success"
+            file_handle.read.return_value = "INFO >> Success"
             return context_mock
 
         mock_file.side_effect = aiofiles_side_effect
@@ -706,22 +731,29 @@ class TestWebServer(unittest.IsolatedAsyncioTestCase):
     @patch("os.path.isdir")
     def test_validate_data_path(self, mock_isdir, mock_mkdir):
         root = pathlib.Path("/root")
-        # Case 1: Path exists
+        # Case 1: Path exists (the default layout: DATA_PATH names it)
         web_server.emhass_conf["data_path"] = pathlib.Path("/existing/data")
+        web_server.emhass_conf["private_path"] = pathlib.Path("/existing/data")
+        web_server.emhass_conf.pop("input_path", None)
         mock_isdir.return_value = True
         web_server._validate_data_path(root)
         self.assertEqual(web_server.emhass_conf["data_path"], pathlib.Path("/existing/data"))
         # Case 2: Path missing, fallback to /data/ exists
         web_server.emhass_conf["data_path"] = pathlib.Path("/missing/data")
-        # isdir side effect: First call (check emhass_conf) -> False, Second call (check /data/) -> True
-        mock_isdir.side_effect = [False, True]
+        web_server.emhass_conf["private_path"] = pathlib.Path("/missing/data")
+        # isdir: the data folder -> False, /data/ -> True, then the private folder -> True
+        mock_isdir.side_effect = [False, True, True]
         web_server._validate_data_path(root)
         self.assertEqual(web_server.emhass_conf["data_path"], pathlib.Path("/data"))
+        # the private folder was the data folder, so it follows it
+        self.assertEqual(web_server.emhass_conf["private_path"], pathlib.Path("/data"))
         # Case 3: Path missing, fallback missing -> create root/data
         web_server.emhass_conf["data_path"] = pathlib.Path("/missing/data")
-        mock_isdir.side_effect = [False, False]
+        web_server.emhass_conf["private_path"] = pathlib.Path("/missing/data")
+        mock_isdir.side_effect = [False, False, True]
         web_server._validate_data_path(root)
         self.assertEqual(web_server.emhass_conf["data_path"], root / "data/")
+        self.assertEqual(web_server.emhass_conf["private_path"], root / "data/")
         mock_mkdir.assert_called()
 
     @patch("emhass.web_server.get_websocket_client")
@@ -802,14 +834,19 @@ class TestWebServer(unittest.IsolatedAsyncioTestCase):
         mock_exists.return_value = False
         result = await web_server._load_injection_dict()
         self.assertIsNone(result)
-        # Test 2: File exists
+        # Test 2: File exists, read and parsed from the private folder
         mock_exists.return_value = True
-        mock_file = AsyncMock()
         mock_data = {"test_injection": "data"}
-        mock_file.read.return_value = pickle.dumps(mock_data)
-        mock_aio_open.return_value.__aenter__.return_value = mock_file
-        result = await web_server._load_injection_dict()
-        self.assertEqual(result, mock_data)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = pathlib.Path(tmp)
+            web_server.emhass_conf["data_path"] = folder
+            web_server.emhass_conf["private_path"] = folder
+            (folder / "injection_dict.json").write_bytes(orjson.dumps(mock_data))
+            result = await web_server._load_injection_dict()
+            self.assertEqual(result, mock_data)
+            # Test 3: not a results page: treated as not there yet
+            (folder / "injection_dict.json").write_bytes(b"[1, 2]")
+            self.assertIsNone(await web_server._load_injection_dict())
 
     @patch("os.path.exists")
     @patch("emhass.web_server.replace_file", new_callable=AsyncMock)
@@ -823,7 +860,7 @@ class TestWebServer(unittest.IsolatedAsyncioTestCase):
         params = await web_server._build_and_save_params(config, "cost", "INFO", c_path)
         self.assertEqual(params["optim_conf"]["costfun"], "cost")
         self.assertEqual(params["optim_conf"]["logging_level"], "INFO")
-        mock_replace.assert_called_once()
+        self.mock_write_private.assert_called_once()
         # Test 2: build_params fails
         mock_build_params.return_value = False
         with self.assertRaises(Exception) as context:
@@ -859,22 +896,22 @@ class TestWebServer(unittest.IsolatedAsyncioTestCase):
         # Ensure propagate was set to False on the mock, sparing our real logger!
         self.assertFalse(mock_logger.propagate)
 
-    @patch("os.path.exists")
-    @patch("os.listdir")
-    @patch("os.remove")
-    def test_cleanup_entities(self, mock_remove, mock_listdir, mock_exists):
+    def test_cleanup_entities(self):
         # Notice this is a normal `def`, not `async def`, because _cleanup_entities is synchronous
-        # Test 1: Directory doesn't exist
-        mock_exists.return_value = False
-        ent_path = web_server._cleanup_entities()
-        self.assertEqual(ent_path, web_server.emhass_conf["data_path"] / "entities")
-        mock_listdir.assert_not_called()
-        # Test 2: Directory exists, has files
-        mock_exists.return_value = True
-        mock_listdir.return_value = ["sensor1.json", "sensor2.json"]
-        web_server._cleanup_entities()
-        # Should have called remove twice (once for each file)
-        self.assertEqual(mock_remove.call_count, 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            data = pathlib.Path(tmp)
+            web_server.emhass_conf["data_path"] = data
+            web_server.emhass_conf["private_path"] = data
+            # Test 1: Directory doesn't exist
+            ent_path = web_server._cleanup_entities()
+            self.assertEqual(ent_path, data / "entities")
+            self.assertFalse(ent_path.exists())
+            # Test 2: Directory exists, has files: both removed
+            ent_path.mkdir()
+            (ent_path / "sensor1.json").write_text("{}")
+            (ent_path / "sensor2.json").write_text("{}")
+            web_server._cleanup_entities()
+            self.assertEqual(list(ent_path.iterdir()), [])
 
     @patch("emhass.web_server.aiofiles.open")
     @patch("os.path.exists")
@@ -1426,6 +1463,66 @@ class TestRuntimeParametersLog(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("‮", logged)
 
 
+class TestContinualPublishStart(unittest.IsolatedAsyncioTestCase):
+    """The continual_publish loop starts only when it is on in the saved
+    configuration; a runtime false still skips it for that run."""
+
+    RUN_ONLY = "continual_publish is set for this run only"
+
+    async def started(self, saved: bool, runtime: bool) -> bool:
+        params = orjson.dumps({"retrieve_hass_conf": {"continual_publish": saved}}).decode()
+        rh = MagicMock()
+        rh.close = AsyncMock()
+        input_data_dict = {"retrieve_hass_conf": {"continual_publish": runtime}, "rh": rh}
+        with (
+            patch.object(
+                web_server,
+                "_load_params_and_runtime",
+                AsyncMock(return_value=(params, "profit", "{}")),
+            ),
+            patch.object(
+                web_server, "set_input_data_dict", AsyncMock(return_value=input_data_dict)
+            ),
+            patch.object(
+                web_server, "_handle_action_dispatch", AsyncMock(return_value=("ok", 200))
+            ),
+            patch.object(web_server, "check_file_log", AsyncMock(return_value=False)),
+            patch.object(web_server, "continual_publish_thread", []),
+            patch.object(web_server.app, "add_background_task") as add_task,
+        ):
+            async with web_server.app.test_request_context(
+                "/action/publish-data", method="POST", json={}
+            ):
+                response = await web_server._action_call_unlocked("publish-data")
+        self.assertEqual(response.status_code, 200)
+        return add_task.called
+
+    async def test_a_runtime_true_does_not_start_the_loop(self):
+        self.assertFalse(await self.started(saved=False, runtime=True))
+
+    async def test_a_runtime_false_skips_the_loop(self):
+        self.assertFalse(await self.started(saved=True, runtime=False))
+
+    async def test_the_saved_setting_starts_the_loop(self):
+        self.assertTrue(await self.started(saved=True, runtime=True))
+
+    async def logged(self, saved: bool, runtime: bool) -> str:
+        with self.assertLogs(web_server.app.logger, level="INFO") as cm:
+            await self.started(saved=saved, runtime=runtime)
+        return "\n".join(cm.output)
+
+    async def test_a_runtime_true_says_the_loop_needs_the_saved_setting(self):
+        self.assertEqual((await self.logged(saved=False, runtime=True)).count(self.RUN_ONLY), 1)
+
+    async def test_no_run_only_line_when_the_saved_setting_is_on(self):
+        self.assertNotIn(self.RUN_ONLY, await self.logged(saved=True, runtime=True))
+
+    def test_the_saved_setting_is_off_when_absent(self):
+        for params in ({}, {"retrieve_hass_conf": {}}, {"retrieve_hass_conf": None}):
+            with self.subTest(params=params):
+                self.assertFalse(web_server._saved_continual_publish(orjson.dumps(params).decode()))
+
+
 class TestLaunchAddressLog(unittest.IsolatedAsyncioTestCase):
     """The start-up log names the address the server listens on."""
 
@@ -1505,6 +1602,11 @@ class TestLaunchAddressLog(unittest.IsolatedAsyncioTestCase):
         launch, warnings = await self.run_initialize("127.0.0.1", gunicorn=False)
         self.assertEqual(launch, ["Launching the emhass webserver at: http://127.0.0.1:5000"])
         self.assertFalse(any("server_ip" in w for w in warnings), warnings)
+
+    async def test_initialize_logs_development_version_when_unknown(self):
+        with patch("emhass.web_server.last_run.emhass_version", return_value="unknown"):
+            launch, _ = await self.run_initialize("127.0.0.1", gunicorn=False)
+        self.assertEqual(launch, ["Launching the emhass webserver at: http://127.0.0.1:5000"])
 
 
 GUNICORN_CONF = pathlib.Path(web_server.__file__).parents[2] / "gunicorn.conf.py"
@@ -1607,7 +1709,11 @@ class TestActionLogStaysShort(unittest.TestCase):
         )
 
     def test_a_cut_that_fails_loses_no_record(self):
-        with patch("builtins.open", side_effect=OSError("no")):
+        # The cut opens the file again (open_for_update, never through a link in a shared
+        # layout); that open fails
+        with patch.object(
+            web_server._ActionLogHandler, "open_for_update", side_effect=OSError("no")
+        ):
             for number in range(600):
                 self.logger.info("line %04d", number)
         self.assertEqual(len(self.path.read_text().splitlines()), 600)

@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 import numpy as np
 import numpy.typing as npt
 
+from emhass import state_files
 from emhass.coordinator.interface import Answer, Query
 from emhass.coordinator.master import Column, DWCoordinator, DWResult, RunOptions
 from emhass.coordinator.model import (
@@ -1071,6 +1072,12 @@ def _note_no_file_lock(opt: Any) -> None:
     )
 
 
+def _open_lock_file(lock_path: pathlib.Path):
+    """The lock file, opened for reading and writing without following a link."""
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    return os.fdopen(os.open(lock_path, flags | getattr(os, "O_BINARY", 0), 0o600), "a+b")
+
+
 def _write_remote_commits(
     opt: Any, changes: dict[str, Any], expect: dict[str, Any] | None = None
 ) -> None:
@@ -1092,9 +1099,8 @@ def _write_remote_commits(
     # that runs a plan not held
     file_lock = hasattr(forecast, "_fcntl") or hasattr(forecast, "_msvcrt")
     lock_path = path.with_name(path.name + ".lock")
-    tmp = path.with_name(path.name + ".tmp")
     try:
-        with _remote_commits_lock, open(lock_path, "a+b") as lock:
+        with _remote_commits_lock, _open_lock_file(lock_path) as lock:
             if file_lock:
                 forecast._flock_acquire(lock)
             elif not _warned_no_file_lock:
@@ -1133,8 +1139,10 @@ def _write_remote_commits(
                         records.pop(key, None)
                     else:
                         records[key] = record
-                tmp.write_text(json.dumps(records), encoding="utf-8")
-                os.replace(tmp, path)
+                # a new temp file with a random name, never through a link
+                state_files.replace_whole_sync(
+                    path, json.dumps(records).encode("utf-8"), state_files.SHARED_MODE
+                )
             finally:
                 if file_lock:
                     forecast._flock_release(lock)

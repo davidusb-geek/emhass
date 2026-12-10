@@ -188,7 +188,7 @@ code {
   gap: 0.5rem;
 }
 
-.icon,
+.top-links .icon,
 .icon-btn {
   display: inline-flex;
   align-items: center;
@@ -207,7 +207,7 @@ code {
 }
 
 .icon-btn:hover,
-.icon:hover {
+.top-links .icon:hover {
   background: var(--accent-soft);
   border-color: var(--accent);
   color: var(--accent);
@@ -236,6 +236,11 @@ code {
   gap: 1.25rem;
 }
 
+.page-shell > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .card,
 .section-card {
   background: var(--surface);
@@ -243,6 +248,7 @@ code {
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm);
   padding: 1.15rem 1.25rem;
+  min-width: 0;
 }
 
 .control-card {
@@ -288,6 +294,7 @@ code {
 }
 
 .advanced-toolbar {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -295,6 +302,10 @@ code {
   flex-wrap: wrap;
   border-bottom: 1px solid var(--border-soft);
   padding-bottom: 0.75rem;
+}
+
+.action-tab-panels {
+  width: 100%;
 }
 
 .action-tabs,
@@ -434,6 +445,7 @@ button.danger-outline:hover {
 
 /* Runtime Parameter Box / List */
 .runtime-panel {
+  width: 100%;
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-sm);
   background: var(--surface-2);
@@ -633,6 +645,7 @@ input[type="checkbox"] {
   display: flex;
   flex-direction: column;
   gap: 1rem;
+  min-width: 0;
 }
 
 .results-tabs {
@@ -644,12 +657,36 @@ input[type="checkbox"] {
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
+  min-width: 0;
 }
 
 .table_div {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border-radius: var(--radius-sm);
+}
+
+.table_div[data-plot-key^="figure_"] {
+  overflow-x: hidden;
+}
+
+.table_div .plotly-graph-div,
+.table_div .js-plotly-plot {
+  width: 100% !important;
+  max-width: 100%;
+}
+
+/* Protect Plotly modebar SVG icons (<svg class="icon">) from global box-sizing and button rules */
+.js-plotly-plot .plotly .modebar-btn svg.icon {
+  box-sizing: content-box;
+  display: inline;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .table_div h2,
@@ -661,6 +698,21 @@ input[type="checkbox"] {
 @media (prefers-color-scheme: dark) {
   svg.main-svg {
     filter: invert(0.9) hue-rotate(180deg);
+  }
+
+  .js-plotly-plot .plotly .modebar,
+  .js-plotly-plot .plotly .modebar-group {
+    background-color: rgba(17, 24, 39, 0.82) !important;
+    border-radius: 6px;
+  }
+
+  .js-plotly-plot .plotly .modebar-btn .icon path {
+    fill: rgba(226, 232, 240, 0.78) !important;
+  }
+
+  .js-plotly-plot .plotly .modebar-btn:hover .icon path,
+  .js-plotly-plot .plotly .modebar-btn.active .icon path {
+    fill: #38bdf8 !important;
   }
 
   .param textarea.param-json {
@@ -1208,8 +1260,35 @@ table.mystyle tbody tr:nth-child(even) td:first-child {
 
   .section-body,
   .thermal-cards-grid,
-  .action-btn-grid {
+  .action-btn-grid,
+  .onboarding-cols {
     grid-template-columns: 1fr;
+  }
+
+  .results-tabs,
+  .action-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+    padding-bottom: 0.5rem;
+  }
+
+  .results-tab-btn,
+  .action-tab-btn {
+    flex-shrink: 0;
+  }
+
+  .template-results {
+    gap: 0.85rem;
+  }
+
+  .table_div h2 {
+    font-size: 1.2rem;
+  }
+
+  .table_div h4 {
+    font-size: 0.98rem;
   }
 
   .config-filter-bar {
@@ -1239,5 +1318,32 @@ table.mystyle tbody tr:nth-child(even) td:first-child {
 
   .config-action-buttons > button {
     flex: 1 1 auto;
+  }
+}
+
+@media screen and (max-width: 480px) {
+  .app-header {
+    padding: 0.55rem 0.65rem;
+    gap: 0.5rem;
+  }
+
+  .page-shell {
+    padding: 0.55rem 0.4rem 1.5rem;
+    gap: 0.7rem;
+  }
+
+  .card,
+  .section-card {
+    padding: 0.7rem 0.55rem;
+  }
+
+  .plot-method-badges {
+    gap: 0.35rem;
+  }
+
+  .method-badge,
+  .sys-badge {
+    font-size: 0.73rem;
+    padding: 0.2rem 0.5rem;
   }
 }

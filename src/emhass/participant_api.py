@@ -22,7 +22,6 @@ import hashlib
 import json
 import logging
 import pathlib
-import pickle
 import ssl
 import threading
 import time
@@ -33,7 +32,7 @@ from typing import Any
 import orjson
 import pandas as pd
 
-from emhass import last_run, plan_store, utils
+from emhass import last_run, plan_store, state_files, utils
 from emhass.command_line import (
     _record_optim_snapshot,
     default_csv_filename,
@@ -53,17 +52,17 @@ from emhass.connection_manager import (
 )
 from emhass.retrieve_hass import _upstream_error
 
-PARAMS_FILE = "params.pkl"
+PARAMS_FILE = state_files.PARAMS_FILE
 # The longest horizon a coordinator may ask about: a week, at any step.
 MAX_HORIZON_MINUTES = 7 * 24 * 60
 
 
 class ConfigUnreadable(Exception):
-    """params.pkl is there but cannot be read: not the same as no configuration."""
+    """params.json is there but cannot be read: not the same as no configuration."""
 
 
 async def read_params(emhass_conf: dict) -> dict | None:
-    """The configuration EMHASS runs with (params.pkl), or None if there is none.
+    """The configuration EMHASS runs with (params.json), or None if there is none.
 
     Raises ConfigUnreadable when the file exists but cannot be read, so a
     corrupt save is not reported as the participant API being off. Read in a
@@ -72,14 +71,10 @@ async def read_params(emhass_conf: dict) -> dict | None:
 
 
 def _read_params_now(emhass_conf: dict) -> dict | None:
-    path = pathlib.Path(emhass_conf["data_path"]) / PARAMS_FILE
-    if not path.exists():
-        return None
     try:
-        _, params = pickle.loads(path.read_bytes())
-    except Exception as exc:  # noqa: BLE001 - whatever a corrupt pickle raises
+        return state_files.read_params_now(emhass_conf)
+    except (state_files.StateFileUnreadable, OSError) as exc:
         raise ConfigUnreadable(f"{PARAMS_FILE} could not be read ({type(exc).__name__})") from exc
-    return params
 
 
 # Seconds the whole read of the battery's state may take: connecting, the headers and the
@@ -140,6 +135,10 @@ def soc_now(retrieve_hass_conf: dict, logger: logging.Logger) -> float | None:
     if isinstance(sensor, list):
         sensor = sensor[0] if sensor else None
     if not (isinstance(sensor, str) and sensor and base and token):
+        return None
+    # The sensor goes into the URL path, so only a plain entity id is read.
+    if not utils.is_valid_entity_id(sensor):
+        logger.error("participant_api: %r is not an entity id like sensor.my_name", sensor)
         return None
     # The example hass_url is not anyone's Home Assistant. Never send it a token.
     if is_refused_placeholder(base, token):
@@ -886,7 +885,7 @@ def _with_participant_conf(params: dict, committed: dict) -> dict:
 
 
 def _current_params(emhass_conf: dict, fallback: dict) -> dict:
-    """This EMHASS's params as saved now (params.pkl), or `fallback` when
+    """This EMHASS's params as saved now (params.json), or `fallback` when
     they cannot be read."""
     try:
         params = asyncio.run(read_params(emhass_conf))

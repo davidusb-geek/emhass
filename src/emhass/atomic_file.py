@@ -1,5 +1,6 @@
 """Replace an on-disk text result without exposing an incomplete file to readers."""
 
+import io
 import os
 import stat
 import sys
@@ -8,6 +9,8 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import TextIO
+
+from emhass import state_files
 
 
 def _replace(source: Path, destination: Path) -> None:
@@ -35,9 +38,26 @@ def atomic_write(path: Path, write: Callable[[TextIO], None]) -> None:
     permission bits are carried over, as an in-place rewrite would have kept them.
     A symlinked destination stays a symlink: its target is the file replaced.
     """
+    # The private folder of a shared layout (state_files): never through a link
+    if state_files.writes_without_following(path):
+        buffer = io.StringIO(newline="")
+        write(buffer)
+        state_files.replace_whole_sync(path, buffer.getvalue().encode("utf-8"))
+        return
+    # Outside the private folder: through the opened folder, never landing in the
+    # private folder whatever is swapped meanwhile (state_files)
+    if state_files.guards_outside_writes(path):
+        buffer = io.StringIO(newline="")
+        write(buffer)
+        state_files.replace_outside_private(
+            path, buffer.getvalue().encode("utf-8"), keep_owner=False
+        )
+        return
     # Replace what a symlink points to, not the link: an in-place rewrite followed it,
     # and utils.replace_file does the same.
-    path = Path(os.path.realpath(path))
+    target = Path(os.path.realpath(path))
+    state_files.check_link_target(path, target)  # never into the private folder from outside
+    path = target
     temporary = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
     try:
         with open(temporary, "x", encoding="utf-8", newline="") as stream:

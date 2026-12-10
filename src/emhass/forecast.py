@@ -43,7 +43,6 @@ import logging
 import math
 import numbers
 import os
-import pickle
 import pickle as cPickle
 import re
 from datetime import datetime, timedelta
@@ -65,6 +64,8 @@ from pvlib.temperature import TEMPERATURE_MODEL_PARAMETERS
 from sklearn.metrics import mean_squared_error, r2_score
 from sklearn.model_selection import GridSearchCV, TimeSeriesSplit
 
+from emhass import state_files
+from emhass.atomic_file import atomic_write
 from emhass.machine_learning_forecaster import MLForecaster
 from emhass.machine_learning_regressor import MLRegressor
 from emhass.retrieve_hass import RetrieveHass
@@ -155,6 +156,9 @@ OPEN_METEO_TIME_ALIGNED_ATTR = "open_meteo_time_aligned"
 # the plants ride the shared weather cache. Only a frame with two or more plants carries them.
 PV_PLANT_COLUMN_PREFIX = "yhat_plant"
 _PV_PLANT_COLUMN = re.compile(re.escape(PV_PLANT_COLUMN_PREFIX) + r"\d+")
+
+# A Solcast rooftop ID goes into the request URL path: letters, digits and dashes only.
+_SOLCAST_ROOFTOP_ID_RE = re.compile(r"[A-Za-z0-9-]+")
 
 
 def _is_pv_plant_column(name) -> bool:
@@ -685,9 +689,7 @@ class Forecast:
                 }
             )
             if self.logger.isEnabledFor(logging.DEBUG) and not self.dry_run:
-                data_15min.to_csv(
-                    self.emhass_conf["data_path"] / "debug-weather-forecast-open-meteo.csv"
-                )
+                self._debug_csv(data_15min, "debug-weather-forecast-open-meteo.csv")
             # Preserve native samples until interpolation is complete; direct reindexing
             # onto the optimisation grid would silently discard off-grid observations.
             combined_index = data_15min.index.union(self.forecast_dates)
@@ -708,7 +710,7 @@ class Forecast:
             if native is not None:
                 data.attrs[PV_NATIVE_WEATHER_ATTR] = native
             data.attrs[OPEN_METEO_TIME_ALIGNED_ATTR] = True
-            if self.params["passed_data"].get("weather_forecast_cache", False):
+            if self._save_weather_cache():
                 data = await self.set_cached_forecast_data(w_forecast_cache_path, data)
         else:
             data = await self.get_cached_forecast_data(w_forecast_cache_path)
@@ -1095,6 +1097,14 @@ class Forecast:
                 "(empty or separators only)"
             )
             return False
+        # Each rooftop ID becomes part of the request URL path. Checked before
+        # the quota is reserved, so a bad value never counts against the daily limit.
+        if not all(_SOLCAST_ROOFTOP_ID_RE.fullmatch(rid) for rid in roof_ids):
+            self.logger.error(
+                "The solcast_rooftop_id parameter must list rooftop IDs of letters, "
+                "digits and dashes only"
+            )
+            return False
         # Reserve budget for all configured roofs before any HTTP request, so
         # a reservation that doesn't fit never yields a partial aggregate.
         if not self._solcast_rate_limit_ok(required_calls=len(roof_ids)):
@@ -1300,9 +1310,9 @@ class Forecast:
                 "bias": bias,
                 "source": "solcast",
             }
-        if self.params["passed_data"].get("weather_forecast_cache", False) or self.params[
-            "passed_data"
-        ].get("weather_forecast_cache_only", False):
+        if self._save_weather_cache() or self.params["passed_data"].get(
+            "weather_forecast_cache_only", False
+        ):
             data = await self.set_cached_forecast_data(w_forecast_cache_path, data)
         return data
 
@@ -1490,7 +1500,7 @@ class Forecast:
 
         data = self._with_pv_plant_columns(data, plane_series)
         data.attrs["emhass_weather_provider"] = "solar.forecast"
-        if self.params["passed_data"].get("weather_forecast_cache", False):
+        if self._save_weather_cache():
             data = await self.set_cached_forecast_data(w_forecast_cache_path, data)
         return data
 
@@ -1511,12 +1521,16 @@ class Forecast:
             else []
         )
         if pv_inverters is None:
-            data = pd.read_csv(csv_path, header=None, names=["ts", "yhat"])
+            data = pd.read_csv(
+                state_files.input_source(self.emhass_conf, csv_path),
+                header=None,
+                names=["ts", "yhat"],
+            )
         else:
             # Above one inverter the column count is the point, so it is checked: with
             # `names` a short file would be padded with NaN and a wide one would shift
             # its first column into the index.
-            data = pd.read_csv(csv_path, header=None)
+            data = pd.read_csv(state_files.input_source(self.emhass_conf, csv_path), header=None)
             expected = 1 + len(pv_inverters)
             if data.shape[1] != expected:
                 self.logger.error(
@@ -1835,7 +1849,7 @@ class Forecast:
             retries.
         :rtype: pd.DataFrame | Literal[False] | None
         """
-        csv_path = self.emhass_conf["data_path"] / csv_path
+        csv_path = state_files.input_dir(self.emhass_conf) / csv_path
         w_forecast_cache_path = os.path.abspath(
             self.emhass_conf["data_path"] / "weather_forecast_data.pkl"
         )
@@ -2895,9 +2909,7 @@ class Forecast:
         # Extract target and predictor
         self.logger.debug("adjust_pv_forecast_data_prep using data:\n%s", data)
         if self.logger.isEnabledFor(logging.DEBUG) and not self.dry_run:
-            data.to_csv(
-                self.emhass_conf["data_path"] / "debug-adjust-pv-forecast-data-prep-input-data.csv"
-            )
+            self._debug_csv(data, "debug-adjust-pv-forecast-data-prep-input-data.csv")
 
         P_PV = data[self.var_pv]  # Actual PV production
         p_pv_forecast = data[self.var_pv_forecast]  # Forecasted PV production
@@ -2943,8 +2955,8 @@ class Forecast:
 
         self.logger.debug("adjust_pv_forecast_data_prep output data:\n%s", self.data_adjust_pv)
         if self.logger.isEnabledFor(logging.DEBUG) and not self.dry_run:
-            self.data_adjust_pv.to_csv(
-                self.emhass_conf["data_path"] / "debug-adjust-pv-forecast-data-prep-output-data.csv"
+            self._debug_csv(
+                self.data_adjust_pv, "debug-adjust-pv-forecast-data-prep-output-data.csv"
             )
 
         return self.data_adjust_pv
@@ -3019,8 +3031,12 @@ class Forecast:
             filename = "adjust_pv_regressor.pkl"
             filename_path = self.emhass_conf["data_path"] / filename
             # Whole, so a run loading the model at the same moment never reads half of it.
-            await replace_file(
-                filename_path, pickle.dumps(self.model_adjust_pv, pickle.HIGHEST_PROTOCOL)
+            await state_files.save_signed(
+                self.model_adjust_pv,
+                state_files.KIND_ADJUST_PV,
+                self.emhass_conf,
+                filename_path,
+                self.logger,
             )
 
     def adjust_pv_forecast_predict(self, forecasted_pv: pd.DataFrame) -> pd.DataFrame:
@@ -3096,9 +3112,7 @@ class Forecast:
 
         self.logger.debug("adjust_pv_forecast_predict forecast data:\n%s", forecast_data)
         if self.logger.isEnabledFor(logging.DEBUG) and not self.dry_run:
-            forecast_data.to_csv(
-                self.emhass_conf["data_path"] / "debug-adjust-pv-forecast-predict-forecast-data.csv"
-            )
+            self._debug_csv(forecast_data, "debug-adjust-pv-forecast-predict-forecast-data.csv")
 
         # Return the DataFrame with the adjusted forecast
         return forecast_data
@@ -3160,8 +3174,12 @@ class Forecast:
             df_csv = df_csv.drop(["ts"], axis=1)
         else:
             if not os.path.exists(csv_path):
-                csv_path = self.emhass_conf["data_path"] / csv_path
-            df_csv = pd.read_csv(csv_path, header=None, names=["ts", "yhat"])
+                csv_path = state_files.input_dir(self.emhass_conf) / csv_path
+            df_csv = pd.read_csv(
+                state_files.input_source(self.emhass_conf, csv_path),
+                header=None,
+                names=["ts", "yhat"],
+            )
             # Check if first column is a valid datetime
             first_col = df_csv.iloc[:, 0]
             # utc=True so local ISO timestamps spanning a DST change (two UTC offsets) are
@@ -3483,16 +3501,14 @@ class Forecast:
         # however long the retrieval or the following steps take.
         self._load_observed_until = pd.Timestamp.now(tz="UTC")
         if self.get_data_from_file:
-            filename_path = self.emhass_conf["data_path"] / "test_df_final.pkl"
-            async with aiofiles.open(filename_path, "rb") as inp:
-                content = await inp.read()
-                rh.df_final, days_list, var_list, rh.ha_config = pickle.loads(content)
-                self.var_load = var_list[0]
-                self.retrieve_hass_conf["sensor_power_load_no_var_loads"] = self.var_load
-                var_interp = [var_list[0]]
-                self.var_list = [var_list[0]]
-                rh.var_list = self.var_list
-                self.var_load_new = self.var_load + "_positive"
+            loaded = await state_files.load_history(self.emhass_conf, "test_df_final.pkl")
+            rh.df_final, days_list, var_list, rh.ha_config = loaded
+            self.var_load = var_list[0]
+            self.retrieve_hass_conf["sensor_power_load_no_var_loads"] = self.var_load
+            var_interp = [var_list[0]]
+            self.var_list = [var_list[0]]
+            rh.var_list = self.var_list
+            self.var_load_new = self.var_load + "_positive"
         else:
             days_list = get_days_list(days_min_load_forecast)
             if not await rh.get_data(
@@ -3539,13 +3555,17 @@ class Forecast:
                 df = df.rename(columns={found_col: self.var_load_new})
         return df[[self.var_load_new]]
 
-    async def _get_load_forecast_typical(self) -> pd.DataFrame:
-        """Helper to generate typical load forecast."""
+    async def _get_load_forecast_typical(self) -> pd.DataFrame | Literal[False]:
+        """Helper to generate typical load forecast. False when its data file is refused."""
         model_type = "long_train_data"
-        data_path = self.emhass_conf["data_path"] / str(model_type + ".pkl")
-        async with aiofiles.open(data_path, "rb") as fid:
-            content = await fid.read()
-            data, _, _, _ = pickle.loads(content)
+        try:
+            data, _, _, _ = await state_files.load_history(self.emhass_conf, model_type + ".pkl")
+        except state_files.UntrustedPickle as exc:
+            self.logger.error(
+                "%s. Copy the long_train_data.pkl that ships with EMHASS into the data folder",
+                exc,
+            )
+            return False
         # Handle Stale Headers in PKL file
         if self.var_load not in data.columns:
             self.logger.warning(f"Variable {self.var_load} not found in {model_type}.pkl")
@@ -3687,9 +3707,13 @@ class Forecast:
                 "The ML forecaster file was not found, please run a model fit method before this predict method"
             )
             return False
-        async with aiofiles.open(filename_path, "rb") as inp:
-            content = await inp.read()
-            return pickle.loads(content)
+        try:
+            return await state_files.load_trusted_file(
+                filename_path, state_files.KIND_MLFORECASTER, self.emhass_conf
+            )
+        except state_files.UntrustedPickle as exc:
+            self.logger.error("%s. Run forecast-model-fit to fit it again", exc)
+            return False
 
     @staticmethod
     def _mlf_window_size(mlf) -> int:
@@ -3904,7 +3928,9 @@ class Forecast:
 
     def _get_load_forecast_csv(self, csv_path: str) -> pd.DataFrame:
         """Helper to retrieve load data from CSV."""
-        df_csv = pd.read_csv(csv_path, header=None, names=["ts", "yhat"])
+        df_csv = pd.read_csv(
+            state_files.input_source(self.emhass_conf, csv_path), header=None, names=["ts", "yhat"]
+        )
         if len(df_csv) < len(self.forecast_dates):
             self.logger.error("Passed data from CSV is not long enough")
             return None
@@ -3977,7 +4003,7 @@ class Forecast:
         :rtype: pd.DataFrame
 
         """
-        csv_path = self.emhass_conf["data_path"] / csv_path
+        csv_path = state_files.input_dir(self.emhass_conf) / csv_path
         # Retrieve Data from Home Assistant if needed
         df = None
         if method == "mlforecaster":
@@ -4000,6 +4026,8 @@ class Forecast:
         # Generate Forecast based on Method
         if method == "typical":
             forecast_out = await self._get_load_forecast_typical()
+            if forecast_out is False:
+                return False
         elif method == "naive":
             forecast_out = self._get_load_forecast_naive(df)
         elif method == "mlforecaster":
@@ -4091,7 +4119,7 @@ class Forecast:
         """
         if df_final.index.dtype != "datetime64[ns, " + str(self.time_zone) + "]":
             df_final.index = df_final.index.astype("datetime64[ns, " + str(self.time_zone) + "]")
-        csv_path = self.emhass_conf["data_path"] / csv_path
+        csv_path = state_files.input_dir(self.emhass_conf) / csv_path
         if method == "hp_hc_periods":
             # The peak periods are wall-clock times on the tariff schedule clock:
             # the site time zone unless tariff_schedule_time_zone says otherwise.
@@ -4186,7 +4214,7 @@ class Forecast:
         """
         if df_final.index.dtype != "datetime64[ns, " + str(self.time_zone) + "]":
             df_final.index = df_final.index.astype("datetime64[ns, " + str(self.time_zone) + "]")
-        csv_path = self.emhass_conf["data_path"] / csv_path
+        csv_path = state_files.input_dir(self.emhass_conf) / csv_path
         if method == "constant":
             df_final[self.var_prod_price] = self.optim_conf["photovoltaic_production_sell_price"]
         elif method == "csv":
@@ -4250,12 +4278,22 @@ class Forecast:
         # Read then close the file BEFORE any _drop_cache below: on Windows a file
         # cannot be unlinked while a handle is still open (PermissionError WinError 32).
         try:
-            async with aiofiles.open(w_forecast_cache_path, "rb") as file:
-                content = await file.read()
+            data = await state_files.load_trusted_file(
+                w_forecast_cache_path, state_files.KIND_WEATHER_CACHE, self.emhass_conf
+            )
         except FileNotFoundError:
             # Removed since the caller saw it, by a run dropping a stale cache: no cache.
             return None
-        data = pickle.loads(content)
+        except state_files.UntrustedPickle as exc:
+            # A cache EMHASS did not sign (an older version's, in a shared data folder):
+            # fetched again and, as the file was there, saved signed for the next run
+            if self.dry_run:
+                self.logger.warning("%s; a dry run does not fetch or save it", exc)
+            else:
+                self.logger.warning("%s; the forecast is fetched again and saved", exc)
+            self._weather_cache_refused = True
+            self._drop_cache(w_forecast_cache_path)
+            return None
         if not isinstance(data, pd.DataFrame) or data.empty:
             self.logger.error("Cache file is corrupt or empty.")
             self.logger.error(
@@ -4328,6 +4366,24 @@ class Forecast:
             return None
         return data
 
+    def _save_weather_cache(self) -> bool:
+        """Whether a fetched forecast is saved to the weather cache: when asked to, or when
+        this run refused a cache it did not sign, so later runs read the new one instead
+        of fetching again. In a shared layout also while the data folder still holds an
+        older version's cache (by name; it is never read): that install used the cache,
+        which is now kept, signed, in the private folder, so the first fetch is saved there
+        and the runs after it read it, as they read the old one before."""
+        if bool(self.params["passed_data"].get("weather_forecast_cache", False)) or bool(
+            getattr(self, "_weather_cache_refused", False)
+        ):
+            return True
+        return state_files.leftover_in_data_folder(self.emhass_conf, "weather_forecast_data.pkl")
+
+    def _debug_csv(self, frame: pd.DataFrame, name: str) -> None:
+        """Write a DEBUG-level CSV file into the folder EMHASS keeps its files in, whole
+        (in a shared layout the private folder, never through a link)."""
+        atomic_write(self.emhass_conf["data_path"] / name, lambda stream: frame.to_csv(stream))
+
     def _drop_cache(self, w_forecast_cache_path) -> None:
         """Delete an unusable weather cache, so the next run fetches afresh.
 
@@ -4357,7 +4413,13 @@ class Forecast:
         if self.dry_run:
             self.logger.info("Dry run: the forecast is not saved to the cache.")
         else:
-            await replace_file(w_forecast_cache_path, pickle.dumps(data))
+            await state_files.save_signed(
+                data,
+                state_files.KIND_WEATHER_CACHE,
+                self.emhass_conf,
+                w_forecast_cache_path,
+                self.logger,
+            )
             if not os.path.isfile(w_forecast_cache_path):
                 self.logger.warning("forecast data could not be saved to file.")
             else:

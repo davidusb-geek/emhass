@@ -100,6 +100,7 @@ const INVERTER_CARD_PARAMS = new Set([
 ]);
 
 let lastLoadedConfig = null;
+let listViewRenderFailed = false;
 
 //a request still pending after this long fails with an error instead of leaving the page waiting
 //(browsers without AbortSignal.timeout keep waiting, as before)
@@ -119,8 +120,19 @@ window.onload = async function () {
     document.getElementById("alert-text").textContent += "\r\n\u2022 Reload the page to try again.";
     return;
   }
-  //load list parameter page (default)
-  loadConfigurationListView(param_definitions, config, list_template);
+  //load list parameter page (default); catch unexpected render errors so controls (#defaults, #json-toggle) still bind (#1446)
+  try {
+    listViewRenderFailed = false;
+    loadConfigurationListView(param_definitions, config, list_template);
+  } catch (err) {
+    listViewRenderFailed = true;
+    console.error("Error rendering configuration list view:", err);
+    errorAlert(
+      "Unable to render one or more configuration fields (" +
+        (err && err.message ? err.message : String(err)) +
+        "). You can switch to YAML Box or Reset to Defaults to recover."
+    );
+  }
 
   //add event listener to save button
   document
@@ -751,6 +763,23 @@ function buildParamElement(
     }
     //for items such as load_peak_hour_periods (object of objects with arrays)
     // exclude null: typeof null === "object" is a JS gotcha — null elements must fall to the array branch
+    if (!Array.isArray(value)) {
+      let periodInputs = "";
+      for (let param of Object.values(value)) {
+        if (!param || typeof param !== "object") {
+          continue;
+        }
+        for (let items of Object.values(param)) {
+          const itemVal =
+            items && typeof items === "object" ? Object.values(items)[0] : items;
+          periodInputs += `<input class="param_input" type="${type}" placeholder="${escapeHtml(itemVal ?? "")}" value="${escapeHtml(
+            itemVal ?? ""
+          )}">`;
+        }
+        periodInputs += `</br>`;
+      }
+      return periodInputs;
+    }
     if (typeof Object.values(value)[0] === "object" && Object.values(value)[0] !== null) {
       for (let param of Object.values(value)) {
         for (let items of Object.values(param)) {
@@ -1206,6 +1235,12 @@ async function saveConfiguration(param_definitions) {
 
   //if true, in list view
   if (Boolean(config_card.length)) {
+    if (typeof listViewRenderFailed !== "undefined" && listViewRenderFailed) {
+      errorAlert(
+        "Cannot save while the configuration form failed to render completely. Switch to YAML Box or Reset to Defaults first."
+      );
+      return 0;
+    }
     //retrieve params and their input/s by looping though param_definitions list
     //loop through the sections
     for (const [section, section_object] of Object.entries(
@@ -1446,7 +1481,18 @@ async function ToggleView(param_definitions, list_template, default_reset) {
   switch (selected) {
     case "box":
       //load list
-      loadConfigurationListView(param_definitions, config, list_template);
+      try {
+        listViewRenderFailed = false;
+        loadConfigurationListView(param_definitions, config, list_template);
+      } catch (err) {
+        listViewRenderFailed = true;
+        console.error("Error rendering configuration list view:", err);
+        errorAlert(
+          "Unable to render one or more configuration fields (" +
+            (err && err.message ? err.message : String(err)) +
+            "). You can switch to YAML Box or Reset to Defaults to recover."
+        );
+      }
       yaml_button.style.display = "none";
       if (filterBar) {
         filterBar.style.display = "";

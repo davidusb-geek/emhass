@@ -2103,6 +2103,34 @@ class TestUtils(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Forecast Error Comparison Across Methods", inj["figure_calibration_metrics"])
         self.assertIn("table1", inj)
 
+    def test_fig_to_html_non_overlapping_title_axis_and_legend_layout(self):
+        """Regression for #1449: chart title must clear top modebar via container pad, and
+        horizontal legend must use container yref at bottom with transparent background so
+        x-axis ticks and x-axis title never overlap or get clipped on mobile."""
+        inj = utils.get_injection_dict(self.df.copy())
+        fig_html = inj["figure_2"]  # no inlined plotly.js help strings before Plotly.newPlot(
+        call_idx = fig_html.index("Plotly.newPlot(")
+        decoder = json.JSONDecoder()
+        _, id_end = decoder.raw_decode(fig_html, fig_html.index('"', call_idx))
+        _, traces_end = decoder.raw_decode(fig_html, fig_html.index("[", id_end))
+        layout, _ = decoder.raw_decode(fig_html, fig_html.index("{", traces_end))
+
+        title_cfg = layout["title"]
+        self.assertEqual(title_cfg.get("yref"), "container")
+        self.assertEqual(title_cfg.get("y"), 1.0)
+        self.assertEqual(title_cfg.get("yanchor"), "top")
+        self.assertTrue(title_cfg.get("automargin"))
+        self.assertGreaterEqual(title_cfg.get("pad", {}).get("t", 0), 24)
+
+        legend_cfg = layout["legend"]
+        self.assertEqual(legend_cfg.get("orientation"), "h")
+        self.assertEqual(legend_cfg.get("yref"), "container")
+        self.assertEqual(legend_cfg.get("y"), 0.0)
+        self.assertEqual(legend_cfg.get("yanchor"), "bottom")
+        self.assertEqual(legend_cfg.get("bgcolor"), "rgba(0, 0, 0, 0)")
+        self.assertTrue(layout["xaxis"].get("automargin"))
+        self.assertTrue(layout["yaxis"].get("automargin"))
+
     async def test_compute_and_render_thermal_model_calibration(self):
         # Generate noiseless 1-step-lag synthetic thermal trajectory and recover parameters
         dt_h = 0.5
@@ -8174,9 +8202,12 @@ class TestRuntimeBanner(unittest.TestCase):
         from emhass.utils import log_runtime_banner
 
         test_logger = logging.getLogger("emhass-test-banner-double-fail")
-        with unittest.mock.patch(
-            "cvxpy.installed_solvers",
-            side_effect=RuntimeError("primary failure"),
+        with (
+            unittest.mock.patch("emhass.__version__", ""),
+            unittest.mock.patch(
+                "cvxpy.installed_solvers",
+                side_effect=RuntimeError("primary failure"),
+            ),
         ):
             with unittest.mock.patch(
                 "importlib.metadata.version",
@@ -8186,6 +8217,18 @@ class TestRuntimeBanner(unittest.TestCase):
                     log_runtime_banner(test_logger)  # must not raise
         self.assertEqual(len(cm.output), 1)
         self.assertIn("runtime info unavailable", cm.records[0].getMessage())
+
+    def test_log_runtime_banner_prefers_source_dunder_version_over_stale_metadata(self):
+        import unittest.mock
+
+        import emhass
+        from emhass.utils import log_runtime_banner
+
+        test_logger = logging.getLogger("emhass-test-banner-src-ver")
+        with unittest.mock.patch("importlib.metadata.version", return_value="0.15.6"):
+            with self.assertLogs("emhass-test-banner-src-ver", level="INFO") as cm:
+                log_runtime_banner(test_logger)
+        self.assertIn(f"EMHASS {emhass.__version__} |", cm.records[0].getMessage())
 
 
 class TestValidateNumBatteriesOverflow(unittest.TestCase):

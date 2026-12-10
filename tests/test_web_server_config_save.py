@@ -1,4 +1,4 @@
-"""/set-config writes config.json and params.pkl whole, and one save at a time.
+"""/set-config writes config.json and params.json whole, and one save at a time.
 
 It used to write config.json, then open params.pkl for writing (emptying it) before
 building the params that go in it. A failure in that build left a new config.json next
@@ -13,7 +13,6 @@ import linecache
 import logging
 import os
 import pathlib
-import pickle
 import stat
 import sys
 from unittest.mock import patch
@@ -58,7 +57,7 @@ def web(tmp_path, monkeypatch):
         return asyncio.run(go())
 
     def files():
-        return conf["config_path"].read_bytes(), (tmp_path / "params.pkl").read_bytes()
+        return conf["config_path"].read_bytes(), (tmp_path / "params.json").read_bytes()
 
     assert post(SEED)[0] == 200
     return type(
@@ -69,10 +68,10 @@ def web(tmp_path, monkeypatch):
 
 
 def _builds_params_pkl(frame) -> bool:
-    """True when ``frame`` is the save's call of build_params for params.pkl.
+    """True when ``frame`` is the save's call of build_params for params.json.
 
     A save calls build_params three times: for the configuration saved now (to compare
-    the save with, as /get-config serves it), for the body, and for params.pkl. Which
+    the save with, as /get-config serves it), for the body, and for params.json. Which
     call is which is told by its caller's line, not by its number.
     """
     return "saved_params = await build_params(" in linecache.getline(
@@ -81,7 +80,7 @@ def _builds_params_pkl(frame) -> bool:
 
 
 def _failing_params_pkl_build(real, failure, failed):
-    """A build_params stand-in that runs the real one except for params.pkl."""
+    """A build_params stand-in that runs the real one except for params.json."""
 
     async def build(*args, **kwargs):
         if _builds_params_pkl(sys._getframe(1)):
@@ -97,7 +96,7 @@ def _failing_params_pkl_build(real, failure, failed):
 def test_a_save_writes_both_files_and_they_agree(web):
     assert web.post(CHANGE)[0] == 200
     saved = orjson.loads(web.conf["config_path"].read_bytes())
-    _, params = pickle.loads((web.conf["data_path"] / "params.pkl").read_bytes())
+    params = orjson.loads((web.conf["data_path"] / "params.json").read_bytes())["params"]
     assert saved["battery_minimum_state_of_charge"] == 0.25
     assert params["plant_conf"]["battery_minimum_state_of_charge"] == 0.25
 
@@ -120,7 +119,7 @@ def test_a_failed_params_build_leaves_both_files_as_they_were(web, failure):
 
 
 def test_params_pkl_keeps_its_old_content_while_a_save_builds_the_new_one(web):
-    pkl = web.conf["data_path"] / "params.pkl"
+    pkl = web.conf["data_path"] / "params.json"
     before = pkl.read_bytes()
     seen = []
     real = web.ws.build_params
@@ -131,7 +130,7 @@ def test_params_pkl_keeps_its_old_content_while_a_save_builds_the_new_one(web):
 
     with patch.object(web.ws, "build_params", build):
         assert web.post(CHANGE)[0] == 200
-    # Every build, the one for params.pkl among them, sees its old content
+    # Every build, the one for params.json among them, sees its old content
     assert [for_pkl for for_pkl, _ in seen].count(True) == 1
     assert all(content == before for _, content in seen)
     assert pkl.read_bytes() != before
@@ -249,7 +248,7 @@ def test_replace_file_waits_for_a_reader_to_close_the_file_on_windows(tmp_path):
 def test_replace_file_does_not_retry_a_permission_error_elsewhere(tmp_path):
     calls = []
 
-    def refuse(src, dst):
+    def refuse(src, dst, **dir_fds):  # also as replace_outside_private calls it
         calls.append(dst)
         raise PermissionError(errno.EACCES, "Permission denied")
 

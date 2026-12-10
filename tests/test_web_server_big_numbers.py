@@ -93,12 +93,12 @@ def test_action_body_with_the_largest_64_bit_integer_still_reaches_the_action(we
 )
 def test_set_config_body_orjson_cannot_write_is_refused_and_writes_nothing(web, body):
     config_before = web.conf["config_path"].read_bytes()
-    params_before = (web.conf["data_path"] / "params.pkl").read_bytes()
+    params_before = (web.conf["data_path"] / "params.json").read_bytes()
     status, text = web.post("/set-config", body)
     assert status == 400
     assert "64 bits" in text
     assert web.conf["config_path"].read_bytes() == config_before
-    assert (web.conf["data_path"] / "params.pkl").read_bytes() == params_before
+    assert (web.conf["data_path"] / "params.json").read_bytes() == params_before
 
 
 def test_set_config_with_the_largest_64_bit_integer_still_saves(web):

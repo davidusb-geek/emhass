@@ -13,7 +13,6 @@ import io
 import json
 import logging
 import pathlib
-import pickle
 import shutil
 import ssl
 import tempfile
@@ -29,7 +28,7 @@ import pandas as pd
 import pytest
 import time_machine
 
-from emhass import last_run, participant_api, plan_store, utils, web_server
+from emhass import last_run, participant_api, plan_store, state_files, utils, web_server
 from emhass.coordinator.backend import emhass_description
 from emhass.coordinator.interface import SCHEMA_VERSION, Answer, Query
 from emhass.coordinator.remote import ParticipantService, PlanWindow, WindowRefused
@@ -203,7 +202,7 @@ def _client_get(
     token: str | None = None,
     presented: str | None = None,
 ):
-    """GET `path` from the web app, with `params` as its params.pkl, the
+    """GET `path` from the web app, with `params` as its params.json, the
     server holding `token` and the caller presenting `presented` (the
     server's token by default)."""
 
@@ -214,7 +213,7 @@ def _client_get(
         )
         web_server.emhass_conf = {**saved_conf, "data_path": data_path}
         if params is not None:
-            (data_path / "params.pkl").write_bytes(pickle.dumps((None, params)))
+            (data_path / "params.json").write_bytes(state_files.params_content(None, params))
         if token is None:
             web_server.params_secrets.pop("participant_token", None)
         else:
@@ -244,7 +243,7 @@ def test_the_participant_api_is_off_unless_set(data_path):
 @pytest.mark.parametrize("configured", [False, True])
 def test_a_wrong_token_learns_nothing_of_the_configuration(data_path, configured):
     """Without the token a caller is refused (401) whether the API is on or
-    off, and nothing is read for it: not params.pkl, not its body."""
+    off, and nothing is read for it: not params.json, not its body."""
     params = _params(_conf(data_path), **(GARAGE if configured else {}))
     with mock.patch.object(
         participant_api, "read_params", side_effect=AssertionError("read")
@@ -429,7 +428,7 @@ def test_the_route_tells_a_busy_coordinator_when_to_retry(data_path):
         saved_conf = web_server.emhass_conf
         web_server.emhass_conf = {**saved_conf, "data_path": data_path}
         web_server.params_secrets["participant_token"] = TOKEN
-        (data_path / "params.pkl").write_bytes(pickle.dumps((None, params)))
+        (data_path / "params.json").write_bytes(state_files.params_content(None, params))
         try:
             r = await web_server.app.test_client().post(
                 "/participant/v1/commit",
@@ -1154,7 +1153,7 @@ def test_a_commit_through_the_route_publishes_and_records_the_plan_it_names(data
         saved_secret = web_server.params_secrets.get("participant_token")
         web_server.emhass_conf = _conf(data_path)
         web_server.params_secrets["participant_token"] = TOKEN
-        (data_path / "params.pkl").write_bytes(pickle.dumps((None, params)))
+        (data_path / "params.json").write_bytes(state_files.params_content(None, params))
         auth = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
         try:
             client = web_server.app.test_client()
@@ -1417,6 +1416,35 @@ def test_the_battery_charge_stands_in_for_a_url_urllib_cannot_ask(caplog):
 
 
 @pytest.mark.parametrize(
+    "sensor",
+    [
+        "../config/core.config",
+        "sensor.soc/../../config",
+        "sensor.soc?x=1",
+        "soc",
+        ["../config/core.config", "sensor.soc"],
+    ],
+)
+def test_the_battery_charge_is_only_read_from_an_entity_id(sensor, caplog):
+    """sensor_battery_state_of_charge becomes part of the URL path: a value
+    that is not a plain entity id is not asked for, and the target stands in."""
+    response = mock.MagicMock()
+    response.__enter__.return_value = io.BytesIO(b'{"state": "55", "attributes": {}}')
+    conf = {
+        "sensor_battery_state_of_charge": sensor,
+        "hass_url": "http://ha:8123",
+        "long_lived_token": "t",
+    }
+    with (
+        caplog.at_level(logging.ERROR),
+        mock.patch("urllib.request.OpenerDirector.open", return_value=response) as opened,
+    ):
+        assert participant_api.soc_now(conf, logger) is None
+    opened.assert_not_called()
+    assert "is not an entity id" in caplog.text
+
+
+@pytest.mark.parametrize(
     "base, expected",
     [
         ("http://supervisor/core/api", "http://supervisor/core/api/states/sensor.soc"),
@@ -1510,8 +1538,8 @@ def test_a_remote_may_not_be_sent_one_of_emhass_own_secrets(name):
 
 
 def test_a_corrupt_configuration_is_reported_not_called_off(data_path):
-    """An unreadable params.pkl is a server error, not "the API is off"."""
-    (data_path / "params.pkl").write_bytes(b"not a pickle")
+    """An unreadable params.json is a server error, not "the API is off"."""
+    (data_path / "params.json").write_bytes(b"not json")
     status, body = _client_get(data_path, None, "/participant/v1/describe", token=TOKEN)
     assert status == 503 and "could not be read" in body["detail"]
 
@@ -1547,7 +1575,7 @@ def _stream(data_path, chunks: list[bytes], token: str = TOKEN):
         saved_secret = web_server.params_secrets.get("participant_token")
         web_server.emhass_conf = {**saved_conf, "data_path": data_path}
         web_server.params_secrets["participant_token"] = TOKEN
-        (data_path / "params.pkl").write_bytes(pickle.dumps((None, params)))
+        (data_path / "params.json").write_bytes(state_files.params_content(None, params))
         try:
             client = web_server.app.test_client()
             async with client.request(
@@ -1750,7 +1778,7 @@ class TestTheParticipantApiHasItsOwnToken(AuthSupportBase):
     async def test_its_own_token_reaches_the_route_and_the_api_token_does_not(self):
         path = "/participant/v1/describe"
         # participant_token, without the API token: past the hook, to the route
-        # (no params.pkl here, so the API is off: 404)
+        # (no params.json here, so the API is off: 404)
         own = await self.send("GET", path, headers={"Authorization": f"Bearer {TOKEN}"})
         self.assertEqual(own.status_code, 404)
         # the API token is not participant_token: the route's own refusal
@@ -3496,7 +3524,7 @@ def test_a_commit_this_emhass_cannot_take_is_refused_not_unavailable(data_path):
         saved = web_server.emhass_conf
         web_server.emhass_conf = {**saved, "data_path": data_path}
         web_server.params_secrets.pop("participant_token", None)
-        (data_path / "params.pkl").write_bytes(pickle.dumps((None, params)))
+        (data_path / "params.json").write_bytes(state_files.params_content(None, params))
         try:
             client = web_server.app.test_client()
             if op == "commit":
@@ -4073,16 +4101,15 @@ def test_a_commit_whose_record_cannot_be_saved_never_runs(tmp_path, monkeypatch)
     """A commit that ran without its record on disk would be lost to a
     restart: its plan in Home Assistant, nothing stepping or reporting it. So
     a record that cannot be saved refuses the commit (409), and nothing runs."""
-    from emhass.coordinator import remote
     from emhass.coordinator.remote import CommitLog, CommitNotRecorded
 
     log = CommitLog(tmp_path / "participant_commits.json")
-    real = remote.os.replace
+    real = state_files.os.replace
 
     def fails(*a, **k):
         raise OSError("disk full")
 
-    monkeypatch.setattr(remote.os, "replace", fails)
+    monkeypatch.setattr(state_files.os, "replace", fails)
     with pytest.raises(CommitNotRecorded):
         log.begin("a", [1.0])
     assert log.get("a") is None
@@ -4091,7 +4118,7 @@ def test_a_commit_whose_record_cannot_be_saved_never_runs(tmp_path, monkeypatch)
     status, problem = service.handle("POST", "/v1/commit", {}, _commit_body())
     assert status == 409 and "could not be saved" in problem["detail"]
     assert ran == [] and log.get("q1") is None
-    monkeypatch.setattr(remote.os, "replace", real)
+    monkeypatch.setattr(state_files.os, "replace", real)
     status, _ = service.handle("POST", "/v1/commit", {}, _commit_body())
     assert status == 202
     assert _until_final(service)[1]["state"] == "accepted" and ran == [1]
@@ -4326,7 +4353,6 @@ def test_the_default_solver_heats_the_house_with_its_own_load_alone(monkeypatch)
 def test_a_failed_note_leaves_the_record_as_it_was(tmp_path, monkeypatch):
     """A field that could not be saved is not kept in memory either, so a
     later save never writes it."""
-    from emhass.coordinator import remote
     from emhass.coordinator.remote import CommitLog
 
     log = CommitLog(tmp_path / "participant_commits.json")
@@ -4335,11 +4361,11 @@ def test_a_failed_note_leaves_the_record_as_it_was(tmp_path, monkeypatch):
     def fails(*a, **k):
         raise OSError("disk full")
 
-    real = remote.os.replace
-    monkeypatch.setattr(remote.os, "replace", fails)
+    real = state_files.os.replace
+    monkeypatch.setattr(state_files.os, "replace", fails)
     assert log.annotate("c1", {"note": 1.0}) is False
     assert "note" not in log.get("c1")
-    monkeypatch.setattr(remote.os, "replace", real)
+    monkeypatch.setattr(state_files.os, "replace", real)
     assert log.annotate("c1", {"plan_stamp": "s"}) is True
     stored = json.loads((tmp_path / "participant_commits.json").read_text())
     assert "note" not in stored[0] and stored[0]["plan_stamp"] == "s"
@@ -6808,12 +6834,16 @@ def test_a_service_that_cannot_be_started_is_logged_out_of_the_action_log(data_p
     web_server.participant_logger.addHandler(handler)
     monkeypatch.setattr(web_server.participant_logger, "propagate", False)
     monkeypatch.setattr(web_server, "_participant_service_for_params", fails)
+    # Other test modules raise the "emhass" logger to CRITICAL; a warning must still be emitted.
+    level = web_server.participant_logger.level
+    web_server.participant_logger.setLevel(_logging.WARNING)
     params = _params(_conf(data_path), **GARAGE)
     try:
         status, body = _client_get(data_path, params, "/participant/v1/describe", token=TOKEN)
     finally:
         root.removeHandler(handler)
         web_server.participant_logger.removeHandler(handler)
+        web_server.participant_logger.setLevel(level)
     assert status == 503 and "could not be started" in body["detail"]
     assert seen == [web_server.participant_logger.name]
 
@@ -7195,12 +7225,11 @@ def test_a_refusal_whose_final_record_is_not_saved_is_never_resumed(data_path, m
     restart, with a fresh log and stepper, finds no plan of it to step and
     ends it as refused."""
     import emhass.participant_api as pa
-    from emhass.coordinator import remote
     from emhass.coordinator.remote import CommitLog
 
     ec = _conf(data_path)
     disk_full = {"on": False}
-    replace = remote.os.replace
+    replace = state_files.os.replace
 
     def replacing(*a, **k):
         if disk_full["on"]:
@@ -7211,7 +7240,7 @@ def test_a_refusal_whose_final_record_is_not_saved_is_never_resumed(data_path, m
         disk_full["on"] = True  # from here on, no record is saved
         return "refused", "EMHASS could not build its inputs to publish"
 
-    monkeypatch.setattr(remote.os, "replace", replacing)
+    monkeypatch.setattr(state_files.os, "replace", replacing)
     monkeypatch.setattr(pa, "publish_commit", refusing)
     resume = pa._resume
     monkeypatch.setattr(pa, "_resume", lambda *a, **k: None)
