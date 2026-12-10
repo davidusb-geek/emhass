@@ -537,6 +537,29 @@ class TestIdentifyBatteryOrchestrator(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(rh2.published, {})
 
+    def _assert_fitted_estimate(self, entry):
+        """The record holds a real fit of the 10 kWh, 0.90 round-trip history."""
+        self.assertEqual(entry["schema_version"], bi_module.SCHEMA_VERSION)
+        self.assertEqual(entry["status"], "ok")
+        self.assertNotIn("last_attempt", entry)
+        datetime.fromisoformat(entry["fitted_at"])
+        cap, rte = entry["capacity_kwh"], entry["round_trip_efficiency"]
+        for number in (
+            cap["value"],
+            cap["ci_low"],
+            cap["ci_high"],
+            rte["value"],
+            rte["ci_low"],
+            rte["ci_high"],
+            entry["eta_charge_symmetric"],
+        ):
+            self.assertIsInstance(number, float)
+            self.assertTrue(np.isfinite(number), number)
+        self.assertAlmostEqual(cap["value"], 10.0, delta=0.5)
+        self.assertAlmostEqual(rte["value"], 0.90, delta=0.03)
+        self.assertAlmostEqual(entry["eta_charge_symmetric"], np.sqrt(rte["value"]), delta=0.001)
+        self.assertEqual(entry["eta_discharge_symmetric"], entry["eta_charge_symmetric"])
+
     async def _seed_malformed_cache(self, count, field, value, hold=False):
         """Fit for real, then damage one container of battery 0's stored record."""
         self.setUp()
@@ -578,7 +601,18 @@ class TestIdentifyBatteryOrchestrator(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(len(rh.published), 2 * count)
                         cache = json.loads(self._json_path().read_text())
                         entry = cache if count == 1 else cache["batteries"]["0"]
-                        self.assertIsInstance(entry[field], dict)
+                        self._assert_fitted_estimate(entry)
+                        suffix = "" if count == 1 else "_battery0"
+                        for entity, key in (
+                            ("sensor.battery_identified_capacity", "capacity_kwh"),
+                            (
+                                "sensor.battery_identified_round_trip_efficiency",
+                                "round_trip_efficiency",
+                            ),
+                        ):
+                            self.assertEqual(
+                                rh.published[entity + suffix]["state"], entry[key]["value"]
+                            )
 
     async def test_non_object_estimate_container_failed_refit_backs_off(self):
         shallow = {"n_cycles": 1, "soc_low": 50.0, "soc_high": 54.0}
@@ -661,11 +695,13 @@ class TestIdentifyBatteryOrchestrator(unittest.IsolatedAsyncioTestCase):
                     payload = json.loads(self._json_path().read_text())
                     entries = [payload] if count == 1 else list(payload["batteries"].values())
                     self.assertEqual(len(entries), count)
+                    self.assertIsNotNone(self.last_retrieve_sensor_config)
                     for entry in entries:
                         if successful:
-                            self.assertEqual(entry["status"], "ok")
+                            self._assert_fitted_estimate(entry)
                         else:
-                            self.assertIn("last_attempt", entry)
+                            self.assertNotIn("status", entry)
+                            self.assertEqual(entry["last_attempt"]["status"], "insufficient_data")
 
     async def test_n1_backoff_expires_and_refits(self):
         """After the failure-only payload's mtime is aged past max_age (the
