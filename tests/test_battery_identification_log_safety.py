@@ -115,7 +115,7 @@ class TestBatteryIdentificationLogSafety(unittest.IsolatedAsyncioTestCase):
                 self.stream.truncate(0)
                 with tempfile.TemporaryDirectory() as folder:
                     path = pathlib.Path(folder) / "battery_identification.json"
-                    path.write_text("[" * 20_000 + "0" + "]" * 20_000)
+                    path.write_text("[" * 500_000 + "0" + "]" * 500_000)
                     plant = dict(self.plant_conf, number_of_batteries=count)
                     sensors = {
                         "sensor_power_battery": "power" if count == 1 else ["p0", "p1"],

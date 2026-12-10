@@ -541,7 +541,7 @@ class TestIdentifyBatteryOrchestrator(unittest.IsolatedAsyncioTestCase):
         for count in (1, 2):
             for successful in (True, False):
                 with self.subTest(count=count, successful=successful):
-                    self._json_path().write_text("[" * 20_000 + "0" + "]" * 20_000)
+                    self._json_path().write_text("[" * 500_000 + "0" + "]" * 500_000)
                     df = _make_history(
                         10000.0,
                         0.90,
