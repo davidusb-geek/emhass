@@ -1335,6 +1335,18 @@ def _battery_id_sensors_match(sensors, current_power: str, current_soc: str) -> 
     )
 
 
+def _battery_id_estimate_is_readable(entry: dict) -> bool:
+    """
+    False when a stored record holds ``capacity_kwh`` or
+    ``round_trip_efficiency`` as something other than an object. Such a record
+    cannot be logged or published, so it is not served: it is re-fitted, subject
+    to the same recorded-attempt backoff as any other record.
+    """
+    return all(
+        isinstance(entry.get(key, {}), dict) for key in ("capacity_kwh", "round_trip_efficiency")
+    )
+
+
 def _battery_identification_last_attempt(entry) -> dict | None:
     """
     Return ``entry["last_attempt"]`` if it is well-formed enough to trust as a
@@ -1554,8 +1566,10 @@ def _battery_fit_is_stale(
 
     max_age = timedelta(hours=max_age_hours)
 
-    if entry.get("status") == "ok" and _battery_id_sensors_match(
-        entry.get("sensors"), current_power, current_soc
+    if (
+        entry.get("status") == "ok"
+        and _battery_id_estimate_is_readable(entry)
+        and _battery_id_sensors_match(entry.get("sensors"), current_power, current_soc)
     ):
         age = _age_of(entry.get("fitted_at"))
         if age is not None and age <= max_age:
@@ -1874,11 +1888,12 @@ async def _identify_battery_impl(
                         - battery_identification.AGREEMENT_EDGE_MARGIN,
                     )
                     return
-                _log_battery_identification_summary(logger, payload, plant_conf)
-                if tier == "suggest":
-                    _log_battery_identification_recommendation(logger, payload, plant_conf)
-                    await _publish_battery_identification(rh, payload, logger)
-                return
+                if _battery_id_estimate_is_readable(payload):
+                    _log_battery_identification_summary(logger, payload, plant_conf)
+                    if tier == "suggest":
+                        _log_battery_identification_recommendation(logger, payload, plant_conf)
+                        await _publish_battery_identification(rh, payload, logger)
+                    return
             attempt = _battery_identification_last_attempt(payload)
             if attempt is not None:
                 # A fresh, well-formed recorded failure: back off (retry at
@@ -2119,6 +2134,7 @@ async def _identify_battery_impl(
                 isinstance(entry, dict)
                 and entry.get("status") == "ok"
                 and entry_matches_current_pair
+                and _battery_id_estimate_is_readable(entry)
             ):
                 if _battery_id_agreement_hold(entry):
                     logger.info(
