@@ -323,6 +323,7 @@ async def publish_commit(
     get_data_from_file: bool = False,
     on_recorded=None,
     origin: str | None = None,
+    row_at: list | None = None,
 ) -> tuple[str, str]:
     """Run a committed plan as a run would: `res`, its own result for the
     answer chosen, published to Home Assistant under
@@ -365,7 +366,7 @@ async def publish_commit(
         if stamp is not None and on_recorded is not None:
             on_recorded(stamp)
 
-    return await _publish(emhass_conf, params, res, logger, get_data_from_file, record)
+    return await _publish(emhass_conf, params, res, logger, get_data_from_file, record, row_at)
 
 
 async def _publish(
@@ -522,22 +523,27 @@ class PlanStepper:
         now_first: bool = False,
         expect_gen: int | None = None,
         on_published=None,
+        published_at=None,
     ) -> bool:
         """Step through `res` instead of any plan before (`now_first`: publish
         the current slot at once, as after a restart; `expect_gen`: only if no
         other commit was followed since - a resume yields to a commit).
         Whether it now steps it (False: another commit was followed since).
         `on_published`: called once a slot of it has been published, and
-        again while it returns False (what it records not saved): within that
-        slot, and at each later try."""
+        again while it returns False (what it records not saved), off the
+        publishing path. `published_at`: the time of the row the commit's own
+        publish posted (publish-data's clock)."""
         # what can fail, before anything changes: a failure leaves the plan
         # it follows as it was, never one taken for followed that nothing steps
         index = _utc_index(res)
         step = _step(params)
-        # the slot Home Assistant holds: the commit's own publish (the current
-        # slot) when it was accepted; not known when resumed or published part way
-        rounding = params["retrieve_hass_conf"].get("method_ts_round", "nearest")
-        held = None if now_first else _slot_of(index, pd.Timestamp.now(tz="UTC"), rounding)
+        # the slot Home Assistant holds: the row the commit's own publish
+        # posted when it was accepted (a boundary may pass between that post
+        # and now, so never the clock's slot); not known when its row is not,
+        # nor when resumed or published part way
+        held = None
+        if not now_first and published_at is not None:
+            held = _row_slot(index, published_at)
         with self._lock:
             if expect_gen is not None and self._gen != expect_gen:
                 return False
@@ -548,30 +554,43 @@ class PlanStepper:
             wake = self._wake
             self.following, self.stamp, self.superseded = commit_id, stamp, False
 
-        first = {"pending": on_published is not None}
+        # what a publish of it records (on_published) is saved off the
+        # publishing path: a save that fails or stalls never delays a slot's
+        # publish. Tried again, less and less often, until saved or a newer
+        # commit is followed - past its slot and the plan's end too (a commit
+        # settled after its end is still what Home Assistant holds); never by
+        # publishing again
+        settling = {"due": on_published is not None}
+
+        def settler() -> None:
+            delay = self.RETRY_S
+            while True:
+                try:
+                    if on_published() is not False:
+                        return
+                except Exception as exc:  # noqa: BLE001 - noted, not the plan
+                    logger.warning(f"participant_api: after its first publish: {exc}")
+                    return
+                if wake.wait(delay):
+                    return  # a newer commit, or stopped
+                delay = min(2 * delay, max(self.RETRY_S, step.total_seconds() / 4))
 
         def settle() -> None:
-            try:
-                # False: what it records could not be saved: tried again,
-                # never by publishing again
-                first["pending"] = on_published() is False
-            except Exception as exc:  # noqa: BLE001 - noted, not the plan
-                first["pending"] = False
-                logger.warning(f"participant_api: after its first publish: {exc}")
-
-        def settle_within(slot_end: pd.Timestamp) -> None:
-            # a settle not saved is tried again within its slot, less and less
-            # often, but never waiting past half the time left: tried until
-            # shortly before the slot ends (two retries' time, kept clear for
-            # the next publish), so one in the plan's final slot, or a store
-            # that recovers late in it, is not left undone
-            delay = self.RETRY_S
-            while first["pending"]:
-                left = (slot_end - pd.Timestamp.now(tz="UTC")).total_seconds()
-                if left <= 2 * self.RETRY_S or wake.wait(min(delay, left / 2)):
+            # once, after its first publish: in its own thread
+            if not settling["due"]:
+                return
+            settling["due"] = False
+            thread = threading.Thread(target=settler, name="participant-plan-settle", daemon=True)
+            with self._lock:
+                if gen != self._gen:
+                    return  # stopped, or a newer commit (the settler ends on that too)
+                try:
+                    thread.start()
+                except RuntimeError as exc:  # no thread now: the next publish tries again
+                    settling["due"] = True
+                    logger.warning(f"participant_api: after its first publish: {exc}")
                     return
-                settle()
-                delay = min(2 * delay, max(self.RETRY_S, step.total_seconds() / 4))
+                self._threads = [t for t in self._threads if t.is_alive()] + [thread]
 
         def attempt(slot_end: pd.Timestamp, last: bool = False) -> bool:
             # publish this slot, retrying while the slot is busy; False: stop
@@ -598,11 +617,9 @@ class PlanStepper:
                     published = self._published is not None and self._published[0] == gen
                     if published:
                         held = self._published[1]
-                if published and first["pending"]:
+                if published:
                     settle()
                 if out != "busy":
-                    if published and (out == "published" or last):
-                        settle_within(slot_end)
                     return out != "stop"
                 # busy, or not (all) published: again within the slot, less
                 # and less often (Home Assistant refusing an entity for good
@@ -1299,6 +1316,7 @@ def make_service(
         except Exception as exc:  # noqa: BLE001 - old plans left behind, nothing more
             logger.warning(f"participant_api: older committed plans not removed ({exc})")
         confirmed: dict = {}
+        row_at: list = []  # the row its publish posted
 
         def recorded(stamp):  # the plan saved as its own: its stamp at once
             confirmed["stamp"] = stamp  # followed and recorded whether or not this save holds
@@ -1313,6 +1331,7 @@ def make_service(
                     logger,
                     on_recorded=recorded,
                     origin=_origin(commit_id),
+                    row_at=row_at,
                 )
             )
         except Exception as exc:  # noqa: BLE001 - it may have published part of it
@@ -1345,6 +1364,7 @@ def make_service(
                 logger,
                 begin=begin,
                 now_first=(state == "partial"),
+                published_at=row_at[0] if row_at and state == "accepted" else None,
             )
         except Exception as exc:  # noqa: BLE001 - published all the same
             logger.warning(f"participant_api: the committed plan will not be stepped ({exc})")

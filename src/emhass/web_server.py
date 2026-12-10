@@ -754,7 +754,7 @@ async def _retry_resume() -> None:
             except Exception:  # noqa: BLE001 - tried again next time
                 continue
             if params is None:
-                return
+                continue  # no params file now (being saved, say): tried again next time
             try:
                 await asyncio.to_thread(
                     participant_api.resume_steps,

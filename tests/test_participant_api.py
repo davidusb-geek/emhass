@@ -17,6 +17,7 @@ import shutil
 import ssl
 import tempfile
 import threading
+import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Self
@@ -1245,8 +1246,10 @@ def test_a_commit_publishes_its_plan_under_the_prefix_and_records_it(data_path):
     params = _params(ec, **GARAGE)
     res = _a_plan(ec, params)
     published: list = []
-    (state, why), saved = _commit(ec, params, res, published)
+    row_at: list = []
+    (state, why), saved = _commit(ec, params, res, published, row_at=row_at)
     assert state == "accepted", why
+    assert len(row_at) == 1 and row_at[0] in set(res.index)  # the row it posted, for `held`
     saved.assert_not_called()
     assert published and {prefix for _, prefix in published} == {"garage_"}
     latest = pd.read_csv(data_path / "opt_res_latest.csv", index_col="timestamp")
@@ -4710,7 +4713,9 @@ def test_a_stepped_plan_whose_last_slots_were_not_published_is_held_at_what_was(
 
     # its commit published slot 0 (accepted); slot 1, the last, never publishes
     with mock.patch.object(pa, "_step", lambda p: pd.Timedelta(seconds=step_s)):
-        stepper.follow("c", stamp, ec, params, res, logger, publish=refuses)
+        stepper.follow(
+            "c", stamp, ec, params, res, logger, publish=refuses, published_at=res.index[0]
+        )
         # its last slot retried until the slot ends, then the plan ends: a
         # few seconds, longer on a slow runner
         for _ in range(1000):
@@ -5730,6 +5735,28 @@ def test_a_resume_retry_goes_on_after_a_failure(tmp_path, monkeypatch):
     assert calls == [1, 1] and not participant_api.resume_pending(conf)
 
 
+def test_a_resume_retry_goes_on_while_its_params_file_is_absent(tmp_path, monkeypatch):
+    """No params file at one try (being saved, say): the retry goes on, and
+    resumes once the file is there."""
+    reads, resumed = [], []
+    conf = {"data_path": str(tmp_path)}
+
+    async def params(c):
+        reads.append(1)
+        return None if len(reads) < 3 else {"retrieve_hass_conf": {}, "optim_conf": {}}
+
+    def resume(*a):
+        resumed.append(1)
+
+    monkeypatch.setattr(web_server, "emhass_conf", conf)
+    monkeypatch.setattr(web_server, "RESUME_RETRY_S", 0.0)
+    monkeypatch.setattr(participant_api, "read_params", params)
+    monkeypatch.setattr(participant_api, "resume_steps", resume)
+    monkeypatch.setattr(participant_api, "resume_pending", lambda c: not resumed)
+    asyncio.run(web_server._retry_resume())
+    assert reads == [1, 1, 1] and resumed == [1]
+
+
 def test_a_resume_that_keeps_failing_never_stops_the_participant_api(data_path, monkeypatch):
     """A committed plan that cannot be resumed, every time: the participant
     API is still built and serves, and the resume stays pending."""
@@ -6737,8 +6764,9 @@ def test_publish_reports_the_row_publish_data_returned(data_path, monkeypatch):
 
 
 def test_a_settle_never_holds_up_the_next_slots_publish(data_path):
-    """A resume mid-slot whose settle keeps failing: its retries end at the
-    slot's real boundary, and the next slot is published on time."""
+    """A resume mid-slot whose record save stalls and then fails: the save
+    runs off the publishing path, so the next slot is published on time (at
+    its boundary, plus the stepper's one second)."""
     from emhass.participant_api import PlanStepper
 
     case, stamp = _stepping_now(data_path)
@@ -6746,13 +6774,17 @@ def test_a_settle_never_holds_up_the_next_slots_publish(data_path):
     case.res.index = pd.date_range(nxt - pd.Timedelta("30min"), periods=4, freq="30min")
     stepper = PlanStepper()
     stepper.RETRY_S = 0.05
-    pubs, second = [], threading.Event()
+    pubs, second, unstall = [], threading.Event(), threading.Event()
 
     def publish(*a):
         pubs.append(pd.Timestamp.now(tz="UTC"))
         if len(pubs) >= 2:
             second.set()
         return "accepted", ""
+
+    def stalled():
+        unstall.wait(20)  # a stalled data volume, past the next boundary
+        return False  # and then not saved
 
     stepper.follow(
         "a",
@@ -6763,34 +6795,37 @@ def test_a_settle_never_holds_up_the_next_slots_publish(data_path):
         logger,
         publish=publish,
         now_first=True,
-        on_published=lambda: False,  # never saved
+        on_published=stalled,
     )
     second.wait(10)
+    unstall.set()
     stepper.stop()
     assert stepper.join(5)
-    assert second.is_set() and pubs[1] >= nxt  # the next slot, after its boundary
+    assert second.is_set()
+    # on time: the boundary's one-second offset, and a scheduling tolerance
+    assert nxt <= pubs[1] < nxt + pd.Timedelta(seconds=3)
 
 
-def test_a_settle_is_tried_again_late_in_its_slot(data_path):
-    """Its backoff grown longer than the slot's time left, a settle still
-    not saved is tried again before the slot ends (a store that recovers
-    late in the slot), never by publishing again."""
+def test_a_settle_is_tried_again_after_its_slot_and_plan_end(data_path):
+    """A settle still not saved when the plan's final slot ends is tried
+    again after it (a store that recovers late), never by publishing again."""
     from emhass.participant_api import PlanStepper
 
     case, stamp = _stepping_now(data_path)
-    nxt = pd.Timestamp.now(tz="UTC") + pd.Timedelta(seconds=5)
-    case.res.index = pd.date_range(nxt - pd.Timedelta("30min"), periods=4, freq="30min")
+    end = pd.Timestamp.now(tz="UTC") + pd.Timedelta(seconds=2)
+    case.res = case.res.iloc[:1]
+    case.res.index = pd.date_range(end - pd.Timedelta("30min"), periods=1, freq="30min")
     stepper = PlanStepper()
-    stepper.RETRY_S = 0.5  # backoff 0.5, 1, 2, 4 s: longer than what is left
+    stepper.RETRY_S = 0.2
     pubs, calls, done = [], [], threading.Event()
 
     def publish(*a):
-        pubs.append(pd.Timestamp.now(tz="UTC"))
+        pubs.append(1)
         return "accepted", ""
 
     def settle():
         calls.append(pd.Timestamp.now(tz="UTC"))
-        if len(calls) >= 5:  # the store recovers late in the slot
+        if calls[-1] > end:  # the store recovers only after the plan ended
             done.set()
             return True
         return False
@@ -6806,11 +6841,76 @@ def test_a_settle_is_tried_again_late_in_its_slot(data_path):
         now_first=True,
         on_published=settle,
     )
-    done.wait(6)
+    done.wait(10)
     stepper.stop()
     assert stepper.join(5)
-    assert done.is_set() and calls[4] < nxt  # within the slot
-    assert len(pubs) == 1 or pubs[1] >= nxt  # not published again for it
+    assert done.is_set() and len(pubs) == 1
+
+
+def test_a_settle_ends_with_a_newer_commit(data_path):
+    """A settle that is never saved stops being tried once another commit is
+    followed: it never runs on behind it."""
+    from emhass.participant_api import PlanStepper
+
+    case, stamp = _stepping_now(data_path)
+    stepper = PlanStepper()
+    stepper.RETRY_S = 0.05
+    calls, tried = [], threading.Event()
+
+    def settle():
+        calls.append(1)
+        tried.set()
+        return False
+
+    def publish(*a):
+        return "accepted", ""
+
+    kw = {"publish": publish, "now_first": True}
+    stepper.follow("a", stamp, case.ec, case.params, case.res, logger, on_published=settle, **kw)
+    assert tried.wait(10)
+    stepper.follow("b", stamp, case.ec, case.params, case.res, logger, **kw)
+    time.sleep(0.3)
+    n = len(calls)
+    time.sleep(0.3)
+    stepper.stop()
+    assert stepper.join(5)
+    assert len(calls) == n  # not tried again once b is followed
+
+
+def test_held_starts_from_the_row_the_commit_posted(data_path):
+    """An accepted commit's held slot is the row its publish posted, not the
+    slot the clock is in when it is followed (a boundary passed between)."""
+    from emhass.coordinator.remote import CommitLog
+    from emhass.participant_api import PlanStepper
+
+    case, stamp = _stepping_now(data_path)
+    # three slots, the plan ending in a moment: the clock is in its last slot
+    end = pd.Timestamp.now(tz="UTC") + pd.Timedelta(seconds=1)
+    case.res = case.res.iloc[:3]
+    case.res.index = pd.date_range(end - pd.Timedelta("90min"), periods=3, freq="30min")
+    horizon = {"step_minutes": 30.0, "slots": 3, "start": case.res.index[0].isoformat()}
+
+    def held_slot(published_at):
+        stepper = PlanStepper()
+        stepper.log = log = CommitLog()
+        log.begin("a", [1.0, 2.0, 3.0], horizon)
+        assert log.started("a")
+        log.end("a", "accepted", "")
+        stepper.follow(
+            "a",
+            stamp,
+            case.ec,
+            case.params,
+            case.res,
+            logger,
+            publish=lambda *a: ("refused", "not now"),  # nothing published after it
+            published_at=published_at,
+        )
+        assert stepper.join(5)  # its plan's last slot under way: ended at once
+        return log.get("a").get("held_slot", "never noted")
+
+    assert held_slot(case.res.index[1]) == 1  # the row posted: held after the plan ends
+    assert held_slot(None) == "never noted"  # its row not known: never the clock's slot
 
 
 def test_a_service_that_cannot_be_started_is_logged_out_of_the_action_log(data_path, monkeypatch):
