@@ -415,7 +415,7 @@ class TestBatteryAvailability(unittest.TestCase):
                         np.asarray([200.0] + [0.0] * (steps - 1)),
                     )
 
-                self.assertEqual(shortfalls.tolist(), [0.0])
+                np.testing.assert_allclose(shortfalls, [0.0], rtol=0.0, atol=1e-6)
                 self.assertEqual(len(calls), 2)
                 self.assertTrue(all(0 < time_limit <= 10 for _, time_limit in calls))
                 self.assertLessEqual(calls[1][1], calls[0][1])
@@ -423,8 +423,55 @@ class TestBatteryAvailability(unittest.TestCase):
 
         self.assertLess(nnz_by_horizon[96], nnz_by_horizon[48] * 3)
 
-    def test_recovery_second_milp_timeout_keeps_first_stage_shortfalls(self):
-        """A timed-out refinement returns the shortfalls proved by the first MILP."""
+    def test_recovery_deadline_skips_refinement_and_keeps_first_stage_shortfalls(self):
+        """A first-stage optimum at the shared deadline needs no refinement call."""
+        opt = build_optimization(
+            optim_overrides={"lp_solver_timeout": 10},
+            plant_overrides={
+                "battery_nominal_energy_capacity": 1000,
+                "battery_charge_power_max": 200,
+                "battery_discharge_power_max": 200,
+                "battery_charge_efficiency": 1.0,
+                "battery_discharge_efficiency": 1.0,
+                "battery_minimum_state_of_charge": 0.1,
+                "battery_maximum_state_of_charge": 0.9,
+                "battery_charge_power_derating": [[0.1, 0.5], [0.5, 0.2]],
+            },
+        )
+        n_steps = opt.num_timesteps
+        opt.param_load_forecast.value = np.zeros(n_steps)
+        fake_clock = [0.0]
+        time_limits = []
+        solve_milp = optimize.milp
+
+        def finish_at_deadline(*args, **kwargs):
+            time_limits.append(kwargs["options"]["time_limit"])
+            if len(time_limits) == 1:
+                result = solve_milp(*args, **kwargs)
+                fake_clock[0] = 10.0
+                return result
+            raise AssertionError("refinement must not start after the shared deadline")
+
+        with (
+            mock.patch.object(
+                optimization_module.time, "perf_counter", side_effect=lambda: fake_clock[0]
+            ),
+            mock.patch.object(optimize, "milp", side_effect=finish_at_deadline),
+        ):
+            shortfalls = opt._joint_pv_recovery_shortfalls(
+                [0],
+                {0: 50.0},
+                opt._battery_conf_as_lists(),
+                [0.05],
+                np.asarray([20.0] + [0.0] * (n_steps - 1)),
+            )
+
+        self.assertEqual(len(time_limits), 1)
+        self.assertEqual(time_limits[0], 10.0)
+        np.testing.assert_allclose(shortfalls, [40.0], atol=1e-6)
+
+    def test_refinement_timeout_keeps_proven_first_stage_shortfalls(self):
+        """An unfinished charge-minimization stage keeps the proven slack optimum."""
         opt = build_optimization(
             optim_overrides={"lp_solver_timeout": 10},
             plant_overrides={
@@ -448,9 +495,9 @@ class TestBatteryAvailability(unittest.TestCase):
             time_limits.append(kwargs["options"]["time_limit"])
             if len(time_limits) == 1:
                 result = solve_milp(*args, **kwargs)
-                fake_clock[0] = 10.0
+                fake_clock[0] = 8.0
                 return result
-            return optimize.OptimizeResult(success=False, x=None)
+            return optimize.OptimizeResult(success=False, x=None, status=1)
 
         with (
             mock.patch.object(
@@ -467,9 +514,48 @@ class TestBatteryAvailability(unittest.TestCase):
             )
 
         self.assertEqual(len(time_limits), 2)
-        self.assertEqual(time_limits[0], 10.0)
-        self.assertEqual(time_limits[1], 0.01)
+        self.assertEqual(time_limits, [10.0, 2.0])
         np.testing.assert_allclose(shortfalls, [40.0], atol=1e-6)
+
+    def test_unproven_recovery_milp_keeps_floor_for_dispatch(self):
+        """An auxiliary incumbent without an optimality proof cannot relax SOC."""
+        for has_incumbent in (False, True):
+            with self.subTest(has_incumbent=has_incumbent):
+                opt = build_optimization(
+                    optim_overrides={"lp_solver_timeout": 10},
+                    plant_overrides={
+                        "battery_nominal_energy_capacity": 1000,
+                        "battery_charge_power_max": 1000,
+                        "battery_discharge_power_max": 1000,
+                        "battery_charge_efficiency": 1.0,
+                        "battery_discharge_efficiency": 1.0,
+                        "battery_minimum_state_of_charge": 0.1,
+                        "battery_maximum_state_of_charge": 0.9,
+                    },
+                )
+                solve_milp = optimize.milp
+
+                def timed_out(
+                    *args,
+                    _solve_milp=solve_milp,
+                    _has_incumbent=has_incumbent,
+                    **kwargs,
+                ):
+                    incumbent = _solve_milp(*args, **kwargs).x if _has_incumbent else None
+                    return optimize.OptimizeResult(success=False, x=incumbent, status=1)
+
+                with mock.patch.object(optimize, "milp", side_effect=timed_out):
+                    res = run_pv_scenario(
+                        opt,
+                        [1000.0] + [0.0] * (N - 1),
+                        [0.0] * N,
+                        soc_init=0.05,
+                        soc_final=0.1,
+                    )
+
+                self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+                self.assertEqual(opt.param_soc_low_required[0].value, 1.0)
+                self.assertGreaterEqual(res["SOC_opt"].iloc[0], 0.1 - 1e-4)
 
     def test_absent_ev_below_min_soc_stays_feasible(self):
         """An EV that is not connected at all, with soc_init below soc_min,
@@ -634,6 +720,199 @@ class TestBatteryAvailability(unittest.TestCase):
 
         self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
         self.assertEqual(opt.param_soc_low_required[0].value, 0.0)
+
+    def test_no_grid_recovery_counts_mandatory_scalar_load_in_group_cap(self):
+        for group_cap, expected_shortfall in ((1000.0, 500.0), (2000.0, 0.0)):
+            with self.subTest(group_cap=group_cap):
+                opt = build_optimization(
+                    optim_overrides={
+                        "set_nocharge_from_grid": True,
+                        "number_of_deferrable_loads": 1,
+                        "nominal_power_of_deferrable_loads": [1000],
+                        "treat_deferrable_load_as_semi_cont": [False],
+                        "set_deferrable_load_single_constant": [False],
+                        "set_deferrable_startup_penalty": [0.0],
+                        "operating_hours_of_each_deferrable_load": [0],
+                        "start_timesteps_of_each_deferrable_load": [0],
+                        "end_timesteps_of_each_deferrable_load": [0],
+                        "deferrable_load_groups": [
+                            {
+                                "names": ["deferrable0", "battery0"],
+                                "max_power": group_cap,
+                            }
+                        ],
+                    },
+                    plant_overrides={
+                        "battery_nominal_energy_capacity": 10000,
+                        "battery_charge_power_max": 1000,
+                        "battery_discharge_power_max": 1000,
+                        "battery_charge_efficiency": 1.0,
+                        "battery_discharge_efficiency": 1.0,
+                        "battery_minimum_state_of_charge": 0.1,
+                        "battery_maximum_state_of_charge": 0.9,
+                        "maximum_power_from_grid": 0,
+                    },
+                )
+                n_steps = opt.num_timesteps
+                opt.param_load_forecast.value = np.zeros(n_steps)
+                scalar_load_requirements = [
+                    (0, 500.0, np.asarray([1000.0] + [0.0] * (n_steps - 1)), False, None)
+                ]
+                shortfalls = opt._joint_pv_recovery_shortfalls(
+                    [0],
+                    {0: 500.0},
+                    opt._battery_conf_as_lists(),
+                    [0.05],
+                    np.asarray([2000.0] + [0.0] * (n_steps - 1)),
+                    scalar_load_requirements=scalar_load_requirements,
+                )
+
+                self.assertIsNotNone(shortfalls)
+                self.assertAlmostEqual(float(shortfalls[0]), expected_shortfall, delta=1e-6)
+
+    def test_no_grid_recovery_respects_support_battery_maximum_soc(self):
+        for support_max_soc, expected_shortfall in ((0.2, None), (0.6, 0.0)):
+            with self.subTest(support_max_soc=support_max_soc):
+                opt = build_optimization(
+                    optim_overrides={"set_nocharge_from_grid": True},
+                    plant_overrides={
+                        "number_of_batteries": 2,
+                        "battery_nominal_energy_capacity": [10000, 1000],
+                        "battery_charge_power_max": [1000, 1000],
+                        "battery_discharge_power_max": [1000, 1000],
+                        "battery_charge_efficiency": [1.0, 1.0],
+                        "battery_discharge_efficiency": [1.0, 1.0],
+                        "battery_minimum_state_of_charge": [0.1, 0.1],
+                        "battery_maximum_state_of_charge": [0.9, support_max_soc],
+                        "maximum_power_from_grid": 0,
+                    },
+                )
+                n_steps = opt.num_timesteps
+                opt.param_load_forecast.value = np.asarray([0.0, 1000.0] + [0.0] * (n_steps - 2))
+
+                shortfalls = opt._joint_pv_recovery_shortfalls(
+                    [0],
+                    {0: 500.0},
+                    opt._battery_conf_as_lists(),
+                    [0.05, 0.2],
+                    np.asarray([1800.0, 0.0] + [0.0] * (n_steps - 2)),
+                )
+
+                if expected_shortfall is None:
+                    self.assertIsNone(shortfalls)
+                else:
+                    self.assertIsNotNone(shortfalls)
+                    self.assertAlmostEqual(float(shortfalls[0]), expected_shortfall, delta=1e-6)
+
+    def test_no_grid_recovery_leaves_electric_thermal_demand_to_dispatch(self):
+        opt = build_optimization(
+            optim_overrides={
+                "set_nocharge_from_grid": True,
+                "number_of_deferrable_loads": 1,
+                "nominal_power_of_deferrable_loads": [1000],
+                "treat_deferrable_load_as_semi_cont": [False],
+                "set_deferrable_load_single_constant": [False],
+                "set_deferrable_startup_penalty": [0.0],
+                "operating_hours_of_each_deferrable_load": [0],
+                "start_timesteps_of_each_deferrable_load": [0],
+                "end_timesteps_of_each_deferrable_load": [0],
+                "def_load_config": [
+                    {
+                        "thermal_config": {
+                            "heating_rate": 2.0,
+                            "cooling_constant": 0.0,
+                            "start_temperature": 20.0,
+                            "min_temperatures": [21.0] * N,
+                            "max_temperatures": [26.0] * N,
+                            "desired_temperatures": [21.0] * N,
+                        }
+                    }
+                ],
+            },
+            plant_overrides={
+                "battery_nominal_energy_capacity": 10000,
+                "battery_charge_power_max": 1000,
+                "battery_discharge_power_max": 1000,
+                "battery_charge_efficiency": 1.0,
+                "battery_discharge_efficiency": 1.0,
+                "battery_minimum_state_of_charge": 0.1,
+                "battery_maximum_state_of_charge": 0.9,
+                "maximum_power_from_grid": 0,
+            },
+        )
+        index = pd.date_range("2026-11-01", periods=N, freq="30min", tz="Europe/Brussels")
+        df_input = pd.DataFrame(
+            {
+                "unit_load_cost": [0.05] * N,
+                "unit_prod_price": [0.01] * N,
+                "outdoor_temperature_forecast": [15.0] * N,
+            },
+            index=index,
+        )
+        res = opt.perform_naive_mpc_optim(
+            df_input,
+            pd.Series([1000.0] + [0.0] * (N - 1), index=index),
+            pd.Series([0.0] * N, index=index),
+            N,
+            soc_init=0.05,
+            soc_final=0.05,
+            def_total_hours=[0],
+            def_total_timestep=[0],
+            def_start_timestep=[0],
+            def_end_timestep=[0],
+        )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertEqual(opt.param_soc_low_required[0].value, 0.0)
+        self.assertAlmostEqual(float(res["P_deferrable0"].iloc[0]), 1000.0, delta=1e-3)
+
+    def test_no_grid_recovery_does_not_reserve_pv_for_optional_running_load(self):
+        opt = build_optimization(
+            optim_overrides={
+                "set_nocharge_from_grid": True,
+                "number_of_deferrable_loads": 1,
+                "nominal_power_of_deferrable_loads": [1000],
+                "treat_deferrable_load_as_semi_cont": [True],
+                "set_deferrable_load_single_constant": [False],
+                "set_deferrable_startup_penalty": [0.0],
+                "deferrable_load_max_cost": [0.001],
+                "def_current_state": [True],
+                "operating_hours_of_each_deferrable_load": [0],
+                "start_timesteps_of_each_deferrable_load": [0],
+                "end_timesteps_of_each_deferrable_load": [0],
+            },
+            plant_overrides={
+                "battery_nominal_energy_capacity": 10000,
+                "battery_charge_power_max": 1000,
+                "battery_discharge_power_max": 1000,
+                "battery_charge_efficiency": 1.0,
+                "battery_discharge_efficiency": 1.0,
+                "battery_minimum_state_of_charge": 0.1,
+                "battery_maximum_state_of_charge": 0.9,
+                "maximum_power_from_grid": 0,
+            },
+        )
+        index = pd.date_range("2026-11-01", periods=N, freq="30min", tz="Europe/Brussels")
+        df_input = pd.DataFrame(
+            {"unit_load_cost": [0.05] * N, "unit_prod_price": [0.01] * N},
+            index=index,
+        )
+        res = opt.perform_naive_mpc_optim(
+            df_input,
+            pd.Series([1000.0] + [0.0] * (N - 1), index=index),
+            pd.Series([0.0] * N, index=index),
+            N,
+            soc_init=0.05,
+            soc_final=0.1,
+            def_total_hours=[0],
+            def_total_timestep=[1],
+            def_start_timestep=[0],
+            def_end_timestep=[0],
+        )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertEqual(opt.param_soc_low_required[0].value, 1.0)
+        self.assertGreaterEqual(float(res["SOC_opt"].iloc[0]), 0.1 - 1e-4)
 
     def test_individually_unreachable_battery_does_not_consume_shared_pv(self):
         """A gap that cannot fit the PV budget is excluded before allocation."""

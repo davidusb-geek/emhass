@@ -182,6 +182,24 @@ class TestDefAvailability(unittest.TestCase):
                     p0 = res["P_deferrable0"].to_numpy()
                     np.testing.assert_allclose(p0[:blocked], 0.0, atol=1e-6)
 
+    def test_current_power_pin_preserves_minimum_on_time_without_target(self):
+        """A pin-only window keeps every step forced by the running load's remainder."""
+        opt = loads(
+            treat_deferrable_load_as_semi_cont=[True, False],
+            def_current_state=[True, False],
+            def_current_power=[2000.0, 0.0],
+            def_minimum_on_time=[3, 0],
+            def_current_on_timesteps=[1, 0],
+        )
+
+        res = run(opt, steps=(0, 0))
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        p0 = res["P_deferrable0"].to_numpy()
+        self.assertAlmostEqual(p0[0], 2000.0, delta=1e-3)
+        self.assertAlmostEqual(p0[1], 2000.0, delta=1e-3)
+        self.assertTrue((p0[2:] == 0.0).all())
+
     def test_ceiling_below_the_min_power_of_the_call_releases_a_forced_run(self):
         """perform_optimization can be given its own minimum powers; whether a
         fraction leaves room for the load is judged against those, the values

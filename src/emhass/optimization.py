@@ -2756,6 +2756,7 @@ class Optimization:
         max_startups = self.optim_conf.get("set_deferrable_max_startups") or []
         minimum_on_times = self.optim_conf.get("def_minimum_on_time") or []
         minimum_off_times = self.optim_conf.get("def_minimum_off_time") or []
+        is_electric_loads = self.optim_conf.get("is_electric_load") or []
         min_powers = getattr(self, "_min_power_of_deferrable_loads", None)
         if min_powers is None:
             min_powers = self.optim_conf.get("minimum_power_of_deferrable_loads") or []
@@ -2770,10 +2771,10 @@ class Optimization:
                 or "thermal_battery" in load_config
                 or k in self.param_thermal
             ):
+                if k >= len(is_electric_loads) or is_electric_loads[k]:
+                    return None
                 continue
             running = bool(self.param_def_current_state[k].value)
-            if not running and k < len(max_costs) and max_costs[k] > 0:
-                continue
 
             nominal_power = float(nominal_power)
             elapsed = int(self.param_current_operating_timesteps[k].value)
@@ -2788,6 +2789,16 @@ class Optimization:
                 target_energy = nominal_power * float(def_total_hours[k])
                 required_steps = self._required_steps_for_hours(k, def_total_hours[k])
             else:
+                required_steps = 0
+                target_energy = 0.0
+
+            # A max-cost load's operating target is conditional on the load being
+            # scheduled. The dispatch may choose to leave it off, even when its
+            # reported current state is on. Keep only power forced by a separate
+            # current-power pin; a remaining minimum-on constraint makes this
+            # estimate inconclusive below.
+            if k < len(max_costs) and max_costs[k] > 0:
+                has_requirement = False
                 required_steps = 0
                 target_energy = 0.0
 
@@ -2918,7 +2929,7 @@ class Optimization:
         shared_inverter_paths: list[tuple[dict, np.ndarray]] | None = None,
         scalar_load_requirements: list[tuple[int, float, np.ndarray, bool, float | None]]
         | None = None,
-    ) -> np.ndarray:
+    ) -> np.ndarray | None:
         """Minimize recovery shortfalls under PV, load, and battery limits.
 
         Charge variables are input-side Wh per low battery and timestep. The
@@ -3114,6 +3125,10 @@ class Optimization:
             for position, load_index in enumerate(scalar_load_binary_loads)
         }
         n_scalar_load_binary_vars = len(scalar_load_binary_loads) * n_steps
+        scalar_load_offsets = {
+            load_index: scalar_load_start + position * n_steps
+            for position, (load_index, *_rest) in enumerate(scalar_load_requirements)
+        }
         sequence_start = scalar_load_binary_start + n_scalar_load_binary_vars
         sequence_var_indices = {}
         next_sequence_var = sequence_start
@@ -3700,6 +3715,8 @@ class Optimization:
                             coefficients[support_charge_start + support_index * n_steps + t] = (
                                 charge_weight
                             )
+                    elif kind == "deferrable" and index in scalar_load_offsets:
+                        coefficients[scalar_load_offsets[index] + t] = float(weights.get(name, 1))
                     elif index in sequence_var_indices:
                         weight = float(weights.get(name, 1))
                         options = next(opts for li, opts in sequence_load_options if li == index)
@@ -3882,8 +3899,9 @@ class Optimization:
             cap = float(batt_conf["cap"][k])
             init_wh = float(soc_init[k]) * cap
             minimum_wh = support_state_floors[k]
+            maximum_wh = max(float(batt_conf["soc_max"][k]) * cap, init_wh)
             support_state_bounds.append((init_wh, init_wh))
-            support_state_bounds.extend((minimum_wh, cap) for _ in range(n_steps))
+            support_state_bounds.extend((minimum_wh, maximum_wh) for _ in range(n_steps))
         bounds.extend(support_state_bounds)
         bounds.extend((0.0, 1.0) for _ in range(n_low_recovered_vars))
         bounds.extend((0.0, 1.0) for _ in range(n_low_direction_vars))
@@ -3910,7 +3928,7 @@ class Optimization:
                 options={"time_limit": remaining_time()},
             )
             if not result.success or result.x is None:
-                return np.asarray([low_gaps[k] for k in low_batteries], dtype=float)
+                return None
             return np.maximum(result.x[n_charge_vars:slack_end], 0.0)
 
         variable_bounds = Bounds(
@@ -3948,9 +3966,11 @@ class Optimization:
             options={"mip_rel_gap": 0.0, "time_limit": remaining_time()},
         )
         if not slack_result.success or slack_result.x is None:
-            if slack_result.x is None:
-                return np.asarray([low_gaps[k] for k in low_batteries], dtype=float)
-            return np.maximum(slack_result.x[n_charge_vars:slack_end], 0.0)
+            return None
+
+        first_stage_shortfalls = np.maximum(slack_result.x[n_charge_vars:slack_end], 0.0)
+        if time.perf_counter() >= deadline:
+            return first_stage_shortfalls
 
         # Among minimum-shortfall solutions, minimize charge input to avoid
         # moving later steps into a lower derating band unnecessarily.
@@ -3979,7 +3999,7 @@ class Optimization:
             options={"mip_rel_gap": 0.0, "time_limit": remaining_time()},
         )
         if not input_result.success or input_result.x is None:
-            return np.maximum(slack_result.x[n_charge_vars:slack_end], 0.0)
+            return first_stage_shortfalls
         return np.maximum(input_result.x[n_charge_vars:slack_end], 0.0)
 
     def _normalize_soc_arg(
@@ -6104,10 +6124,17 @@ class Optimization:
             np.zeros(n) if pv is None else np.maximum(np.asarray(pv, dtype=float), 0.0)
             for pv in pv_inv
         ]
+        active_inverter_paths = [
+            (index, spec, pv_dc[index])
+            for index, spec in enumerate(self.inverter_specs)
+            if spec["shape"] != "inert"
+        ]
+        if not active_inverter_paths:
+            return np.zeros(n), None, None, None
 
         if all(
             spec["curve_dc_ac"] is None or spec["shape"] in {"pv_only", "hybrid", "battery_only"}
-            for spec in self.inverter_specs
+            for _index, spec, _pv in active_inverter_paths
         ):
             # The recovery MILP can allocate scalar-efficiency inverter paths
             # directly, including curved AC-to-DC charger paths, direct hybrid
@@ -6115,10 +6142,10 @@ class Optimization:
             # Pass raw PV as a safe individual-reach upper bound; the joint
             # model applies conversion losses and shared inverter caps exactly.
             return (
-                np.sum(pv_dc, axis=0),
+                np.sum([pv for _index, _spec, pv in active_inverter_paths], axis=0),
                 None,
                 None,
-                list(zip(self.inverter_specs, pv_dc, strict=True)),
+                [(spec, pv) for _index, spec, pv in active_inverter_paths],
             )
 
         pv_only_ac = np.zeros(n)
@@ -6127,6 +6154,8 @@ class Optimization:
         battery_charge_power_limits = {k: np.zeros(n) for k in low_batteries}
         inverter_charge_power_limits = {}
         for inverter_index, (spec, pv) in enumerate(zip(self.inverter_specs, pv_dc, strict=True)):
+            if spec["shape"] == "inert":
+                continue
             if not spec["has_pv"]:
                 continue
             if spec["shape"] == "hybrid" and recovery_batteries.intersection(spec["batteries"]):
@@ -11646,8 +11675,8 @@ class Optimization:
                     soc_low_unverified_batteries.extend(individually_reachable)
                     for k in individually_reachable:
                         self.logger.warning(
-                            f"Battery {k}: a mandatory scalar deferrable load has scheduling "
-                            "constraints not represented by the PV recovery estimate; the "
+                            f"Battery {k}: a load has constraints not represented by the PV "
+                            "recovery estimate; the "
                             "main optimizer will check recovery feasibility."
                         )
                 else:
@@ -11667,17 +11696,25 @@ class Optimization:
                         if individually_reachable
                         else np.asarray([], dtype=float)
                     )
-                    for k, shortfall in zip(individually_reachable, shortfalls, strict=True):
-                        # HiGHS may leave a sub-centi-Wh residual around binary
-                        # recovery transitions; it is below meaningful SOC precision.
-                        if shortfall > 1e-2:
+                    if shortfalls is None:
+                        soc_low_unverified_batteries.extend(individually_reachable)
+                        for k in individually_reachable:
                             self.logger.warning(
-                                f"Battery {k}: soc_init={soc_init_list[k]} is below soc_min and "
-                                "cannot recover jointly with the other low-SOC batteries "
-                                "using the available PV forecast; the minimum SOC is not "
-                                "enforced for it in this run."
+                                f"Battery {k}: PV recovery feasibility could not be verified; "
+                                "the main optimizer will check recovery feasibility."
                             )
-                            self.param_soc_low_required[k].value = 0.0
+                    else:
+                        for k, shortfall in zip(individually_reachable, shortfalls, strict=True):
+                            # HiGHS may leave a sub-centi-Wh residual around binary
+                            # recovery transitions; it is below meaningful SOC precision.
+                            if shortfall > 1e-2:
+                                self.logger.warning(
+                                    f"Battery {k}: soc_init={soc_init_list[k]} is below soc_min and "
+                                    "cannot recover jointly with the other low-SOC batteries "
+                                    "using the available PV forecast; the minimum SOC is not "
+                                    "enforced for it in this run."
+                                )
+                                self.param_soc_low_required[k].value = 0.0
 
         # Update Window Mask Parameters for Deferrable Loads
         # This allows warm-starting even when time windows change
@@ -12249,7 +12286,7 @@ class Optimization:
                     # With no energy target, the current-power pin is the only
                     # required operation. Keep the profile active at t=0 for that
                     # pin, but do not let prices schedule additional future load.
-                    pin_only_mask = np.zeros(n)
+                    pin_only_mask = np.asarray(self.param_running_lb[k].value, dtype=float).copy()
                     pin_only_mask[0] = 1.0
                     self.param_window_masks[k].value = pin_only_mask
             elif (has_operating_requirement or is_sequence) and not window_outside_horizon:
