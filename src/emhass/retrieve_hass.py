@@ -1600,8 +1600,8 @@ class RetrieveHass:
         ``staleness`` collects the (last real state per bucket, real readings per
         bucket, marker buckets) triple described for ``record_staleness`` in
         :meth:`get_data`. ``bucket_rows`` collects the (time-weighted sum, valid seconds,
-        numeric source buckets) per day, to merge buckets across days and distinguish a
-        numeric prefix estimate from an actual source row.
+        numeric source buckets, occupied source buckets) per day, to merge buckets
+        across days and distinguish a numeric prefix estimate from an actual source row.
         """
         # Only the two columns read below: a frame of every key the rows carry would have
         # one column per distinct key, rows x keys cells for a reply of distinct keys.
@@ -1710,6 +1710,26 @@ class RetrieveHass:
         core_frame, weighted_sum, valid_seconds = self._time_weighted_resample(
             window_states, day_start, day_end, prefix_state=carried_state
         )
+        # A state may still be holding when a bucket crosses this day boundary,
+        # even when the day has no row inside that bucket. Preserve that partial
+        # contribution so the next day's half can be merged with it.
+        if not is_last_day:
+            boundary_bucket = day_end.floor(self.freq)
+            if boundary_bucket < day_end:
+                if window_states.empty:
+                    boundary_state = carried_state
+                    state_since = day_start
+                else:
+                    boundary_state = window_states.iloc[-1]
+                    state_since = window_states.index[-1]
+                if pd.notna(boundary_state) and state_since < boundary_bucket:
+                    boundary_seconds = (day_end - boundary_bucket).total_seconds()
+                    weighted_sum.loc[boundary_bucket] = (
+                        weighted_sum.get(boundary_bucket, 0.0) + boundary_state * boundary_seconds
+                    )
+                    valid_seconds.loc[boundary_bucket] = (
+                        valid_seconds.get(boundary_bucket, 0.0) + boundary_seconds
+                    )
         # Preserve the existing one-hour request margin outside the requested day.
         # Complete outside buckets remain available to callers. The final requested
         # day also uses margin rows in its right-edge bucket, which has no next-day
@@ -1765,7 +1785,10 @@ class RetrieveHass:
             numeric_source_buckets = (
                 window_states[window_states.notna()].index.floor(self.freq).unique()
             )
-            bucket_rows.append((weighted_sum, valid_seconds, numeric_source_buckets))
+            occupied_source_buckets = window_states.index.floor(self.freq).unique()
+            bucket_rows.append(
+                (weighted_sum, valid_seconds, numeric_source_buckets, occupied_source_buckets)
+            )
         if staleness is not None:
             staleness.append(
                 self._staleness_buckets(raw_states, staleness_states, df_tp.index, day)
@@ -2076,30 +2099,49 @@ class RetrieveHass:
     def _merge_straddling_buckets(self, bucket_rows_by_var: dict[str, list]) -> None:
         """Merge the two halves of each bucket that holds rows from two days.
 
-        With a time step that does not divide a day, the bucket across midnight is
-        resampled once from each day's rows, so ``df_final`` holds it twice. Each
-        sensor's value there becomes the mean weighted by valid time from both halves. A
-        bucket listed as unavailable from one day's side is dropped from the list
-        when the other day has a reading in it.
+        With a time step that does not divide a day, private sums may include a held
+        state from one day even when that day has no source row in the boundary bucket.
+        Merge those sums into the bucket only if at least one day's source rows occupy
+        it. A bucket listed as unavailable from one day's side is dropped when another
+        day has a numeric reading in it.
         """
         observed_buckets_by_var = {}
+        occupied_buckets_by_var = {}
         for var, parts in bucket_rows_by_var.items():
             observed = pd.DatetimeIndex([], tz="UTC")
-            for _, _, source_buckets in parts:
-                observed = observed.union(source_buckets)
+            occupied = pd.DatetimeIndex([], tz="UTC")
+            for _, _, numeric_source_buckets, occupied_source_buckets in parts:
+                observed = observed.union(numeric_source_buckets)
+                occupied = occupied.union(occupied_source_buckets)
             observed_buckets_by_var[var] = observed
+            occupied_buckets_by_var[var] = occupied
 
         duplicated = self.df_final.index.duplicated()
-        if duplicated.any():
-            straddling = self.df_final.index[duplicated].unique()
-            merged = self.df_final[~duplicated].copy()
-            for var, parts in bucket_rows_by_var.items():
-                sums = pd.concat([total for total, _, _ in parts])
-                seconds = pd.concat([duration for _, duration, _ in parts])
-                sums = sums[sums.index.isin(straddling)].groupby(level=0).sum()
-                seconds = seconds[seconds.index.isin(straddling)].groupby(level=0).sum()
-                merged.loc[seconds.index, var] = sums / seconds.where(seconds > 0)
-            self.df_final = merged
+        frame_straddling_buckets = self.df_final.index[duplicated].unique()
+        merged = self.df_final[~duplicated].copy() if duplicated.any() else self.df_final.copy()
+        for var, parts in bucket_rows_by_var.items():
+            sums = pd.concat([total for total, _, _, _ in parts])
+            seconds = pd.concat([duration for _, duration, _, _ in parts])
+            # A frame can hold a duplicated boundary label even if this variable has a
+            # core sum for only one side. Include both sources, then let occupancy decide
+            # whether that variable should publish a value for the bucket.
+            sum_straddling_buckets = sums.index[sums.index.duplicated()].unique()
+            straddling = sum_straddling_buckets.union(frame_straddling_buckets)
+            if straddling.empty:
+                continue
+
+            occupied = occupied_buckets_by_var[var]
+            publish = straddling.intersection(occupied)
+            empty = straddling.difference(occupied).intersection(merged.index)
+            if not empty.empty:
+                merged.loc[empty, var] = np.nan
+            if not publish.empty:
+                bucket_sums = sums[sums.index.isin(publish)].groupby(level=0).sum()
+                bucket_seconds = seconds[seconds.index.isin(publish)].groupby(level=0).sum()
+                merged.loc[bucket_seconds.index, var] = bucket_sums / bucket_seconds.where(
+                    bucket_seconds > 0
+                )
+        self.df_final = merged
         for var, buckets in list(self.unavailable_buckets.items()):
             if var in observed_buckets_by_var:
                 observed = buckets.isin(observed_buckets_by_var[var])
