@@ -583,6 +583,532 @@ def col(res, name):
     return res[name].to_numpy()
 
 
+def test_no_grid_recovery_does_not_count_grid_import_as_pv_surplus():
+    """Grid capacity can serve load but must not become chargeable PV energy."""
+    opt = build_multi(
+        battery_inverter_index=(1,),
+        pv_plant_inverter_index=(0,),
+        optim_overrides={"set_nocharge_from_grid": True},
+        plant_overrides={
+            "battery_nominal_energy_capacity": [2000],
+            "battery_charge_power_max": [1000],
+            "battery_discharge_power_max": [1000],
+            "battery_minimum_state_of_charge": [0.3],
+            "battery_maximum_state_of_charge": [0.9],
+            "maximum_power_from_grid": 50000,
+        },
+    )
+    pv = np.zeros(HORIZON)
+    load = np.zeros(HORIZON)
+    index = pd.date_range("2026-03-04", periods=HORIZON, freq="30min", tz="Europe/Tallinn")
+    df_input = pd.DataFrame(
+        {"unit_load_cost": [0.2] * HORIZON, "unit_prod_price": [0.05] * HORIZON},
+        index=index,
+    )
+
+    res = opt.perform_naive_mpc_optim(
+        df_input,
+        pd.Series(pv, index=index),
+        pd.Series(load, index=index),
+        HORIZON,
+        soc_init=[0.05],
+        soc_final=[0.05],
+        def_total_hours=[],
+        def_total_timestep=[],
+        def_start_timestep=[],
+        def_end_timestep=[],
+        p_pv_plants=_plants(pv),
+        pv_plant_inverters=[0],
+    )
+
+    assert opt.optim_status == "Optimal"
+    assert opt.param_soc_low_required[0].value == 0.0
+    assert res["SOC_opt"].iloc[0] == pytest.approx(0.05, abs=1e-4)
+
+
+def test_no_grid_recovery_uses_only_the_target_batterys_inverter_capacity():
+    """A healthy battery's high-capacity inverter cannot charge a low battery."""
+    opt = build_multi(
+        n_inv=3,
+        battery_inverter_index=(1, 2),
+        pv_plant_inverter_index=(0,),
+        cap_in=[0, 100, 5000],
+        optim_overrides={"set_nocharge_from_grid": True},
+        plant_overrides={
+            "battery_nominal_energy_capacity": [2000, 2000],
+            "battery_charge_power_max": [1000, 1000],
+            "battery_discharge_power_max": [1000, 1000],
+            "battery_minimum_state_of_charge": [0.3, 0.05],
+            "battery_maximum_state_of_charge": [0.9, 0.9],
+            "maximum_power_from_grid": 0,
+        },
+    )
+    pv = np.asarray([1000.0] + [0.0] * (HORIZON - 1))
+    load = np.zeros(HORIZON)
+    index = pd.date_range("2026-03-04", periods=HORIZON, freq="30min", tz="Europe/Tallinn")
+    df_input = pd.DataFrame(
+        {"unit_load_cost": [0.2] * HORIZON, "unit_prod_price": [0.05] * HORIZON},
+        index=index,
+    )
+
+    res = opt.perform_naive_mpc_optim(
+        df_input,
+        pd.Series(pv, index=index),
+        pd.Series(load, index=index),
+        HORIZON,
+        soc_init=[0.05, 0.5],
+        soc_final=[0.05, 0.5],
+        def_total_hours=[],
+        def_total_timestep=[],
+        def_start_timestep=[],
+        def_end_timestep=[],
+        p_pv_plants=_plants(pv),
+        pv_plant_inverters=[0],
+    )
+
+    assert opt.optim_status == "Optimal"
+    assert opt.param_soc_low_required[0].value == 0.0
+    assert res["SOC_opt_0"].iloc[0] < 0.3
+
+
+def test_no_grid_recovery_respects_each_low_batterys_inverter_capacity():
+    """A second battery inverter cannot lend its transfer capacity to the first."""
+    opt = build_multi(
+        n_inv=3,
+        battery_inverter_index=(1, 2),
+        pv_plant_inverter_index=(0,),
+        cap_in=[0, 100, 5000],
+        optim_overrides={"set_nocharge_from_grid": True},
+        plant_overrides={
+            "battery_nominal_energy_capacity": [2000, 2000],
+            "battery_charge_power_max": [2000, 2000],
+            "battery_discharge_power_max": [2000, 2000],
+            "battery_minimum_state_of_charge": [0.3, 0.3],
+            "battery_maximum_state_of_charge": [0.9, 0.9],
+            "maximum_power_from_grid": 0,
+        },
+    )
+    pv = np.asarray([2000.0] + [0.0] * (HORIZON - 1))
+    load = np.zeros(HORIZON)
+    index = pd.date_range("2026-03-04", periods=HORIZON, freq="30min", tz="Europe/Tallinn")
+    df_input = pd.DataFrame(
+        {"unit_load_cost": [0.2] * HORIZON, "unit_prod_price": [0.05] * HORIZON},
+        index=index,
+    )
+
+    res = opt.perform_naive_mpc_optim(
+        df_input,
+        pd.Series(pv, index=index),
+        pd.Series(load, index=index),
+        HORIZON,
+        soc_init=[0.05, 0.05],
+        soc_final=[0.05, 0.05],
+        def_total_hours=[],
+        def_total_timestep=[],
+        def_start_timestep=[],
+        def_end_timestep=[],
+        p_pv_plants=_plants(pv),
+        pv_plant_inverters=[0],
+    )
+
+    assert opt.optim_status == "Optimal"
+    assert [parameter.value for parameter in opt.param_soc_low_required] == [0.0, 1.0]
+    assert res["SOC_opt_0"].iloc[0] < 0.3
+    assert res["SOC_opt_1"].iloc[0] >= 0.3 - 1e-4
+
+
+def test_no_grid_recovery_counts_direct_pv_on_each_hybrid_inverter():
+    """Each hybrid's direct PV can recover its attached low-SOC battery."""
+    opt = build_multi(
+        n_inv=2,
+        battery_inverter_index=(0, 1),
+        pv_plant_inverter_index=(0, 1),
+        cap_in=[100, 100],
+        cap_out=[100, 100],
+        optim_overrides={"set_nocharge_from_grid": True},
+        plant_overrides={
+            "battery_nominal_energy_capacity": [2000, 2000],
+            "battery_charge_power_max": [2000, 2000],
+            "battery_discharge_power_max": [2000, 2000],
+            "battery_minimum_state_of_charge": [0.3, 0.3],
+            "battery_maximum_state_of_charge": [0.9, 0.9],
+            "maximum_power_from_grid": 0,
+        },
+    )
+    pv0 = np.asarray([1000.0] + [0.0] * (HORIZON - 1))
+    pv1 = np.asarray([1000.0] + [0.0] * (HORIZON - 1))
+    index = pd.date_range("2026-03-04", periods=HORIZON, freq="30min", tz="Europe/Tallinn")
+    df_input = pd.DataFrame(
+        {"unit_load_cost": [0.2] * HORIZON, "unit_prod_price": [0.05] * HORIZON},
+        index=index,
+    )
+
+    res = opt.perform_naive_mpc_optim(
+        df_input,
+        pd.Series(pv0 + pv1, index=index),
+        pd.Series(np.zeros(HORIZON), index=index),
+        HORIZON,
+        soc_init=[0.05, 0.05],
+        soc_final=[0.05, 0.05],
+        def_total_hours=[],
+        def_total_timestep=[],
+        def_start_timestep=[],
+        def_end_timestep=[],
+        p_pv_plants=_plants(pv0, pv1),
+        pv_plant_inverters=[0, 1],
+    )
+
+    assert opt.optim_status == "Optimal"
+    assert [parameter.value for parameter in opt.param_soc_low_required] == [1.0, 1.0]
+    assert res["SOC_opt_0"].iloc[0] >= 0.3 - 1e-4
+    assert res["SOC_opt_1"].iloc[0] >= 0.3 - 1e-4
+
+
+def test_no_grid_recovery_shares_a_battery_inverters_cap_between_attached_batteries():
+    """Two low batteries on one inverter share its AC-to-DC power cap."""
+    opt = build_multi(
+        n_inv=3,
+        battery_inverter_index=(1, 1, 2),
+        pv_plant_inverter_index=(0,),
+        cap_in=[0, 1000, 5000],
+        optim_overrides={"set_nocharge_from_grid": True},
+        plant_overrides={
+            "battery_nominal_energy_capacity": [2000, 2000, 2000],
+            "battery_charge_power_max": [2000, 2000, 2000],
+            "battery_discharge_power_max": [2000, 2000, 2000],
+            "battery_minimum_state_of_charge": [0.3, 0.3, 0.3],
+            "battery_maximum_state_of_charge": [0.9, 0.9, 0.9],
+            "maximum_power_from_grid": 0,
+        },
+    )
+    pv = np.asarray([3000.0] + [0.0] * (HORIZON - 1))
+    index = pd.date_range("2026-03-04", periods=HORIZON, freq="30min", tz="Europe/Tallinn")
+    df_input = pd.DataFrame(
+        {"unit_load_cost": [0.2] * HORIZON, "unit_prod_price": [0.05] * HORIZON},
+        index=index,
+    )
+
+    res = opt.perform_naive_mpc_optim(
+        df_input,
+        pd.Series(pv, index=index),
+        pd.Series(np.zeros(HORIZON), index=index),
+        HORIZON,
+        soc_init=[0.05, 0.05, 0.05],
+        soc_final=[0.05, 0.05, 0.05],
+        def_total_hours=[],
+        def_total_timestep=[],
+        def_start_timestep=[],
+        def_end_timestep=[],
+        p_pv_plants=_plants(pv),
+        pv_plant_inverters=[0],
+    )
+
+    assert opt.optim_status == "Optimal"
+    recovery_flags = [parameter.value for parameter in opt.param_soc_low_required]
+    assert sum(recovery_flags) == 2.0
+    assert recovery_flags[2] == 1.0
+    assert sum(res[f"SOC_opt_{k}"].iloc[0] >= 0.3 - 1e-4 for k in range(3)) == 2
+
+
+def test_no_grid_recovery_can_use_shared_pv_to_charge_hybrid_without_local_pv():
+    """A hybrid inverter can charge its battery from AC supplied by another PV inverter."""
+    opt = build_multi(
+        n_inv=2,
+        battery_inverter_index=(1,),
+        pv_plant_inverter_index=(0, 1),
+        cap_in=[0, 5000],
+        cap_out=[5000, 5000],
+        optim_overrides={"set_nocharge_from_grid": True},
+        plant_overrides={
+            "battery_nominal_energy_capacity": [2000],
+            "battery_charge_power_max": [2000],
+            "battery_discharge_power_max": [2000],
+            "battery_minimum_state_of_charge": [0.3],
+            "battery_maximum_state_of_charge": [0.9],
+            "maximum_power_from_grid": 0,
+        },
+    )
+    pv_rooftop = np.asarray([1000.0] + [0.0] * (HORIZON - 1))
+    pv_hybrid = np.zeros(HORIZON)
+    index = pd.date_range("2026-03-04", periods=HORIZON, freq="30min", tz="Europe/Tallinn")
+    df_input = pd.DataFrame(
+        {"unit_load_cost": [0.2] * HORIZON, "unit_prod_price": [0.05] * HORIZON},
+        index=index,
+    )
+
+    res = opt.perform_naive_mpc_optim(
+        df_input,
+        pd.Series(pv_rooftop + pv_hybrid, index=index),
+        pd.Series(np.zeros(HORIZON), index=index),
+        HORIZON,
+        soc_init=[0.05],
+        soc_final=[0.05],
+        def_total_hours=[],
+        def_total_timestep=[],
+        def_start_timestep=[],
+        def_end_timestep=[],
+        p_pv_plants=_plants(pv_rooftop, pv_hybrid),
+        pv_plant_inverters=[0, 1],
+    )
+
+    assert opt.optim_status == "Optimal"
+    assert opt.param_soc_low_required[0].value == 1.0
+    assert res["SOC_opt"].iloc[0] >= 0.3 - 1e-4
+
+
+@pytest.mark.parametrize(
+    "pv_source_curve",
+    [None, [[1000, 1.0], [4000, 1.0]]],
+)
+@pytest.mark.parametrize("charger_curve", [False, True])
+def test_no_grid_recovery_allocates_shared_ac_by_each_chargers_efficiency(
+    pv_source_curve, charger_curve
+):
+    """Fleet PV cannot cover recovery gaps beyond the shared AC input budget."""
+    opt = build_multi(
+        n_inv=3,
+        battery_inverter_index=(1, 2),
+        pv_plant_inverter_index=(0,),
+        cap_in=[0, 5000, 5000],
+        eff_ac_dc=[1.0, 0.5, 1.0],
+        curves_dc_ac=[pv_source_curve or [], [], []],
+        curves_ac_dc=[[], [], [[1000, 1.0], [4000, 1.0]] if charger_curve else []],
+        optim_overrides={"set_nocharge_from_grid": True},
+        plant_overrides={
+            "battery_nominal_energy_capacity": [2000, 2000],
+            "battery_charge_power_max": [2000, 2000],
+            "battery_discharge_power_max": [2000, 2000],
+            "battery_minimum_state_of_charge": [0.3, 0.3],
+            "battery_maximum_state_of_charge": [0.9, 0.9],
+            "maximum_power_from_grid": 0,
+        },
+    )
+    pv = np.asarray([2000.0] + [0.0] * (HORIZON - 1))
+    index = pd.date_range("2026-03-04", periods=HORIZON, freq="30min", tz="Europe/Tallinn")
+    df_input = pd.DataFrame(
+        {"unit_load_cost": [0.2] * HORIZON, "unit_prod_price": [0.05] * HORIZON},
+        index=index,
+    )
+
+    res = opt.perform_naive_mpc_optim(
+        df_input,
+        pd.Series(pv, index=index),
+        pd.Series(np.zeros(HORIZON), index=index),
+        HORIZON,
+        soc_init=[0.05, 0.175],
+        soc_final=[0.05, 0.175],
+        def_total_hours=[],
+        def_total_timestep=[],
+        def_start_timestep=[],
+        def_end_timestep=[],
+        p_pv_plants=_plants(pv),
+        pv_plant_inverters=[0],
+    )
+
+    assert opt.optim_status == "Optimal"
+    assert sum(parameter.value for parameter in opt.param_soc_low_required) == 1.0
+    assert sum(res[f"SOC_opt_{k}"].iloc[0] >= 0.3 - 1e-4 for k in range(2)) == 1
+
+
+def test_no_grid_recovery_uses_healthy_battery_for_later_load_above_one_inverter():
+    """A healthy battery on its own inverter can serve later load during recovery."""
+    opt = build_multi(
+        n_inv=3,
+        battery_inverter_index=(1, 2),
+        pv_plant_inverter_index=(0,),
+        optim_overrides={"set_nocharge_from_grid": True},
+        plant_overrides={
+            "battery_nominal_energy_capacity": [2000, 2000],
+            "battery_charge_power_max": [2000, 2000],
+            "battery_discharge_power_max": [2000, 2000],
+            "battery_minimum_state_of_charge": [0.3, 0.3],
+            "battery_maximum_state_of_charge": [0.9, 0.9],
+            "maximum_power_from_grid": 0,
+        },
+    )
+    pv = np.asarray([1000.0, 0.0] + [0.0] * (HORIZON - 2))
+    load = np.asarray([0.0, 1000.0] + [0.0] * (HORIZON - 2))
+    index = pd.date_range("2026-03-04", periods=HORIZON, freq="30min", tz="Europe/Tallinn")
+    df_input = pd.DataFrame(
+        {"unit_load_cost": [0.2] * HORIZON, "unit_prod_price": [0.05] * HORIZON},
+        index=index,
+    )
+
+    res = opt.perform_naive_mpc_optim(
+        df_input,
+        pd.Series(pv, index=index),
+        pd.Series(load, index=index),
+        HORIZON,
+        soc_init=[0.05, 0.8],
+        soc_final=[0.05, 0.55],
+        def_total_hours=[],
+        def_total_timestep=[],
+        def_start_timestep=[],
+        def_end_timestep=[],
+        p_pv_plants=_plants(pv),
+        pv_plant_inverters=[0],
+    )
+
+    assert opt.optim_status == "Optimal"
+    assert [parameter.value for parameter in opt.param_soc_low_required] == [1.0, 0.0]
+    assert res["SOC_opt_0"].max() >= 0.3 - 1e-4
+    assert res["SOC_opt_1"].iloc[-1] == pytest.approx(0.55, abs=1e-4)
+
+
+@pytest.mark.parametrize("hybrid_cap_in", [0, 5000])
+@pytest.mark.parametrize("hybrid_dc_curve", [False, True])
+@pytest.mark.parametrize("unused_curved_inverter", [False, True])
+def test_no_grid_recovery_uses_hybrid_pv_for_remote_battery_charging(
+    hybrid_cap_in, hybrid_dc_curve, unused_curved_inverter
+):
+    """A hybrid can send surplus local PV to a separate battery inverter."""
+    opt = build_multi(
+        n_inv=3 if unused_curved_inverter else 2,
+        battery_inverter_index=(0, 1),
+        pv_plant_inverter_index=(0,),
+        cap_in=[hybrid_cap_in, 5000] + ([5000] if unused_curved_inverter else []),
+        cap_out=[5000, 5000] + ([5000] if unused_curved_inverter else []),
+        curves_dc_ac=[
+            [[1000, 1.0], [4000, 1.0]] if hybrid_dc_curve else [],
+            [],
+        ]
+        + ([[[1000, 1.0], [2000, 1.0]]] if unused_curved_inverter else []),
+        optim_overrides={"set_nocharge_from_grid": True},
+        plant_overrides={
+            "battery_nominal_energy_capacity": [2000, 2000],
+            "battery_charge_power_max": [2000, 2000],
+            "battery_discharge_power_max": [2000, 2000],
+            "battery_minimum_state_of_charge": [0.3, 0.3],
+            "battery_maximum_state_of_charge": [0.9, 0.9],
+            "maximum_power_from_grid": 0,
+        },
+    )
+    pv = np.asarray([2000.0] + [0.0] * (HORIZON - 1))
+    index = pd.date_range("2026-03-04", periods=HORIZON, freq="30min", tz="Europe/Tallinn")
+    df_input = pd.DataFrame(
+        {"unit_load_cost": [0.2] * HORIZON, "unit_prod_price": [0.05] * HORIZON},
+        index=index,
+    )
+
+    res = opt.perform_naive_mpc_optim(
+        df_input,
+        pd.Series(pv, index=index),
+        pd.Series(np.zeros(HORIZON), index=index),
+        HORIZON,
+        soc_init=[0.175, 0.175],
+        soc_final=[0.175, 0.175],
+        def_total_hours=[],
+        def_total_timestep=[],
+        def_start_timestep=[],
+        def_end_timestep=[],
+        p_pv_plants=_plants(pv),
+        pv_plant_inverters=[0],
+    )
+
+    assert opt.optim_status == "Optimal"
+    assert [parameter.value for parameter in opt.param_soc_low_required] == [1.0, 1.0]
+    assert res["SOC_opt_0"].iloc[0] >= 0.3 - 1e-4
+    assert res["SOC_opt_1"].iloc[0] >= 0.3 - 1e-4
+
+
+@pytest.mark.parametrize(
+    ("pv_dc_ac_efficiency", "expected_recovery"),
+    [(0.5, False), (1.0, True)],
+)
+def test_no_grid_recovery_respects_pv_only_to_battery_inverter_transfer(
+    pv_dc_ac_efficiency, expected_recovery
+):
+    """PV-only DC power must pass through its inverter and the battery inverter."""
+    opt = build_multi(
+        battery_inverter_index=(1,),
+        pv_plant_inverter_index=(0,),
+        eff_dc_ac=[pv_dc_ac_efficiency, 1.0],
+        eff_ac_dc=[1.0, 1.0],
+        optim_overrides={"set_nocharge_from_grid": True},
+        plant_overrides={
+            "battery_nominal_energy_capacity": [2000],
+            "battery_charge_power_max": [1000],
+            "battery_discharge_power_max": [1000],
+            "battery_minimum_state_of_charge": [0.3],
+            "battery_maximum_state_of_charge": [0.9],
+            "maximum_power_from_grid": 0,
+        },
+    )
+    pv = np.asarray([1000.0] + [0.0] * (HORIZON - 1))
+    load = np.zeros(HORIZON)
+    index = pd.date_range("2026-03-04", periods=HORIZON, freq="30min", tz="Europe/Tallinn")
+    df_input = pd.DataFrame(
+        {"unit_load_cost": [0.2] * HORIZON, "unit_prod_price": [0.05] * HORIZON},
+        index=index,
+    )
+
+    res = opt.perform_naive_mpc_optim(
+        df_input,
+        pd.Series(pv, index=index),
+        pd.Series(load, index=index),
+        HORIZON,
+        soc_init=[0.05],
+        soc_final=[0.05],
+        def_total_hours=[],
+        def_total_timestep=[],
+        def_start_timestep=[],
+        def_end_timestep=[],
+        p_pv_plants=_plants(pv),
+        pv_plant_inverters=[0],
+    )
+
+    assert opt.optim_status == "Optimal"
+    assert opt.param_soc_low_required[0].value == float(expected_recovery)
+    if expected_recovery:
+        assert res["SOC_opt"].iloc[0] >= 0.3 - 1e-4
+    else:
+        assert res["SOC_opt"].iloc[0] == pytest.approx(0.175, abs=1e-4)
+
+
+def test_no_grid_recovery_uses_battery_inverter_ac_dc_curve():
+    """A battery inverter's configured AC-to-DC curve sets its PV charge reach."""
+    opt = build_multi(
+        battery_inverter_index=(1,),
+        pv_plant_inverter_index=(0,),
+        curves_ac_dc=[[], [[1000, 0.5], [2000, 0.9]]],
+        optim_overrides={"set_nocharge_from_grid": True},
+        plant_overrides={
+            "battery_nominal_energy_capacity": [2000],
+            "battery_charge_power_max": [2000],
+            "battery_discharge_power_max": [1000],
+            "battery_minimum_state_of_charge": [0.3],
+            "battery_maximum_state_of_charge": [0.9],
+            "maximum_power_from_grid": 0,
+        },
+    )
+    pv = np.asarray([1500.0] + [0.0] * (HORIZON - 1))
+    load = np.zeros(HORIZON)
+    index = pd.date_range("2026-03-04", periods=HORIZON, freq="30min", tz="Europe/Tallinn")
+    df_input = pd.DataFrame(
+        {"unit_load_cost": [0.2] * HORIZON, "unit_prod_price": [0.05] * HORIZON},
+        index=index,
+    )
+
+    res = opt.perform_naive_mpc_optim(
+        df_input,
+        pd.Series(pv, index=index),
+        pd.Series(load, index=index),
+        HORIZON,
+        soc_init=[0.05],
+        soc_final=[0.05],
+        def_total_hours=[],
+        def_total_timestep=[],
+        def_start_timestep=[],
+        def_end_timestep=[],
+        p_pv_plants=_plants(pv),
+        pv_plant_inverters=[0],
+    )
+
+    assert opt.optim_status == "Optimal"
+    assert opt.param_soc_low_required[0].value == 1.0
+    assert res["SOC_opt"].iloc[0] >= 0.3 - 1e-4
+
+
 def test_battery_first_import_floor_sums_what_each_inverter_can_deliver():
     # #1253: above one inverter, the import exempt from the battery-first penalty is
     # the load above what every inverter can deliver on its own. Inverter 0 converts
