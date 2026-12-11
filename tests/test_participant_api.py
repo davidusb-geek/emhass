@@ -17,6 +17,7 @@ import shutil
 import ssl
 import tempfile
 import threading
+import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Self
@@ -511,7 +512,8 @@ def test_the_commit_log_outlives_a_restart(tmp_path):
     log = CommitLog(path)
     log.begin("done", [1.0])
     log.end("done", "accepted", "")
-    log.begin("cut", [1.0])  # never ended: the process stopped
+    log.begin("cut", [1.0])
+    log.started("cut")  # publishing, never ended: the process stopped
     again = CommitLog(path)
     assert again.get("done")["state"] == "accepted"
     assert again.get("cut")["state"] == "partial" and "stopped" in again.get("cut")["reason"]
@@ -1244,8 +1246,10 @@ def test_a_commit_publishes_its_plan_under_the_prefix_and_records_it(data_path):
     params = _params(ec, **GARAGE)
     res = _a_plan(ec, params)
     published: list = []
-    (state, why), saved = _commit(ec, params, res, published)
+    row_at: list = []
+    (state, why), saved = _commit(ec, params, res, published, row_at=row_at)
     assert state == "accepted", why
+    assert len(row_at) == 1 and row_at[0] in set(res.index)  # the row it posted, for `held`
     saved.assert_not_called()
     assert published and {prefix for _, prefix in published} == {"garage_"}
     latest = pd.read_csv(data_path / "opt_res_latest.csv", index_col="timestamp")
@@ -1327,7 +1331,7 @@ def test_the_battery_charge_is_read_in_percent(state, unit, expected):
     conf = {
         "sensor_battery_state_of_charge": "sensor.soc",
         "hass_url": "http://ha",
-        "long_lived_token": "t",
+        "long_lived_token": "ha-test-token",
     }
     with mock.patch("urllib.request.OpenerDirector.open", return_value=response):
         got = participant_api.soc_now(conf, logger)
@@ -1350,7 +1354,7 @@ def test_the_battery_charge_is_asked_where_home_assistant_answers(base, no_verif
     conf = {
         "sensor_battery_state_of_charge": "sensor.soc",
         "hass_url": base,
-        "long_lived_token": "t",
+        "long_lived_token": "ha-test-token",
         "ssl_no_verify": no_verify,
     }
     contexts = []
@@ -1403,7 +1407,7 @@ def test_the_battery_charge_stands_in_for_a_url_urllib_cannot_ask(caplog):
     conf = {
         "sensor_battery_state_of_charge": "sensor.soc",
         "hass_url": "homeassistant.local",
-        "long_lived_token": "t",
+        "long_lived_token": "ha-test-token",
     }
     with (
         caplog.at_level(logging.WARNING),
@@ -1501,7 +1505,7 @@ def test_the_battery_charge_is_not_asked_of_a_redirect():
         conf = {
             "sensor_battery_state_of_charge": "sensor.soc",
             "hass_url": f"http://127.0.0.1:{redirect.server_address[1]}",
-            "long_lived_token": "t",
+            "long_lived_token": "ha-test-token",
         }
         assert participant_api.soc_now(conf, logger) is None
     finally:
@@ -1641,7 +1645,6 @@ def test_a_caller_without_the_token_is_refused_before_its_body(data_path):
     ],
 )
 def test_a_session_refuses_a_horizon_it_cannot_plan(data_path, window, problem):
-
     ec = _conf(data_path)
     with pytest.raises(WindowRefused, match=problem):
         asyncio.run(
@@ -1900,11 +1903,11 @@ def test_a_remote_answer_is_bounded_in_time_and_size(answer):
 @pytest.mark.parametrize(
     "url, token, trusted, refused",
     [
-        ("http://garage.lan:5000/participant", "t", False, True),
-        ("http://garage.lan:5000/participant", "t", True, False),  # opted in
-        ("https://garage.lan:5000/participant", "t", False, False),
-        ("http://127.0.0.1:5000/participant", "t", False, False),
-        ("http://localhost:5000/participant", "t", False, False),
+        ("http://garage.lan:5000/participant", "participant-test-token", False, True),
+        ("http://garage.lan:5000/participant", "participant-test-token", True, False),  # opted in
+        ("https://garage.lan:5000/participant", "participant-test-token", False, False),
+        ("http://127.0.0.1:5000/participant", "participant-test-token", False, False),
+        ("http://localhost:5000/participant", "participant-test-token", False, False),
         ("http://garage.lan:5000/participant", None, False, False),  # no token to send
     ],
 )
@@ -2593,7 +2596,7 @@ def test_no_proxy_from_the_environment_sees_a_token(monkeypatch):
     conf = {
         "sensor_battery_state_of_charge": "sensor.soc",
         "hass_url": "http://ha",
-        "long_lived_token": "t",
+        "long_lived_token": "ha-test-token",
     }
     with (
         mock.patch("urllib.request.build_opener", side_effect=spy),
@@ -2982,6 +2985,8 @@ def test_a_partial_commit_is_followed_and_reported(data_path):
     stepper.following, stepper.stamp = "a", "s1"
     assert _active_commit(log, stepper)["commit_id"] == "a"
     log.begin("b", [2.0], _HORIZON)
+    assert _active_commit(log, stepper)["commit_id"] == "a"  # b waits for the slot
+    log.started("b")
     assert _active_commit(log, stepper)["state"] == "running"  # it may run
     log.end("b", "partial", "cut off", {"plan_stamp": "s1"})  # made over the same plan
     stepper.following = "b"  # it steps that one now
@@ -3308,7 +3313,15 @@ def _resume_case(data_path, monkeypatch, records):
     monkeypatch.setattr(pa, "_commit_logs", {data_path / pa.COMMIT_LOG_FILE: log})
     stepper = pa.PlanStepper()
     followed = []
-    monkeypatch.setattr(stepper, "follow", lambda *a, **k: followed.append(a[:2]))
+
+    # a follow that started (it returns whether it steps the plan now)
+    def follow(*a, **k):  # started, and its first slot published
+        followed.append(a[:2])
+        if k.get("on_published"):
+            k["on_published"]()
+        return True
+
+    monkeypatch.setattr(stepper, "follow", follow)
     return ec, stepper, followed, log
 
 
@@ -3440,18 +3453,21 @@ def test_a_dry_run_writes_no_record_of_what_remotes_run(tmp_path):
 def test_the_commit_that_may_run_is_never_pruned(tmp_path):
     """The latest commit that may run (accepted, partial or publishing)
     outlives the log's keeping time and size - and a restart: its plan may
-    run however long the coordinator is away."""
-    from emhass.coordinator.remote import CommitLog
+    run however long the coordinator is away. A full log refuses a new commit
+    rather than evict one a coordinator may still ask about."""
+    from emhass.coordinator.remote import CommitLog, CommitNotRecorded
 
     path = tmp_path / "participant_commits.json"
     log = CommitLog(path, keep_s=3600.0, max_entries=2)
     log.begin("old", [1.0], _HORIZON)
     log.end("old", "accepted", "")
     log._records["old"]["received_ts"] -= 7200  # past its keeping time
-    for cid in ("b", "c", "d"):
-        log.begin(cid, [1.0], _HORIZON)
-        log.end(cid, "refused", "no")
-    assert log.get("old") is not None and len(log.records()) == 2
+    log.begin("b", [1.0], _HORIZON)
+    log.end("b", "refused", "no")
+    with pytest.raises(CommitNotRecorded, match="are kept"):
+        log.begin("c", [1.0], _HORIZON)  # b is within its window: kept
+    assert log.get("old") is not None and log.get("b") is not None
+    assert len(log.records()) == 2
     again = CommitLog(path, keep_s=3600.0, max_entries=2)  # a restart
     assert again.get("old") is not None and again.latest(running=True)["commit_id"] == "old"
 
@@ -4382,7 +4398,7 @@ def test_a_commit_refused_for_its_record_keeps_no_plan_to_resume(data_path, monk
 
 
 def test_a_commit_whose_plan_cannot_be_removed_is_not_reported_refused(data_path, monkeypatch):
-    """Its record not saved and its kept plan not removable: a restart may
+    """Refused by publish_commit, its kept plan not removable: a restart may
     step it, so it is not reported refused - it raises, which the service
     records as a commit that may have run (partial)."""
     import emhass.participant_api as pa
@@ -4390,14 +4406,13 @@ def test_a_commit_whose_plan_cannot_be_removed_is_not_reported_refused(data_path
 
     ec = _conf(data_path)
 
-    async def publishing(*a, **k):
-        raise AssertionError("never published")
+    async def refusing(*a, **k):
+        return "refused", "EMHASS could not build its inputs to publish"
 
-    monkeypatch.setattr(pa, "publish_commit", publishing)
+    monkeypatch.setattr(pa, "publish_commit", refusing)
     monkeypatch.setattr(pa, "_resume", lambda *a, **k: None)
     service = pa.make_service(ec, _params(ec, **GARAGE), TOKEN, logger)
     service.log.begin("c1", [1.0], _HORIZON)
-    monkeypatch.setattr(service.log, "annotate", lambda cid, fields: False)
 
     def cannot(self, missing_ok=False):
         raise PermissionError("read-only")
@@ -4406,6 +4421,72 @@ def test_a_commit_whose_plan_cannot_be_removed_is_not_reported_refused(data_path
     res = pd.DataFrame({"P_deferrable0": 1.0}, index=pd.date_range(_now(), periods=2, freq="30min"))
     with pytest.raises(OSError, match="a restart may run it"):
         service._commit(None, Answer(np.zeros(2), 0.0, np.zeros(3), detail=res), "c1")
+
+
+def test_a_commits_stamp_is_saved_before_its_plan_is_kept(data_path, monkeypatch):
+    """The stamp a commit is made over is saved before its plan is kept: a
+    record that cannot be saved refuses it with no plan kept, so a restart
+    never resumes a plan without the stamp to compare against."""
+    import emhass.participant_api as pa
+    from emhass.coordinator.interface import Answer
+
+    ec = _conf(data_path)
+    order = []
+
+    async def publishing(*a, **k):
+        raise AssertionError("never published")
+
+    monkeypatch.setattr(pa, "publish_commit", publishing)
+    monkeypatch.setattr(pa, "_resume", lambda *a, **k: None)
+    service = pa.make_service(ec, _params(ec, **GARAGE), TOKEN, logger)
+    service.log.begin("c1", [1.0], _HORIZON)
+    replace = pa.utils.replace_file
+
+    async def kept(path, content):
+        order.append("plan kept")
+        return await replace(path, content)
+
+    monkeypatch.setattr(pa.utils, "replace_file", kept)
+    monkeypatch.setattr(
+        service.log, "annotate", lambda cid, fields: order.append("stamp saved") or False
+    )
+    res = pd.DataFrame({"P_deferrable0": 1.0}, index=pd.date_range(_now(), periods=2, freq="30min"))
+    out = service._commit(None, Answer(np.zeros(2), 0.0, np.zeros(3), detail=res), "c1")
+    assert out[0] == "refused" and order == ["stamp saved"]
+    assert not pa.committed_plan_path(ec, "c1").exists()
+
+
+def test_a_publish_that_cannot_be_set_up_is_refused(data_path, monkeypatch):
+    """Setting up the publish failed before any post: nothing was published,
+    so the commit is refused - never partial, which a stepper would follow."""
+    import emhass.participant_api as pa
+
+    ec = _conf(data_path)
+    params = _params(ec, **GARAGE)
+
+    async def fails(*a, **k):
+        raise ConnectionError("Home Assistant is down")
+
+    monkeypatch.setattr(pa, "set_input_data_dict", fails)
+    res = pd.DataFrame({"P_deferrable0": 1.0}, index=pd.date_range(_now(), periods=2, freq="30min"))
+    state, why = asyncio.run(pa.publish_commit(ec, params, res, logger))
+    assert state == "refused" and "set up" in why
+
+
+def test_the_participant_apis_records_stay_out_of_the_action_log():
+    """A local action's status is read from the action log: the participant
+    API's records (its own logger) never go there, other records do."""
+    import logging as _logging
+
+    record = _logging.LogRecord(
+        web_server.participant_logger.name, _logging.ERROR, __file__, 1, "x", None, None
+    )
+    assert not web_server._not_from_the_participant(record)
+    other = _logging.LogRecord(
+        web_server.app.logger.name, _logging.ERROR, __file__, 1, "x", None, None
+    )
+    assert web_server._not_from_the_participant(other)
+    assert web_server.participant_logger.name.startswith(web_server.app.logger.name + ".")
 
 
 # --------------------------------------------------------------------------
@@ -4632,7 +4713,9 @@ def test_a_stepped_plan_whose_last_slots_were_not_published_is_held_at_what_was(
 
     # its commit published slot 0 (accepted); slot 1, the last, never publishes
     with mock.patch.object(pa, "_step", lambda p: pd.Timedelta(seconds=step_s)):
-        stepper.follow("c", stamp, ec, params, res, logger, publish=refuses)
+        stepper.follow(
+            "c", stamp, ec, params, res, logger, publish=refuses, published_at=res.index[0]
+        )
         # its last slot retried until the slot ends, then the plan ends: a
         # few seconds, longer on a slow runner
         for _ in range(1000):
@@ -5101,17 +5184,1999 @@ def test_an_ended_plan_published_again_clears_what_it_held(data_path):
     assert "held_slot" not in commit_view(log.get("c"))
 
 
-def test_an_unreadable_commit_file_is_never_rewritten(tmp_path):
-    """A commit file there but not readable now is left as it is: rewriting
-    it would lose every other remote's record."""
+def test_an_unreadable_commit_file_is_never_rewritten(tmp_path, monkeypatch):
+    """A commit file there but not readable now (a read error) is left as it
+    is: rewriting it would lose every other remote's record."""
+    from emhass.coordinator import backend
+
+    opt = mock.MagicMock(fed_dry_run=False)
+    path = tmp_path / "coordinator_remote_commits.json"
+    path.write_text('{"garage": {"state": "committed"}}')
+    read = pathlib.Path.read_text
+
+    def refused(self, *a, **k):
+        if self == path:
+            raise PermissionError("not now")
+        return read(self, *a, **k)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", refused)
+    backend._write_remote_commits(opt, {"shed": {"state": "committed"}})
+    monkeypatch.setattr(pathlib.Path, "read_text", read)
+    assert json.loads(path.read_text()) == {"garage": {"state": "committed"}}
+    assert any("cannot be read" in str(c) for c in opt.logger.warning.call_args_list)
+
+
+def test_a_corrupt_commit_file_is_kept_aside_and_recorded_anew(tmp_path):
+    """A commit file that is not JSON never will be: it is kept aside for
+    diagnosis, and the remotes' commits are recorded anew, rather than never
+    again."""
     from emhass.coordinator import backend
 
     opt = mock.MagicMock(fed_dry_run=False)
     path = tmp_path / "coordinator_remote_commits.json"
     path.write_text('{"garage": {"state": "committed"')  # cut short
     backend._write_remote_commits(opt, {"shed": {"state": "committed"}})
-    assert path.read_text() == '{"garage": {"state": "committed"'
-    assert any("cannot be read" in str(c) for c in opt.logger.warning.call_args_list)
+    assert json.loads(path.read_text()) == {"shed": {"state": "committed"}}
+    aside = list(tmp_path.glob("coordinator_remote_commits.json.corrupt-*"))
+    assert len(aside) == 1 and aside[0].read_text() == '{"garage": {"state": "committed"'
+    # a list at the root is JSON, and not a record of commits: kept aside too
+    path.write_text("[]")
+    backend._write_remote_commits(opt, {"shed": {"state": "committed"}})
+    assert json.loads(path.read_text()) == {"shed": {"state": "committed"}}
+    aside = list(tmp_path.glob("coordinator_remote_commits.json.corrupt-*"))
+    assert len(aside) == 2 and "[]" in {a.read_text() for a in aside}
+
+
+def test_a_participants_commit_log_is_never_written_over_when_unreadable(tmp_path, monkeypatch):
+    """The participant's commit log: missing, a new log; not JSON, kept aside
+    and a new log; not readable now, no new commit until it can be read, so
+    the only record of the plan that runs is never written over."""
+    from emhass.coordinator.remote import CommitLog, CommitNotRecorded
+
+    path = tmp_path / "participant_commits.json"
+    assert CommitLog(path).begin("a", [1.0])[1]  # missing: a new log
+    path.write_text("[{")
+    log = CommitLog(path)
+    assert log.begin("b", [1.0])[1]
+    assert list(tmp_path.glob("participant_commits.json.corrupt-*"))
+    read = pathlib.Path.read_text
+
+    def refused(self, *a, **k):
+        if self == path:
+            raise PermissionError("not now")
+        return read(self, *a, **k)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", refused)
+    unread = CommitLog(path)
+    with pytest.raises(CommitNotRecorded, match="cannot be read"):
+        unread.begin("c", [1.0])
+    assert json.loads(read(path))[0]["commit_id"] == "b"  # never written over
+    monkeypatch.setattr(pathlib.Path, "read_text", read)
+    assert unread.begin("c", [1.0])[1]  # readable again: read back, then recorded
+    assert unread.get("b") is not None
+
+
+def test_a_commit_log_that_is_valid_json_but_no_list_is_kept_aside(tmp_path):
+    """Valid JSON that is not a list of records is as unreadable as broken
+    JSON: kept aside, never silently written over."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    path.write_text('{"a": 1}')
+    assert CommitLog(path).begin("b", [1.0])[1]
+    aside = list(tmp_path.glob("participant_commits.json.corrupt-*"))
+    assert len(aside) == 1 and aside[0].read_text() == '{"a": 1}'
+
+
+def test_a_commit_log_unreadable_at_start_up_is_resumed_once_readable(tmp_path, monkeypatch):
+    """Not readable when EMHASS starts: read again when next asked, and its
+    last commit taken up then, not only after a restart or new params (here
+    its plan was never kept, so it is ended as never published). Meanwhile
+    a coordinator asking about it is told to try again, never "no such
+    commit"."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    log = CommitLog(path)
+    log.begin("a", [1.0])
+    log.end("a", "accepted", "")
+    read = pathlib.Path.read_text
+
+    def refused(self, *a, **k):
+        if self == path:
+            raise PermissionError("not now")
+        return read(self, *a, **k)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", refused)
+    unread = CommitLog(path)
+    assert unread.latest(running=True) is None and unread.unreadable
+    stepper = participant_api.PlanStepper()
+    monkeypatch.setattr(participant_api, "commit_log", lambda conf: unread)
+    params = {"retrieve_hass_conf": {}, "optim_conf": {}}
+    participant_api._resume({"data_path": str(tmp_path)}, params, mock.MagicMock(), stepper, None)
+    assert stepper.resumed is None  # tried again next time
+    service = ParticipantService(lambda: {}, lambda window: _Fixed(), None, log=unread)
+    status, problem = service.handle("GET", "/v1/commit/a", {}, None)
+    assert status == 503 and "cannot be read" in problem["detail"]
+    monkeypatch.setattr(pathlib.Path, "read_text", read)
+    participant_api._resume({"data_path": str(tmp_path)}, params, mock.MagicMock(), stepper, None)
+    assert not unread.unreadable
+    assert unread.get("a")["state"] == "refused"  # taken up: no plan of it was kept
+    assert service.handle("GET", "/v1/commit/a", {}, None)[0] == 200
+
+
+def test_a_superseded_commit_keeps_only_its_plans_digest():
+    """A commit older than the latest that ran keeps its plan's digest, not
+    the plan, so the log stays small whatever the horizon; a resend of it is
+    still told apart from another plan by that digest."""
+    from emhass.coordinator.remote import CommitLog
+
+    log = CommitLog()
+    service = _service(lambda p, a: ("accepted", ""), log=log)
+    log.begin("q1", list(_PLAN), _HORIZON)
+    log.end("q1", "accepted", "")
+    log.begin("later", [0.0])
+    log.end("later", "accepted", "")
+    old = log.records()[0]
+    assert old["commit_id"] == "q1"
+    assert old["plan_kw"] is None and isinstance(old["plan_sha"], str)
+    assert log.latest()["plan_kw"] == [0.0]  # the latest that ran: whole
+    status, again = service.handle("POST", "/v1/commit", {}, _commit_body())
+    assert status == 200 and again["commit_id"] == "q1"
+    status, problem = service.handle("POST", "/v1/commit", {}, _commit_body([2.0, 0.0]))
+    assert status == 409 and "another plan_kw" in problem["detail"]
+
+
+def test_the_commit_that_ran_last_keeps_its_plan_whatever_order_it_was_recorded_in():
+    """Two commits waiting for the slot run in either order: the one that took
+    it last is the latest, and keeps its plan whole; the one it ran over keeps
+    only its digest."""
+    from emhass.coordinator.remote import CommitLog
+
+    log = CommitLog()
+    log.begin("b", [1.0])
+    log.begin("c", [2.0])
+    assert log.started("c")
+    log.end("c", "accepted", "")
+    assert log.started("b")
+    log.end("b", "accepted", "")
+    assert log.latest(running=True)["commit_id"] == "b"
+    assert log.get("b")["plan_kw"] == [1.0]
+    assert log.get("c")["plan_kw"] is None and log.get("c")["plan_sha"]
+
+
+def test_a_commit_publishing_over_the_one_before_is_the_latest_and_read_back_so(tmp_path):
+    """B waited for the slot while A ran, then took it: while B publishes it is
+    the latest (A's plan is the one before it), and if EMHASS stops then, B is
+    read back as the latest, cut off, with its plan whole - never put behind
+    A and stripped. A commit still waiting for the slot is never the latest
+    of a plan it runs."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    log = CommitLog(path)
+    log.begin("a", [0.5])
+    assert log.started("a")
+    log.begin("b", [1.0])
+    assert log.latest(running=True)["commit_id"] == "a"  # b waits: a's plan runs
+    log.end("a", "accepted", "")
+    assert log.started("b")
+    assert log.latest(running=True)["commit_id"] == "b"
+    after = CommitLog(path)  # EMHASS stopped while b published
+    last = after.latest(running=True)
+    assert last["commit_id"] == "b" and last["interrupted"] and last["plan_kw"] == [1.0]
+    assert after.get("a")["plan_kw"] == [0.5]  # the one before, kept whole
+
+
+def test_a_commit_still_waiting_for_the_slot_at_a_stop_is_read_back_refused(tmp_path):
+    """EMHASS stops while a publishes and b waits for the slot: b never ran,
+    so it is read back refused, and a is the latest, cut off, its plan
+    whole."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    log = CommitLog(path)
+    log.begin("a", [0.5])
+    assert log.started("a")
+    log.begin("b", [1.0])
+    after = CommitLog(path)
+    assert after.get("b")["state"] == "refused" and "took the slot" in after.get("b")["reason"]
+    last = after.latest(running=True)
+    assert last["commit_id"] == "a" and last["interrupted"] and last["plan_kw"] == [0.5]
+
+
+def test_a_running_record_of_an_older_version_is_read_back_cut_off(tmp_path):
+    """A running record written before `started` existed may have published:
+    read back as cut off (partial), never as refused."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    log = CommitLog(path)
+    log.begin("a", [1.0])
+    records = json.loads(path.read_text())
+    del records[0]["started"]
+    path.write_text(json.dumps(records))
+    a = CommitLog(path).get("a")
+    assert a["state"] == "partial" and a["interrupted"] and a["plan_kw"] == [1.0]
+
+
+def test_a_start_that_cannot_be_saved_is_read_back_as_never_run(tmp_path):
+    """The slot taken but its start not saved (nor the drop after it): on
+    disk it still waits for the slot, so a restart reads it back refused,
+    and the slot is released."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    log = CommitLog(path)
+    released = []
+    service = _service(
+        lambda p, a: ("accepted", ""),
+        begin=lambda: ("ok", lambda: released.append(1)),
+        log=log,
+    )
+    begin = log.begin
+
+    def begin_then_fail_saves(*a, **k):
+        out = begin(*a, **k)
+        log._save = lambda: False  # the disk is full from here on
+        return out
+
+    log.begin = begin_then_fail_saves
+    with time_machine.travel("2026-11-21T09:50:00+00:00"):
+        status, problem = service.handle("POST", "/v1/commit", {}, _commit_body())
+        assert status == 409 and released == [1] and log.get("q1") is None
+        assert CommitLog(path).get("q1")["state"] == "refused"
+
+
+def test_an_outcome_with_fields_json_cannot_hold_is_still_recorded(tmp_path):
+    """Its host's own fields that cannot be saved are left out, and only
+    those: the commit's outcome is on disk, and later commits are saved too."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    log = CommitLog(path)
+    log.begin("a", [1.0])
+    assert log.started("a")
+    log.end(
+        "a",
+        "accepted",
+        "",
+        {"held_slot": np.int64(0), "when": pd.Timestamp("2026-11-29"), "plan_stamp": "s1"},
+    )
+    on_disk = {r["commit_id"]: r for r in json.loads(path.read_text())}
+    assert on_disk["a"]["state"] == "accepted" and on_disk["a"]["plan_stamp"] == "s1"
+    assert "when" not in on_disk["a"] and "held_slot" not in on_disk["a"]
+    assert log.begin("b", [1.0])[1]
+    assert "b" in {r["commit_id"] for r in json.loads(path.read_text())}
+
+
+def test_an_outcome_kept_in_memory_when_the_disk_fails_keeps_its_fields(tmp_path):
+    """The disk failing, not its fields: the outcome and its host's fields
+    stay in memory, for a later save to write."""
+    from emhass.coordinator.remote import CommitLog
+
+    log = CommitLog(tmp_path / "participant_commits.json")
+    log.begin("a", [1.0])
+    assert log.started("a")
+    log._save = lambda: False  # the disk is full
+    log.end("a", "accepted", "", {"plan_stamp": "s1"})
+    assert log.get("a")["state"] == "accepted" and log.get("a")["plan_stamp"] == "s1"
+
+
+def test_a_field_that_cannot_be_saved_never_outlasts_a_disk_failure(tmp_path):
+    """Fields that cannot be saved, while the disk fails too: once the disk
+    is back, commits are saved again, never refused for good."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    log = CommitLog(path)
+    log.begin("a", [1.0])
+    assert log.started("a")
+    save = log._save
+    log._save = lambda: False  # the disk is full
+    log.end("a", "accepted", "", {"held_slot": np.int64(0)})
+    log._save = save  # and freed
+    assert log.begin("b", [1.0])[1]
+    on_disk = {r["commit_id"]: r for r in json.loads(path.read_text())}
+    assert on_disk["a"]["state"] == "accepted" and "b" in on_disk
+
+
+def test_a_hosts_fields_never_replace_a_records_own(tmp_path):
+    """A host's field named like one of the record's own is never written:
+    annotating with one is refused, and an outcome leaves it out. The record
+    is still read, pruned and read back as it was."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    log = CommitLog(path)
+    r0 = log.begin("a", [1.0])[0]
+    assert log.started("a")
+    assert log.annotate("a", {"received_ts": "x", "plan_stamp": "s1"}) is False
+    assert "plan_stamp" not in log.get("a")  # none of it added
+    log.end("a", "accepted", "", {"received": "x", "updated": "x", "signatures": ["mine"]})
+    assert [r["commit_id"] for r in log.records()] == ["a"]
+    again = CommitLog(path).get("a")
+    assert again["state"] == "accepted" and again["signatures"] == []
+    assert again["received"] == r0["received"] and again["updated"] != "x"
+
+
+def test_a_hosts_value_is_kept_as_it_was_saved(tmp_path):
+    """A value its host changes after handing it over never reaches the
+    record, so it can never make a later save fail; annotating with one
+    that cannot be saved is refused."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    log = CommitLog(path)
+    log.begin("a", [1.0])
+    assert log.started("a")
+    info = {"prefix": "garage_"}
+    log.end("a", "accepted", "", {"info": info})
+    info["bad"] = np.int64(1)
+    assert log.get("a")["info"] == {"prefix": "garage_"}
+    assert log.begin("b", [1.0])[1]
+    assert log.annotate("b", {"plan_stamp": np.int64(3)}) is False
+
+
+def test_a_current_record_naming_no_commit_is_no_verdict():
+    """A record with a state that names no commit says nothing of this one;
+    only a first-draft answer (accepted, no state) names none."""
+    from emhass.coordinator.remote import _a_record
+
+    assert not _a_record({"state": "refused"}, "q")
+    assert _a_record({"state": "refused", "commit_id": "q"}, "q")
+    assert _a_record({"accepted": True}, "q")
+
+
+def test_a_hosts_value_that_is_not_strict_json_is_left_out(tmp_path):
+    """NaN or infinity anywhere in a host's field: that field is left out,
+    the others kept, and the file stays strict JSON."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    log = CommitLog(path)
+    log.begin("a", [1.0])
+    assert log.started("a")
+    log.end("a", "accepted", "", {"info": {"v": float("nan")}, "plan_stamp": "s1"})
+    text = path.read_text()
+    assert "NaN" not in text
+    a = {r["commit_id"]: r for r in json.loads(text)}["a"]
+    assert a["plan_stamp"] == "s1" and "info" not in a
+
+
+@pytest.mark.parametrize("bad", [[{}], "mixed"])
+def test_a_list_with_a_record_it_cannot_read_is_kept_aside(tmp_path, bad):
+    """A list holding a record that cannot be read: the file is copied aside
+    as it was, and the records that can be read are kept."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    if bad == "mixed":
+        good = CommitLog(path)
+        good.begin("a", [1.0])
+        bad = [*json.loads(path.read_text()), {"commit_id": 3}]
+    path.write_text(json.dumps(bad))
+    log = CommitLog(path)
+    aside = list(tmp_path.glob("participant_commits.json.corrupt-*"))
+    assert len(aside) == 1 and json.loads(aside[0].read_text()) == bad
+    assert [r["commit_id"] for r in log.records()] == [
+        r["commit_id"] for r in bad if isinstance(r.get("commit_id"), str)
+    ]
+    assert log.begin("b", [1.0])[1]
+
+
+def test_every_commit_since_the_last_that_ran_whole_outlives_its_keeping_time(tmp_path):
+    """c ran whole, then a was cut off (its plan kept and stepped), then b
+    was cut off before its plan was kept: until a resume decides, a may be
+    what runs, so it is kept however old, and whole."""
+    import time
+
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    old = time.time() - 7200
+    rec = lambda cid, state, **k: {  # noqa: E731
+        "version": SCHEMA_VERSION,
+        "commit_id": cid,
+        "state": state,
+        "reason": "",
+        "plan_kw": [1.0],
+        "horizon": None,
+        "received_ts": old,
+        "terms": None,
+        "signatures": [],
+        **k,
+    }
+    path.write_text(
+        json.dumps(
+            [
+                rec("c", "accepted"),
+                rec("a", "partial", interrupted=True),
+                rec("b", "running", started=True, received_ts=time.time()),
+            ]
+        )
+    )
+    log = CommitLog(path, keep_s=3600)
+    assert [r["commit_id"] for r in log.records()] == ["c", "a", "b"]
+    assert log.get("a")["plan_kw"] == [1.0]
+
+
+def test_the_plan_its_stepper_follows_is_kept_whole():
+    """b ran after a, but the stepper still follows a: a keeps its plan, so
+    describe's active commit can be counted by a coordinator."""
+    from emhass.coordinator.remote import CommitLog
+
+    log = CommitLog()
+    for cid in ("a", "b"):
+        log.begin(cid, [1.0])
+        assert log.started(cid)
+        log.end(cid, "partial" if cid == "b" else "accepted", "")
+    log.pinned = lambda: "a"
+    log.records()  # pruned: a is before the latest that ran, yet kept whole
+    assert log.get("a")["plan_kw"] == [1.0]
+    log.pinned = lambda: "b"
+    log.records()
+    assert log.get("a")["plan_kw"] is None and log.get("a")["plan_sha"]
+
+
+def test_a_start_that_cannot_be_saved_is_undone_in_memory():
+    """Its start not saved: not marked started, nor moved last, so no one
+    sees it as the commit that runs."""
+    from emhass.coordinator.remote import CommitLog
+
+    log = CommitLog()
+    log.begin("a", [1.0])
+    log.begin("b", [1.0])
+    log._save = lambda: False
+    assert not log.started("a")
+    assert [r["commit_id"] for r in log.records()] == ["a", "b"]
+    assert log.get("a")["started"] is False
+
+
+def test_a_resume_that_could_not_read_is_tried_again_with_no_participant_api(monkeypatch):
+    """The commit log unreadable at start-up: the resume is tried again in
+    the background, served or not, and stops once it has run."""
+    pending = iter([False])  # read after its own try: resumed
+    ran = []
+
+    async def params(conf):
+        return {}
+
+    monkeypatch.setattr(web_server, "RESUME_RETRY_S", 0.0)
+    monkeypatch.setattr(participant_api, "resume_pending", lambda conf: next(pending))
+    monkeypatch.setattr(participant_api, "read_params", params)
+    monkeypatch.setattr(participant_api, "resume_steps", lambda *a: ran.append(1))
+    asyncio.run(web_server._retry_resume())
+    assert ran == [1] and web_server._resume_retry["task"] is None
+
+
+def test_a_duplicate_commit_to_a_participant_that_runs_no_plans_is_checked():
+    """No commit callback: a second POST of the query with another plan is
+    refused (409) even in the race, never handed the first one's record."""
+    from emhass.coordinator.remote import CommitLog
+
+    log = CommitLog()
+    service = ParticipantService(
+        lambda: {"key": "fixed", "max_power_kw": 1.0}, lambda window: _Fixed(), None, log=log
+    )
+    service.handle("POST", "/v1/baseline", {"Query-Id": "q1"}, json.dumps(_HORIZON).encode())
+    begin = log.begin
+
+    def the_other_post_first(cid, plan_kw, horizon=None):
+        begin(cid, [1.0000008, 0.0], horizon)  # valid, not the same
+        return begin(cid, plan_kw, horizon)
+
+    log.begin = the_other_post_first
+    with time_machine.travel("2026-11-21T09:50:00+00:00"):
+        status, problem = service.handle("POST", "/v1/commit", {}, _commit_body())
+    assert status == 409 and "another plan_kw" in problem["detail"]
+
+
+def test_a_resend_gets_the_same_answer_before_and_after_compaction():
+    """One rule, kept plan or digest: an exact resend matches, a plan off by
+    more than its rounding does not, either way."""
+    from emhass.coordinator.remote import _plan_digest, _same_plan
+
+    kept, compacted = (
+        {"plan_kw": [1.0, 0.0]},
+        {"plan_kw": None, "plan_sha": _plan_digest([1.0, 0.0])},
+    )
+    for plan, same in (([1.0, 0.0], True), ([1.0000006, 0.0], False)):
+        assert _same_plan(np.array(plan), kept) is same
+        assert _same_plan(np.array(plan), compacted) is same
+
+
+def test_a_record_with_a_plan_it_cannot_read_is_kept_aside(tmp_path):
+    """A record whose plan is not a list of numbers: the file is copied
+    aside, and the record kept by its id without its plan, never left to
+    fail every start."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    good = CommitLog(path)
+    for cid in ("x", "y"):
+        good.begin(cid, [1.0])
+        assert good.started(cid)
+        good.end(cid, "accepted", "")
+    records = json.loads(path.read_text())
+    records[0]["plan_kw"], records[0]["plan_sha"] = [None], None
+    path.write_text(json.dumps(records))
+    log = CommitLog(path)
+    assert [r["commit_id"] for r in log.records()] == ["x", "y"]  # x known, without its plan
+    assert log.get("x")["plan_lost"] and log.get("y")["plan_kw"] == [1.0]
+    assert list(tmp_path.glob("participant_commits.json.corrupt-*"))
+
+
+def test_a_resume_retry_goes_on_after_a_failure(tmp_path, monkeypatch):
+    """A resume that raises is not taken for one that ran: it stays pending,
+    so the retry tries again (the real stepper's marker, not a stand-in)."""
+    calls = []
+    conf = {"data_path": str(tmp_path)}
+
+    async def params(c):
+        return {"retrieve_hass_conf": {}, "optim_conf": {}}
+
+    def broken(c):
+        calls.append(1)
+        if len(calls) == 1:
+            raise PermissionError("not now")
+        return CommitLog(tmp_path / participant_api.COMMIT_LOG_FILE)
+
+    from emhass.coordinator.remote import CommitLog
+
+    monkeypatch.setattr(web_server, "emhass_conf", conf)
+    monkeypatch.setattr(web_server, "RESUME_RETRY_S", 0.0)
+    monkeypatch.setattr(participant_api, "read_params", params)
+    monkeypatch.setattr(participant_api, "commit_log", broken)
+    with pytest.raises(PermissionError):
+        participant_api.resume_steps(conf, {"retrieve_hass_conf": {}, "optim_conf": {}}, logger)
+    assert participant_api.resume_pending(conf)  # not taken for one that ran
+    asyncio.run(web_server._retry_resume())
+    assert calls == [1, 1] and not participant_api.resume_pending(conf)
+
+
+def test_a_resume_retry_goes_on_while_its_params_file_is_absent(tmp_path, monkeypatch):
+    """No params file at one try (being saved, say): the retry goes on, and
+    resumes once the file is there."""
+    reads, resumed = [], []
+    conf = {"data_path": str(tmp_path)}
+
+    async def params(c):
+        reads.append(1)
+        return None if len(reads) < 3 else {"retrieve_hass_conf": {}, "optim_conf": {}}
+
+    def resume(*a):
+        resumed.append(1)
+
+    monkeypatch.setattr(web_server, "emhass_conf", conf)
+    monkeypatch.setattr(web_server, "RESUME_RETRY_S", 0.0)
+    monkeypatch.setattr(participant_api, "read_params", params)
+    monkeypatch.setattr(participant_api, "resume_steps", resume)
+    monkeypatch.setattr(participant_api, "resume_pending", lambda c: not resumed)
+    asyncio.run(web_server._retry_resume())
+    assert reads == [1, 1, 1] and resumed == [1]
+
+
+def test_a_resume_that_keeps_failing_never_stops_the_participant_api(data_path, monkeypatch):
+    """A committed plan that cannot be resumed, every time: the participant
+    API is still built and serves, and the resume stays pending."""
+    from emhass.coordinator.remote import CommitLog
+
+    def broken(self, running=False):
+        raise OSError("the data folder is failing")
+
+    monkeypatch.setattr(CommitLog, "latest_known", broken)
+    ec = _conf(data_path)
+    for _ in range(2):
+        service = participant_api.make_service(ec, _params(ec, **GARAGE), TOKEN, logger)
+        assert service is not None
+    assert participant_api.resume_pending(ec)
+
+
+def test_a_plan_whose_stepping_cannot_start_is_not_taken_for_followed(monkeypatch):
+    """follow failing to start its thread leaves nothing taken for followed,
+    so a later resume tries again rather than "stepping it already"."""
+    stepper = participant_api.PlanStepper()
+
+    class NoThread:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    import types
+
+    fake = types.SimpleNamespace(Thread=NoThread, Lock=threading.Lock, Event=threading.Event)
+    monkeypatch.setattr(participant_api, "threading", fake)  # this module's threads only
+    res = pd.DataFrame(
+        {"P_deferrable0": [1.0]}, index=pd.date_range(_now(), periods=1, freq="30min")
+    )
+    params = {"retrieve_hass_conf": {"optimization_time_step": 30}, "optim_conf": {}}
+    with pytest.raises(RuntimeError):
+        stepper.follow("c1", "s1", {}, params, res, logger)
+    assert stepper.view()[1] is None
+
+
+def test_a_commit_whose_stepping_cannot_start_is_stepped_by_the_next_resume(data_path, monkeypatch):
+    """Accepted, but its stepping could not start: the next resume, with the
+    same params, is not skipped as already done, so it steps the commit."""
+    import emhass.participant_api as pa
+    from emhass.coordinator.interface import Answer
+
+    ec = _conf(data_path)
+
+    async def accepted(*a, **k):
+        return "accepted", ""
+
+    monkeypatch.setattr(pa, "publish_commit", accepted)
+    service = pa.make_service(ec, _params(ec, **GARAGE), TOKEN, logger)
+    stepper = pa.plan_stepper(ec)
+    assert not pa.resume_pending(ec)  # resumed with these params
+
+    def no_thread(*a, **k):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(stepper, "follow", no_thread)
+    service.log.begin("c1", [1.0], _HORIZON)
+    service.log.started("c1")
+    res = pd.DataFrame({"P_deferrable0": 1.0}, index=pd.date_range(_now(), periods=2, freq="30min"))
+    hooked = []
+    monkeypatch.setattr(pa, "resume_pending_hook", lambda: hooked.append(1))
+    out = service._commit(None, Answer(np.zeros(2), 0.0, np.zeros(3), detail=res), "c1")
+    assert out[0] == "accepted" and pa.resume_pending(ec) and hooked == [1]
+    service.log.end("c1", out[0], out[1], out[2])  # as the worker records it
+    monkeypatch.undo()  # its thread starts now
+    monkeypatch.setattr(pa, "_publish_now", lambda *a: ("accepted", ""))
+    pa.resume_steps(ec, _params(ec, **GARAGE), logger)
+    assert stepper.view()[1] == "c1" and not pa.resume_pending(ec)
+    stepper.stop()
+
+
+def test_a_record_with_a_state_must_name_its_commit():
+    """Any state at all, even null, makes it a current record: one naming no
+    commit is no verdict on this one."""
+    from emhass.coordinator.remote import _a_record
+
+    assert not _a_record({"accepted": False, "state": None}, "q")
+    assert _a_record({"accepted": False}, "q")
+
+
+def test_describe_says_it_cannot_tell_while_a_commit_is_not_read_back():
+    """A commit that may run, its plan not read back yet: describe answers
+    503, never "runs no committed plan", so a coordinator holds its record."""
+    from emhass.coordinator.remote import CommitLog, CommitUnknown
+
+    def unknown():
+        raise CommitUnknown("what it runs cannot be told now")
+
+    service = ParticipantService(
+        lambda: {}, lambda window: _Fixed(), None, log=CommitLog(), active=unknown
+    )
+    status, problem = service.handle("GET", "/v1/describe", {}, None)
+    assert status == 503 and "cannot be told" in problem["detail"]
+
+
+def test_an_accepted_commit_not_read_back_is_unknown_not_absent(tmp_path, monkeypatch):
+    """After a restart, an accepted commit whose plan cannot be read back:
+    what runs is unknown (CommitUnknown), not nothing."""
+    from emhass.coordinator.remote import CommitLog, CommitUnknown
+
+    conf = {"data_path": str(tmp_path)}
+    log = CommitLog(tmp_path / participant_api.COMMIT_LOG_FILE)
+    live = {"step_minutes": 30.0, "slots": 48, "start": _now().isoformat()}
+    log.begin("c1", [1.0], live)
+    assert log.started("c1")
+    log.end("c1", "accepted", "")
+    stepper = participant_api.PlanStepper()
+    monkeypatch.setattr(participant_api, "plan_stepper", lambda c: stepper)
+    stepper.resumed = None  # its resume could not read the plan back
+    with pytest.raises(CommitUnknown):
+        participant_api._known_active_commit(conf, log, stepper)
+    stepper.resumed = b"resumed"
+    assert participant_api._known_active_commit(conf, log, stepper) is None
+    # its plan over: no reason to keep a coordinator out
+    log._records["c1"]["horizon"] = {
+        "step_minutes": 30.0,
+        "slots": 2,
+        "start": "2026-01-01T00:00:00+00:00",
+    }
+    stepper.resumed = None
+    # its plan is over: reported as its record has it, never "runs none"
+    assert participant_api._known_active_commit(conf, log, stepper)["commit_id"] == "c1"
+
+
+def test_a_cut_off_commit_stays_cut_off_until_its_plan_runs(data_path, monkeypatch):
+    """A commit read back as cut off keeps that mark until its stepping has
+    started, so the plan before it is kept meanwhile."""
+    import emhass.participant_api as pa
+    from emhass.coordinator.remote import CommitLog
+
+    ec = _conf(data_path)
+    params = _params(ec, **GARAGE)
+    res = pd.DataFrame(
+        {"P_deferrable0": 1000.0}, index=pd.date_range(_now(), periods=4, freq="30min")
+    )
+    path = pa.committed_plan_path(ec, "a")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(res.to_csv(index_label="timestamp"))
+    plan_store.record(data_path, plan_store.serialize(res), "2026-10-24T22:00:01Z", "1.0")
+    log = CommitLog(data_path / pa.COMMIT_LOG_FILE)
+    log.begin("a", [1.0], _HORIZON)
+    assert log.started("a")
+    stamp = plan_store.stamp(plan_store.read(data_path))
+    log.end("a", "partial", "", {"plan_stamp": stamp, "interrupted": True})
+    monkeypatch.setattr(pa, "_commit_logs", {data_path / pa.COMMIT_LOG_FILE: log})
+    stepper = pa.PlanStepper()
+
+    def no_thread(*a, **k):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(stepper, "follow", no_thread)
+    with pytest.raises(RuntimeError):
+        pa._resume(ec, params, logger, stepper, None)
+    assert log.get("a")["interrupted"] is True
+
+
+def test_a_resume_retry_is_scheduled_when_its_params_cannot_be_read(monkeypatch):
+    """The params unreadable at start-up: a retry is scheduled, not given up."""
+
+    async def unreadable(conf):
+        raise OSError("not now")
+
+    started = []
+    monkeypatch.setattr(web_server, "_web_workers", lambda: 1)
+    monkeypatch.setattr(participant_api, "read_params", unreadable)
+
+    async def fake_retry():
+        started.append(1)
+
+    monkeypatch.setattr(web_server, "_retry_resume", fake_retry)
+    monkeypatch.setitem(web_server._resume_retry, "task", None)
+
+    async def run():
+        await web_server._resume_participant_steps()
+        await asyncio.sleep(0)
+
+    asyncio.run(run())
+    assert started == [1]
+
+
+def test_a_known_commit_whose_plan_cannot_be_read_is_kept_by_its_id(tmp_path):
+    """Its plan damaged in the file: the commit is still known by its id (its
+    state answered, not "no such commit"), and a resend of it is refused."""
+    from emhass.coordinator.remote import CommitLog, _same_plan
+
+    path = tmp_path / "participant_commits.json"
+    log = CommitLog(path)
+    log.begin("q1", [1.0])
+    assert log.started("q1")
+    log.end("q1", "accepted", "")
+    records = json.loads(path.read_text())
+    records[0]["plan_kw"] = [None]
+    path.write_text(json.dumps(records))
+    again = CommitLog(path)
+    q1 = again.get("q1")
+    assert q1["state"] == "accepted" and q1["plan_kw"] is None and q1["plan_lost"]
+    assert not _same_plan(np.array([1.0]), q1)
+    assert list(tmp_path.glob("participant_commits.json.corrupt-*"))
+    import shutil
+
+    with mock.patch.object(shutil, "copy2", side_effect=AssertionError("copied aside again")):
+        assert CommitLog(path).get("q1")["plan_lost"]  # read back as it was saved
+
+
+def test_a_followed_commit_whose_record_lost_its_plan_is_unknown(data_path, monkeypatch):
+    """Its plan file read back and stepped, but its record's plan lost: what
+    it runs is unknown to a coordinator, never sent as no plan at all."""
+    from emhass.coordinator.remote import CommitLog, CommitUnknown
+
+    conf = {"data_path": data_path}
+    plan_store.record(data_path, [], "2026-11-21T10:00:00Z", "1.0", origin="commit:c1")
+    log = CommitLog()
+    log.begin("c1", [1.0], {"step_minutes": 30.0, "slots": 48, "start": _now().isoformat()})
+    assert log.started("c1")
+    log.end("c1", "accepted", "")
+    log._records["c1"].update(plan_kw=None, plan_sha=None, plan_lost=True)
+    stepper = participant_api.PlanStepper()
+    stepper.following, stepper.resumed = "c1", b"resumed"
+    stepper.stamp = plan_store.stamp(plan_store.read(data_path))  # its own plan, still
+    monkeypatch.setattr(participant_api, "plan_stepper", lambda c: stepper)
+    with pytest.raises(CommitUnknown):
+        participant_api._known_active_commit(conf, log, stepper)
+    log._records["c1"]["horizon"] = {
+        "step_minutes": 30.0,
+        "slots": 2,
+        "start": "2026-01-01T00:00:00+00:00",
+    }
+    over = participant_api._known_active_commit(conf, log, stepper)  # its plan is over
+    assert over["commit_id"] == "c1" and over["plan_lost"]  # reported, marked lost
+
+
+def test_a_plan_of_its_own_ends_a_commit_whose_plan_cannot_be_read(data_path, monkeypatch):
+    """A plan of this EMHASS's own saved since the commit: the commit ends
+    for good even when its own plan file cannot be read, never left
+    pending (and describe 503) for ever."""
+    import emhass.participant_api as pa
+
+    plan_store.record(data_path, [], "2026-11-21T10:00:00Z", "1.0")
+    before = plan_store.stamp(plan_store.read(data_path))
+    ec, stepper, followed, log = _resume_case(
+        data_path, monkeypatch, [("b", "accepted", {"plan_stamp": before})]
+    )
+    plan_store.record(data_path, [], "2026-11-21T12:00:00Z", "1.0")  # its own run since
+    pa.committed_plan_path(ec, "b").write_text("not a plan")
+    pa._resume(ec, _params(ec, **GARAGE), logger, stepper, None)
+    assert followed == [] and log.get("b")["superseded"] and stepper.resumed is not None
+
+
+def test_a_supersession_describe_sees_is_written_to_the_log(data_path):
+    """describe finding a plan of this EMHASS's own since the followed commit
+    records it, as the stepper's own end does: a later look never takes that
+    commit for one that may still run."""
+    from emhass.coordinator.remote import CommitLog
+
+    plan_store.record(data_path, [], "2026-11-21T10:00:00Z", "1.0")
+    stamp = plan_store.stamp(plan_store.read(data_path))
+    log = CommitLog()
+    log.begin("x", [1.0])
+    assert log.started("x")
+    log.end("x", "accepted", "", {"plan_stamp": stamp})
+    stepper = participant_api.PlanStepper()
+    stepper.following, stepper.stamp = "x", stamp
+    plan_store.record(data_path, [], "2026-11-21T12:00:00Z", "1.0")  # its own run
+    assert participant_api._active_commit(log, stepper, data_path) is None
+    assert log.get("x")["superseded"] is True
+
+
+def test_an_empty_saved_plan_is_a_lost_plan(tmp_path):
+    """A saved plan with no slots is no plan: kept by its id as lost, never
+    reported as a plan that draws nothing."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    log = CommitLog(path)
+    log.begin("q1", [1.0])
+    assert log.started("q1")
+    log.end("q1", "accepted", "")
+    path.write_text(path.read_text().replace('"plan_kw": [1.0]', '"plan_kw": []'))
+    q1 = CommitLog(path).get("q1")
+    assert q1["plan_kw"] is None and q1["plan_lost"]
+
+
+def test_a_record_whose_age_cannot_be_read_still_ages_out(tmp_path, monkeypatch):
+    """A receipt time that is no number (NaN in a damaged file): the record is
+    kept, by its id, and aged from when it was read back, so it is pruned in
+    time rather than never."""
+    import time
+
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    log = CommitLog(path)
+    log.begin("q1", [1.0])
+    assert log.started("q1")
+    log.end("q1", "refused", "")
+    log.begin("q2", [1.0])
+    assert log.started("q2")
+    log.end("q2", "accepted", "")
+    records = json.loads(path.read_text())
+    records[0]["received_ts"] = float("nan")
+    path.write_text(json.dumps(records))
+    again = CommitLog(path, keep_s=3600)
+    assert again.get("q1")["state"] == "refused"
+    later = time.time() + 7200
+    monkeypatch.setattr(time, "time", lambda: later)
+    assert [r["commit_id"] for r in again.records()] == ["q2"]
+
+
+def test_a_resume_under_way_is_pending():
+    """While a resume runs (it has not yet followed the commit), what runs is
+    not settled: describe may not say "runs none" then."""
+    stepper = participant_api.PlanStepper()
+    stepper.resumed = b"key"
+    conf = {"data_path": "x"}
+    with mock.patch.object(participant_api, "plan_stepper", lambda c: stepper):
+        assert not participant_api.resume_pending(conf)
+        with stepper.resume_lock:
+            assert participant_api.resume_pending(conf)
+
+
+def test_a_coordinator_keeps_its_record_of_a_remote_whose_plan_was_lost():
+    """A remote reports its active commit with plan_lost: the coordinator
+    keeps what it saved of that commit, and holds its power from it, rather
+    than taking the remote for one that runs nothing."""
+    import types
+
+    from emhass.coordinator import backend
+    from emhass.coordinator.remote import commit_view
+
+    url = "http://garage:5000/participant"
+    saved_record = {
+        **_record([2.0, 2.0]),
+        "url": url,
+        "steps": True,
+        "max_power_kw": 10.0,
+        "commit_id": "c1",
+    }
+    saved = {"garage": dict(saved_record)}
+    lost = commit_view(
+        {
+            "commit_id": "c1",
+            "state": "accepted",
+            "plan_kw": None,
+            "plan_lost": True,
+            "horizon": saved_record["horizon"],
+        }
+    )
+    assert lost["plan_lost"] is True and lost["plan_kw"] is None
+    rp = types.SimpleNamespace(
+        key="garage", url=url, active_commit=lost, features=["plan_steps"], max_power_kw=10.0
+    )
+    window = _at("2026-11-21T10:30:00+00:00", 2)
+    running = {}
+    backend._heard(mock.MagicMock(fed_dry_run=True), running, saved, rp, window)
+    assert saved["garage"] == saved_record  # kept as it was
+    held = backend._carried(saved_record, window, True, 10.0)
+    assert running["garage"].tolist() == held.tolist()
+
+
+def test_a_commit_whose_plan_was_lost_is_answered_and_never_run_again(tmp_path):
+    """Through the API: GET answers its state, and a resend of it gets 503
+    (its plan cannot be compared, which is no proof of another plan): the
+    coordinator then asks for its outcome, and it never runs twice."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    log = CommitLog(path)
+    log.begin("q1", list(_PLAN), _HORIZON)
+    assert log.started("q1")
+    log.end("q1", "accepted", "")
+    path.write_text(path.read_text().replace('"plan_kw": [1.0, 0.0]', '"plan_kw": [null, 0.0]'))
+    service = _service(lambda p, a: ("accepted", ""), log=CommitLog(path))
+    status, record = service.handle("GET", "/v1/commit/q1", {}, None)
+    assert status == 200 and record["state"] == "accepted" and record["plan_lost"] is True
+    status, problem = service.handle("POST", "/v1/commit", {}, _commit_body())
+    assert status == 503 and "ask for its outcome" in problem["detail"]
+    # sent for another horizon: a conflict, its plan lost or not
+    other = {
+        "version": SCHEMA_VERSION,
+        "horizon": {**_HORIZON, "slots": 3},
+        "plan_kw": [1.0, 0.0, 0.0],
+        "query_id": "q1",
+    }
+    status, problem = service.handle("POST", "/v1/commit", {}, json.dumps(other).encode())
+    assert status == 409 and "another horizon" in problem["detail"]
+
+
+@pytest.mark.parametrize("runs_plans", [True, False])
+def test_a_matching_duplicate_in_the_race_gets_the_existing_record(runs_plans):
+    """Two POSTs of one commit with the same plan, the other recorded first:
+    the second gets that record back, and is not run by this POST."""
+    from emhass.coordinator.remote import CommitLog
+
+    log = CommitLog()
+    ran = []
+    commit = (lambda p, a: ran.append(1) or ("accepted", "")) if runs_plans else None
+    service = ParticipantService(
+        lambda: {"key": "fixed", "max_power_kw": 1.0}, lambda window: _Fixed(), commit, log=log
+    )
+    service.handle("POST", "/v1/baseline", {"Query-Id": "q1"}, json.dumps(_HORIZON).encode())
+    begin = log.begin
+
+    def the_other_post_first(cid, plan_kw, horizon=None):
+        begin(cid, list(_PLAN), horizon)  # the same plan, recorded first
+        return begin(cid, plan_kw, horizon)
+
+    log.begin = the_other_post_first
+    with time_machine.travel("2026-11-21T09:50:00+00:00"):
+        status, record = service.handle("POST", "/v1/commit", {}, _commit_body())
+    assert status == 202 and record["commit_id"] == "q1" and record["state"] == "running"
+    assert ran == []  # the first POST's record, not run again by this one
+
+
+def _live_accepted_log():
+    from emhass.coordinator.remote import CommitLog
+
+    log = CommitLog()
+    log.begin("c1", [1.0], {"step_minutes": 30.0, "slots": 48, "start": _now().isoformat()})
+    assert log.started("c1")
+    log.end("c1", "accepted", "")
+    return log
+
+
+def test_a_resume_that_ends_while_describe_reads_is_still_unknown(tmp_path, monkeypatch):
+    """A resume pending when describe starts and done by the time it checks:
+    what runs is still unknown to that describe, never "runs none"."""
+    from emhass.coordinator.remote import CommitUnknown
+
+    conf = {"data_path": str(tmp_path)}
+    log, stepper = _live_accepted_log(), participant_api.PlanStepper()
+    read = {"done": False}
+
+    def active(*a):  # the resume follows the commit and ends as the record is read
+        read["done"] = True
+        stepper.following = "c1"
+        return None
+
+    monkeypatch.setattr(participant_api, "resume_pending", lambda c: not read["done"])
+    monkeypatch.setattr(participant_api, "_active_commit", active)
+    with pytest.raises(CommitUnknown):
+        participant_api._known_active_commit(conf, log, stepper)
+
+
+def test_a_plan_its_stepper_ended_is_not_unknown_during_a_resume(tmp_path, monkeypatch):
+    """The stepper knows the commit ended (its record could not say so): a
+    resume under way is no reason to call what runs unknown."""
+    conf = {"data_path": str(tmp_path)}
+    log, stepper = _live_accepted_log(), participant_api.PlanStepper()
+    stepper.following, stepper.superseded, stepper.resumed = "c1", True, b"key"
+    monkeypatch.setattr(participant_api, "plan_stepper", lambda c: stepper)
+    with stepper.resume_lock:
+        assert participant_api._known_active_commit(conf, log, stepper) is None
+
+
+@pytest.mark.parametrize("ids", [False, True])
+def test_a_lost_plan_is_held_from_the_saved_record_only_when_it_is_that_commit(ids):
+    """The coordinator's saved record is of another commit (a later commit's
+    record was not saved): the lost plan is not held from it, and the record
+    is dropped, so a later run that cannot reach the remote does not hold it
+    either. With ids saved, a commit of the same horizon is told apart too."""
+    import types
+
+    from emhass.coordinator import backend
+
+    url = "http://garage:5000/participant"
+    saved_record = {**_record([2.0, 2.0]), "url": url, "steps": True, "max_power_kw": 10.0}
+    horizon = saved_record["horizon"]
+    if ids:
+        saved_record["commit_id"] = "c1"  # same horizon, another commit
+    else:
+        horizon = {"step_minutes": 30.0, "slots": 2, "start": "2026-11-21T11:00:00+00:00"}
+    saved = {"garage": dict(saved_record)}
+    lost = {
+        "commit_id": "c2",
+        "state": "accepted",
+        "plan_kw": None,
+        "plan_lost": True,
+        "horizon": horizon,
+    }
+    rp = types.SimpleNamespace(
+        key="garage", url=url, active_commit=lost, features=["plan_steps"], max_power_kw=10.0
+    )
+    window = _at("2026-11-21T10:30:00+00:00", 2)
+    assert backend._held_plan(rp, "garage", url, window, saved) is None
+    running = {}
+    backend._heard(mock.MagicMock(fed_dry_run=True), running, saved, rp, window)
+    assert "garage" not in saved  # not what it runs: dropped
+    assert backend._held_plan(None, "garage", url, window, saved) is None
+
+
+def test_a_lost_plan_is_held_at_the_slot_its_remote_reports():
+    """The remote reports the slot Home Assistant holds (held_slot): the
+    coordinator holds that value from its saved record, and saves it."""
+    import types
+
+    from emhass.coordinator import backend
+
+    url = "http://garage:5000/participant"
+    saved_record = {
+        **_record([2.0, 7.0]),
+        "url": url,
+        "steps": True,
+        "max_power_kw": 10.0,
+        "commit_id": "c1",
+    }
+    saved = {"garage": dict(saved_record)}
+    lost = {
+        "commit_id": "c1",
+        "state": "accepted",
+        "plan_kw": None,
+        "plan_lost": True,
+        "horizon": saved_record["horizon"],
+        "held_slot": 0,
+    }
+    rp = types.SimpleNamespace(
+        key="garage", url=url, active_commit=lost, features=["plan_steps"], max_power_kw=10.0
+    )
+    after = _at("2026-11-21T11:30:00+00:00", 2)  # past the plan's end
+    assert backend._held_plan(rp, "garage", url, after, saved).tolist() == [2.0, 2.0]
+    running = {}
+    backend._heard(mock.MagicMock(fed_dry_run=True), running, saved, rp, after)
+    assert saved["garage"]["held_slot"] == 0
+    assert backend._held_plan(None, "garage", url, after, saved).tolist() == [2.0, 2.0]
+
+
+@pytest.mark.parametrize("ts", [None, "x"])
+def test_a_record_with_no_receipt_time_is_kept_by_its_id(tmp_path, ts):
+    """No usable receipt time (null, not a number): kept by its id and
+    state, and aged from when it was read back."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    log = CommitLog(path)
+    log.begin("q1", [1.0])
+    assert log.started("q1")
+    log.end("q1", "accepted", "")
+    records = json.loads(path.read_text())
+    records[0]["received_ts"] = ts
+    path.write_text(json.dumps(records))
+    q1 = CommitLog(path).get("q1")
+    assert q1["state"] == "accepted" and isinstance(q1["received_ts"], float)
+
+
+@pytest.mark.parametrize("started", [None, "yes"])
+def test_only_an_explicit_not_started_reads_back_as_never_run(tmp_path, started):
+    """A running record read back: refused only if it says it never took the
+    slot (started: false); a missing or unreadable mark may have published."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    CommitLog(path).begin("q1", [1.0])
+    records = json.loads(path.read_text())
+    records[0]["started"] = started
+    path.write_text(json.dumps(records))
+    q1 = CommitLog(path).get("q1")
+    assert q1["state"] == "partial" and q1["interrupted"]
+
+
+def test_a_resume_left_pending_by_a_request_is_retried_in_the_background(monkeypatch):
+    """A request's resume could not read what it needed: the bounded retry
+    is scheduled from there too, one task at a time."""
+    started = []
+
+    async def fake_retry():
+        started.append(1)
+
+    monkeypatch.setattr(participant_api, "resume_pending", lambda c: True)
+    monkeypatch.setattr(web_server, "emhass_conf", {"data_path": "x"})
+    monkeypatch.setattr(web_server, "_retry_resume", fake_retry)
+    monkeypatch.setitem(web_server._resume_retry, "task", None)
+
+    async def run():
+        web_server._ensure_resume_retry()
+        web_server._ensure_resume_retry()  # one task at a time
+        await asyncio.sleep(0)
+
+    asyncio.run(run())
+    assert started == [1]
+
+
+def test_a_cut_off_commit_is_settled_only_by_its_first_publish(data_path, monkeypatch):
+    """Resumed after a stop, a cut-off commit stays marked cut off once its
+    stepping starts, and is settled only when a slot of it is published."""
+    import emhass.participant_api as pa
+    from emhass.coordinator.remote import CommitLog
+
+    ec = _conf(data_path)
+    res = pd.DataFrame(
+        {"P_deferrable0": 1000.0}, index=pd.date_range(_now(), periods=4, freq="30min")
+    )
+    path = pa.committed_plan_path(ec, "a")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(res.to_csv(index_label="timestamp"))
+    plan_store.record(data_path, plan_store.serialize(res), "2026-10-24T22:00:01Z", "1.0")
+    log = CommitLog(data_path / pa.COMMIT_LOG_FILE)
+    log.begin("a", [1.0], _HORIZON)
+    assert log.started("a")
+    stamp = plan_store.stamp(plan_store.read(data_path))
+    log.end("a", "partial", "", {"plan_stamp": stamp, "interrupted": True})
+    monkeypatch.setattr(pa, "_commit_logs", {data_path / pa.COMMIT_LOG_FILE: log})
+    stepper = pa.PlanStepper()
+    calls = {}
+    monkeypatch.setattr(stepper, "follow", lambda *a, **k: calls.update(k) or True)
+    pa._resume(ec, _params(ec, **GARAGE), logger, stepper, None)
+    assert log.get("a")["interrupted"] is True  # started, nothing published yet
+    calls["on_published"]()
+    assert log.get("a")["interrupted"] is False
+
+
+def test_a_held_slot_the_remote_no_longer_reports_is_dropped():
+    """The remote reports no held slot now (its last slot was published since):
+    the coordinator's saved one is dropped, and the plan's last value held."""
+    from emhass.coordinator import backend
+
+    saved = {**_record([2.0, 7.0]), "held_slot": 0}
+    assert "held_slot" not in backend._with_held_slot(saved, {"plan_lost": True})
+    assert backend._with_held_slot(saved, {"held_slot": 1})["held_slot"] == 1
+
+
+def _stepping_now(data_path):
+    case = _StepperCase(data_path)
+    case.res.index = pd.date_range(
+        pd.Timestamp.now(tz="UTC").floor("30min"), periods=4, freq="30min"
+    )
+    plan_store.record(data_path, plan_store.serialize(case.res), "2026-11-21T10:00:00Z", "1.0")
+    return case, plan_store.stamp(plan_store.read(data_path))
+
+
+def test_on_published_is_called_once_after_the_first_accepted_publish(data_path):
+    """The real stepper: refused publishes do not count; the first accepted
+    one calls on_published, once."""
+    from emhass.participant_api import PlanStepper
+
+    case, stamp = _stepping_now(data_path)
+    stepper = PlanStepper()
+    stepper.RETRY_S = 0.05
+    n, fired, done = {"pub": 0}, [], threading.Event()
+
+    def publish(*a):
+        n["pub"] += 1
+        if n["pub"] < 3:
+            return "partial", "refused"
+        done.set()
+        return "accepted", ""
+
+    stepper.follow(
+        "a",
+        stamp,
+        case.ec,
+        case.params,
+        case.res,
+        logger,
+        publish=publish,
+        now_first=True,
+        on_published=lambda: fired.append(n["pub"]),
+    )
+    assert done.wait(5)
+    threading.Event().wait(0.2)
+    stepper.stop()
+    assert stepper.join(5) and fired == [3]
+
+
+def test_on_published_is_never_called_for_another_generations_publish(data_path):
+    """A publish recorded under another generation never calls it."""
+    from emhass.participant_api import PlanStepper
+
+    case, stamp = _stepping_now(data_path)
+    stepper = PlanStepper()
+    stepper.RETRY_S = 0.05
+    stepper._published = (5, 0)  # another generation's
+    fired = []
+    stepper.follow(
+        "a",
+        stamp,
+        case.ec,
+        case.params,
+        case.res,
+        logger,
+        publish=lambda *a: ("partial", "no"),
+        now_first=True,
+        on_published=lambda: fired.append(1),
+    )
+    threading.Event().wait(0.4)
+    stepper.stop()
+    assert stepper.join(5) and fired == []
+
+
+def test_two_corrupt_files_in_one_second_are_both_kept_aside(tmp_path, monkeypatch):
+    """Two corrupt versions recovered within one second: each copy kept, for
+    the commit log and for the coordinator's commit file alike."""
+    import time
+
+    from emhass.coordinator import backend
+    from emhass.coordinator.remote import CommitLog
+
+    monkeypatch.setattr(time, "time", lambda: 1_800_000_000.0)
+    path = tmp_path / "participant_commits.json"
+    for bad in ("[{", "{"):
+        path.write_text(bad)
+        CommitLog(path)
+    assert len(list(tmp_path.glob("participant_commits.json.corrupt-*"))) == 2
+    opt = mock.MagicMock(fed_dry_run=False)
+    commits = tmp_path / "coordinator_remote_commits.json"
+    for bad in ('{"a": ', '{"b": '):
+        commits.write_text(bad)
+        backend._write_remote_commits(opt, {"shed": {"state": "committed"}})
+    assert len(list(tmp_path.glob("coordinator_remote_commits.json.corrupt-*"))) == 2
+
+
+def test_a_plan_whose_length_is_not_its_horizons_is_a_lost_plan(tmp_path):
+    """A saved plan of another length than its horizon's slots is damaged:
+    kept by its id as lost, never reported as the plan."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    log = CommitLog(path)
+    log.begin("q1", list(_PLAN), _HORIZON)
+    assert log.started("q1")
+    log.end("q1", "accepted", "")
+    path.write_text(path.read_text().replace('"plan_kw": [1.0, 0.0]', '"plan_kw": [1.0]'))
+    q1 = CommitLog(path).get("q1")
+    assert q1["plan_kw"] is None and q1["plan_lost"]
+
+
+def test_a_lost_plan_is_never_held_from_a_record_saved_without_its_id():
+    """A saved record with no commit id (saved before ids were kept) is not
+    shown to be the lost commit, even with the same horizon: not held."""
+    import types
+
+    from emhass.coordinator import backend
+
+    url = "http://garage:5000/participant"
+    saved = {"garage": {**_record([2.0, 2.0]), "url": url, "steps": True, "max_power_kw": 10.0}}
+    lost = {
+        "commit_id": "c2",
+        "state": "accepted",
+        "plan_kw": None,
+        "plan_lost": True,
+        "horizon": saved["garage"]["horizon"],
+    }
+    rp = types.SimpleNamespace(
+        key="garage", url=url, active_commit=lost, features=["plan_steps"], max_power_kw=10.0
+    )
+    window = _at("2026-11-21T10:30:00+00:00", 2)
+    assert backend._held_plan(rp, "garage", url, window, saved) is None
+    # and it is dropped: a commit it cannot be shown to be is never held later
+    running = {}
+    backend._heard(mock.MagicMock(fed_dry_run=True), running, saved, rp, window)
+    assert "garage" not in saved and "garage" not in running
+
+
+def test_a_resumed_commit_is_unknown_until_it_is_published_again(tmp_path, monkeypatch):
+    """A commit cut off by a stop and followed again: what runs is unknown
+    until a slot of it is published again (Home Assistant may hold the plan
+    before it); once published, it is reported."""
+    from emhass.coordinator.remote import CommitUnknown
+
+    conf = {"data_path": str(tmp_path)}
+    log = _live_accepted_log()
+    log._records["c1"]["interrupted"] = True
+    stepper = participant_api.PlanStepper()
+    stepper.following, stepper.resumed = "c1", b"key"
+    monkeypatch.setattr(participant_api, "plan_stepper", lambda c: stepper)
+    monkeypatch.setattr(participant_api, "_active_commit", lambda *a: log.get("c1"))
+    with pytest.raises(CommitUnknown):
+        participant_api._known_active_commit(conf, log, stepper)
+    log._records["c1"]["interrupted"] = False  # published again
+    assert participant_api._known_active_commit(conf, log, stepper)["commit_id"] == "c1"
+
+
+def _ended_horizon():
+    """A horizon of two slots that ended an hour ago."""
+    start = pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=2)
+    return {"step_minutes": 30.0, "slots": 2, "start": start.isoformat()}
+
+
+def test_an_interrupted_commit_past_its_horizon_is_not_the_held_plan(tmp_path, monkeypatch):
+    """A commit cut off before it published, its horizon over: not reported as
+    what runs (Home Assistant never got it), so a coordinator does not carry
+    it. The plan that ran whole before it is reported, and with none before
+    it the answer is none: a replacement commit is not blocked by 503. A plan
+    that did publish is still reported after its horizon."""
+    import types
+
+    from emhass.coordinator import backend
+    from emhass.coordinator.remote import CommitLog, commit_view
+
+    conf = {"data_path": str(tmp_path)}
+    horizon = _ended_horizon()
+    log = CommitLog()
+    log.begin("a", [2.0, 2.0], horizon)
+    assert log.started("a")
+    log.end("a", "accepted", "")
+    log.begin("b", [7.0, 9.0], horizon)
+    assert log.started("b")
+    log.end(
+        "b", "partial", "EMHASS stopped while it was publishing this plan", {"interrupted": True}
+    )
+    stepper = participant_api.PlanStepper()
+    stepper.following, stepper.resumed = "b", b"key"
+    monkeypatch.setattr(participant_api, "plan_stepper", lambda c: stepper)
+    monkeypatch.setattr(participant_api, "_active_commit", lambda *a: log.get("b"))
+    held = participant_api._known_active_commit(conf, log, stepper)
+    assert held["commit_id"] == "a" and held["plan_kw"] == [2.0, 2.0]
+    url = "http://garage:5000/participant"
+    rp = types.SimpleNamespace(
+        key="garage",
+        url=url,
+        active_commit=commit_view(held),
+        features=["plan_steps"],
+        max_power_kw=10.0,
+    )
+    # a window after the plan ended: Home Assistant keeps the last published value
+    window = _at((pd.Timestamp(horizon["start"]) + pd.Timedelta(hours=2)).isoformat(), 2)
+    saved, running = {}, {}
+    backend._heard(mock.MagicMock(fed_dry_run=True), running, saved, rp, window)
+    assert saved["garage"]["commit_id"] == "a" and saved["garage"]["plan_kw"] == [2.0, 2.0]
+    assert running["garage"].tolist() == [2.0, 2.0]  # the plan that was published, not b's 9
+
+    # nothing ran whole before it: not reported, and not a 503
+    only = CommitLog()
+    only.begin("b", [7.0, 9.0], horizon)
+    assert only.started("b")
+    only.end("b", "partial", "", {"interrupted": True})
+    monkeypatch.setattr(participant_api, "_active_commit", lambda *a: only.get("b"))
+    assert participant_api._known_active_commit(conf, only, stepper) is None
+
+    # its plan file cannot be read, and the commit was never confirmed published
+    stepper.resumed = None
+    monkeypatch.setattr(participant_api, "_active_commit", lambda *a: None)
+    assert participant_api._known_active_commit(conf, only, stepper) is None
+    monkeypatch.setattr(participant_api, "_active_commit", lambda *a: log.get("b"))
+    stepper.resumed = b"key"
+    assert participant_api._known_active_commit(conf, log, stepper)["commit_id"] == "a"
+
+    # a plan that did publish is still the held plan after its horizon
+    published = CommitLog()
+    published.begin("a", [2.0, 2.0], horizon)
+    assert published.started("a")
+    published.end("a", "accepted", "")
+    monkeypatch.setattr(participant_api, "_active_commit", lambda *a: published.get("a"))
+    assert participant_api._known_active_commit(conf, published, stepper)["commit_id"] == "a"
+
+
+@pytest.mark.parametrize("slots", [4, 1])  # 1: its current slot is its last
+def test_a_settle_that_cannot_be_saved_is_tried_again_within_its_slot(data_path, slots):
+    """on_published returning False (its record not saved) is called again
+    within the same slot, the plan's final slot included, never by
+    publishing again for it."""
+    from emhass.participant_api import PlanStepper
+
+    case, stamp = _stepping_now(data_path)
+    # started a minute ago: its current slot has most of its time left
+    start = pd.Timestamp.now(tz="UTC") - pd.Timedelta("1min")
+    case.res = case.res.iloc[:slots]
+    case.res.index = pd.date_range(start, periods=slots, freq="30min")
+    stepper = PlanStepper()
+    stepper.RETRY_S = 0.05
+    pubs, calls, done = [], [], threading.Event()
+
+    def publish(*a):
+        pubs.append(1)
+        return "accepted", ""
+
+    def settle():
+        calls.append(len(pubs))
+        if len(calls) >= 3:
+            done.set()
+            return True
+        return False  # not saved: tried again
+
+    stepper.follow(
+        "a",
+        stamp,
+        case.ec,
+        case.params,
+        case.res,
+        logger,
+        publish=publish,
+        now_first=True,
+        on_published=settle,
+    )
+    done.wait(10)
+    stepper.stop()
+    assert stepper.join(5)
+    assert done.is_set() and calls[:3] == [1, 1, 1]  # within the slot, after its publish
+    assert len(pubs) == 1  # never published again for it
+
+
+def test_params_are_read_off_the_event_loop(tmp_path, monkeypatch):
+    """read_params reads its file in a thread, not on the event loop."""
+    threads = []
+    monkeypatch.setattr(
+        participant_api, "_read_params_now", lambda c: threads.append(threading.get_ident())
+    )
+
+    async def run():
+        await participant_api.read_params({"data_path": str(tmp_path)})
+        return threading.get_ident()
+
+    loop_thread = asyncio.run(run())
+    assert threads and threads[0] != loop_thread
+
+
+def test_an_unreadable_plan_file_after_its_horizon_keeps_the_held_power(tmp_path, monkeypatch):
+    """The participant's plan file cannot be read and its horizon is over: it
+    reports its commit as its record has it; the coordinator saves that and,
+    when the remote cannot be reached next, still holds its final value."""
+    import types
+
+    from emhass.coordinator import backend
+    from emhass.coordinator.remote import CommitLog, commit_view
+
+    conf = {"data_path": str(tmp_path)}
+    log = CommitLog()
+    over = {"step_minutes": 30.0, "slots": 2, "start": "2026-01-01T00:00:00+00:00"}
+    log.begin("c1", [2.0, 7.0], over)
+    assert log.started("c1")
+    log.end("c1", "accepted", "")
+    stepper = participant_api.PlanStepper()
+    stepper.resumed = None  # its plan file could not be read back
+    monkeypatch.setattr(participant_api, "plan_stepper", lambda c: stepper)
+    active = commit_view(participant_api._known_active_commit(conf, log, stepper))
+    assert active["commit_id"] == "c1" and active["plan_kw"] == [2.0, 7.0]
+    url = "http://garage:5000/participant"
+    rp = types.SimpleNamespace(
+        key="garage", url=url, active_commit=active, features=["plan_steps"], max_power_kw=10.0
+    )
+    window = _at("2026-01-01T03:00:00+00:00", 2)
+    saved, running = {}, {}
+    backend._heard(mock.MagicMock(fed_dry_run=True), running, saved, rp, window)
+    assert running["garage"].tolist() == [7.0, 7.0]  # its final value, held
+    # its next baseline fails: the remote cannot be reached
+    assert backend._held_plan(None, "garage", url, window, saved).tolist() == [7.0, 7.0]
+
+
+def test_the_slot_recorded_is_the_row_publish_data_posted(data_path, monkeypatch):
+    """A slot boundary passed while the publish was set up: the slot recorded
+    as published is the row publish-data posted, by its own clock, not the
+    one `now` picked before it."""
+    import emhass.participant_api as pa
+
+    case = _StepperCase(data_path)
+
+    def posted_later(ec, params, res, lg, row_at=None):
+        row_at.append(res.index[2])  # publish-data's clock: the next slot
+        return "accepted", ""
+
+    monkeypatch.setattr(pa, "_publish_now", posted_later)
+    out = case.stepper.tick(
+        case.gen,
+        case.stamp,
+        case.ec,
+        case.params,
+        case.res,
+        logger,
+        None,
+        None,
+        pd.Timestamp("2026-11-21T10:40:00Z"),
+    )
+    assert out == "published" and case.stepper._published == (case.gen, 2)
+    # a publish that names no row: the slot `now` picks, as before
+    assert case.tick("2026-11-21T10:40:00Z") == "published"
+    assert case.stepper._published == (case.gen, 1)
+    assert pa._row_slot(case.res.index, "2026-11-21T10:10:00Z") is None
+    assert pa._row_slot(case.res.index, pd.Timestamp("2026-11-21T10:00:00")) is None  # naive
+
+
+def test_publish_reports_the_row_publish_data_returned(data_path, monkeypatch):
+    """`_publish` gives back the time of the row publish-data returned (the
+    one it posted); a refused publish gives none."""
+    import emhass.participant_api as pa
+
+    case = _StepperCase(data_path)
+    rh = mock.MagicMock()
+    rh.close = mock.AsyncMock()
+    monkeypatch.setattr(pa, "set_input_data_dict", mock.AsyncMock(return_value={"rh": rh}))
+    monkeypatch.setattr(pa, "publish_data", mock.AsyncMock(return_value=case.res.iloc[[2]]))
+    row_at = []
+    out = asyncio.run(pa._publish(case.ec, case.params, case.res, logger, row_at=row_at))
+    assert out == ("accepted", "") and row_at == [case.res.index[2]]
+    monkeypatch.setattr(pa, "publish_data", mock.AsyncMock(return_value=None))
+    row_at = []
+    out = asyncio.run(pa._publish(case.ec, case.params, case.res, logger, row_at=row_at))
+    assert out[0] == "refused" and row_at == []
+    # the time budget ran out after a post: the row came back, entities were
+    # not all posted, and that is not an accepted publish
+    late = case.res.iloc[[2]]
+    late.attrs["entities_not_posted"] = 3
+    rh.post_data = mock.AsyncMock(return_value=mock.Mock(ok=True))
+
+    async def budget_ran_out(idd, *a, **k):
+        await idd["rh"].post_data()
+        return late
+
+    monkeypatch.setattr(pa, "publish_data", budget_ran_out)
+    row_at = []
+    out = asyncio.run(pa._publish(case.ec, case.params, case.res, logger, row_at=row_at))
+    assert out[0] == "partial" and row_at == []
+
+
+def test_a_settle_never_holds_up_the_next_slots_publish(data_path):
+    """A resume mid-slot whose record save stalls and then fails: the save
+    runs off the publishing path, so the next slot is published on time (at
+    its boundary, plus the stepper's one second)."""
+    from emhass.participant_api import PlanStepper
+
+    case, stamp = _stepping_now(data_path)
+    nxt = pd.Timestamp.now(tz="UTC") + pd.Timedelta(seconds=5)
+    case.res.index = pd.date_range(nxt - pd.Timedelta("30min"), periods=4, freq="30min")
+    stepper = PlanStepper()
+    stepper.RETRY_S = 0.05
+    pubs, second, unstall = [], threading.Event(), threading.Event()
+
+    def publish(*a):
+        pubs.append(pd.Timestamp.now(tz="UTC"))
+        if len(pubs) >= 2:
+            second.set()
+        return "accepted", ""
+
+    def stalled():
+        unstall.wait(20)  # a stalled data volume, past the next boundary
+        return False  # and then not saved
+
+    stepper.follow(
+        "a",
+        stamp,
+        case.ec,
+        case.params,
+        case.res,
+        logger,
+        publish=publish,
+        now_first=True,
+        on_published=stalled,
+    )
+    second.wait(10)
+    unstall.set()
+    stepper.stop()
+    assert stepper.join(5)
+    assert second.is_set()
+    # on time: the boundary's one-second offset, and a scheduling tolerance
+    assert nxt <= pubs[1] < nxt + pd.Timedelta(seconds=3)
+
+
+def test_a_settle_is_tried_again_after_its_slot_and_plan_end(data_path):
+    """A settle still not saved when the plan's final slot ends is tried
+    again after it (a store that recovers late), never by publishing again."""
+    from emhass.participant_api import PlanStepper
+
+    case, stamp = _stepping_now(data_path)
+    end = pd.Timestamp.now(tz="UTC") + pd.Timedelta(seconds=2)
+    case.res = case.res.iloc[:1]
+    case.res.index = pd.date_range(end - pd.Timedelta("30min"), periods=1, freq="30min")
+    stepper = PlanStepper()
+    stepper.RETRY_S = 0.2
+    pubs, calls, done = [], [], threading.Event()
+
+    def publish(*a):
+        pubs.append(1)
+        return "accepted", ""
+
+    def settle():
+        calls.append(pd.Timestamp.now(tz="UTC"))
+        if calls[-1] > end:  # the store recovers only after the plan ended
+            done.set()
+            return True
+        return False
+
+    stepper.follow(
+        "a",
+        stamp,
+        case.ec,
+        case.params,
+        case.res,
+        logger,
+        publish=publish,
+        now_first=True,
+        on_published=settle,
+    )
+    done.wait(10)
+    stepper.stop()
+    assert stepper.join(5)
+    assert done.is_set() and len(pubs) == 1
+
+
+def test_a_settle_ends_with_a_newer_commit(data_path):
+    """A settle that is never saved stops being tried once another commit is
+    followed: it never runs on behind it."""
+    from emhass.participant_api import PlanStepper
+
+    case, stamp = _stepping_now(data_path)
+    stepper = PlanStepper()
+    stepper.RETRY_S = 0.05
+    calls, tried = [], threading.Event()
+
+    def settle():
+        calls.append(1)
+        tried.set()
+        return False
+
+    def publish(*a):
+        return "accepted", ""
+
+    kw = {"publish": publish, "now_first": True}
+    stepper.follow("a", stamp, case.ec, case.params, case.res, logger, on_published=settle, **kw)
+    assert tried.wait(10)
+    stepper.follow("b", stamp, case.ec, case.params, case.res, logger, **kw)
+    time.sleep(0.3)
+    n = len(calls)
+    time.sleep(0.3)
+    stepper.stop()
+    assert stepper.join(5)
+    assert len(calls) == n  # not tried again once b is followed
+
+
+def test_held_starts_from_the_row_the_commit_posted(data_path):
+    """An accepted commit's held slot is the row its publish posted, not the
+    slot the clock is in when it is followed (a boundary passed between)."""
+    from emhass.coordinator.remote import CommitLog
+    from emhass.participant_api import PlanStepper
+
+    case, stamp = _stepping_now(data_path)
+    # three slots, the plan ending in a moment: the clock is in its last slot
+    end = pd.Timestamp.now(tz="UTC") + pd.Timedelta(seconds=1)
+    case.res = case.res.iloc[:3]
+    case.res.index = pd.date_range(end - pd.Timedelta("90min"), periods=3, freq="30min")
+    horizon = {"step_minutes": 30.0, "slots": 3, "start": case.res.index[0].isoformat()}
+
+    def held_slot(published_at):
+        stepper = PlanStepper()
+        stepper.log = log = CommitLog()
+        log.begin("a", [1.0, 2.0, 3.0], horizon)
+        assert log.started("a")
+        log.end("a", "accepted", "")
+        stepper.follow(
+            "a",
+            stamp,
+            case.ec,
+            case.params,
+            case.res,
+            logger,
+            publish=lambda *a: ("refused", "not now"),  # nothing published after it
+            published_at=published_at,
+        )
+        assert stepper.join(5)  # its plan's last slot under way: ended at once
+        return log.get("a").get("held_slot", "never noted")
+
+    assert held_slot(case.res.index[1]) == 1  # the row posted: held after the plan ends
+    assert held_slot(None) == "never noted"  # its row not known: never the clock's slot
+
+
+def test_a_service_that_cannot_be_started_is_logged_out_of_the_action_log(data_path, monkeypatch):
+    """The participant API's own start-up failure is logged through its child
+    logger, so it never reaches the action log."""
+    import logging as _logging
+
+    async def fails():
+        raise RuntimeError("boom")
+
+    seen = []
+
+    class Seen(_logging.Handler):
+        def emit(self, record):
+            if "could not be started" in record.getMessage():
+                seen.append(record.name)
+
+    handler = Seen(_logging.WARNING)
+    root = web_server.app.logger
+    root.addHandler(handler)  # a child's records reach it by propagation
+    web_server.participant_logger.addHandler(handler)
+    monkeypatch.setattr(web_server.participant_logger, "propagate", False)
+    monkeypatch.setattr(web_server, "_participant_service_for_params", fails)
+    # Other test modules raise the "emhass" logger to CRITICAL; a warning must still be emitted.
+    level = web_server.participant_logger.level
+    web_server.participant_logger.setLevel(_logging.WARNING)
+    params = _params(_conf(data_path), **GARAGE)
+    try:
+        status, body = _client_get(data_path, params, "/participant/v1/describe", token=TOKEN)
+    finally:
+        root.removeHandler(handler)
+        web_server.participant_logger.removeHandler(handler)
+        web_server.participant_logger.setLevel(level)
+    assert status == 503 and "could not be started" in body["detail"]
+    assert seen == [web_server.participant_logger.name]
+
+
+def test_a_failed_follow_from_a_thread_starts_the_retry_on_the_loop(tmp_path, monkeypatch):
+    """The hook the web server sets, called from a commit's worker thread,
+    starts the background retry on the server's loop; after serving it is
+    cleared."""
+    import emhass.participant_api as pa
+
+    started = []
+
+    async def retry():
+        started.append(1)
+
+    monkeypatch.setattr(web_server, "_retry_resume", retry)
+    monkeypatch.setattr(web_server, "_resume_retry", {"task": None})
+    monkeypatch.setattr(web_server, "emhass_conf", {"data_path": tmp_path})
+    monkeypatch.setattr(web_server, "is_connected", lambda: False)
+    monkeypatch.setattr(pa, "resume_pending", lambda c: True)
+    monkeypatch.setattr(pa, "read_params", mock.AsyncMock(return_value=None))
+    monkeypatch.setattr(pa, "resume_pending_hook", None)
+
+    async def run():
+        await web_server._resume_participant_steps()
+        started.clear()  # a retry scheduled at start-up, if any: not this one
+        web_server._resume_retry["task"] = None
+        t = threading.Thread(target=pa.resume_pending_hook)
+        t.start()
+        t.join()
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+            if started:
+                break
+        await web_server.after_serving()
+
+    asyncio.run(run())
+    assert started == [1] and pa.resume_pending_hook is None
+
+
+def test_a_resume_while_a_commit_runs_is_decided_once_it_ends(tmp_path, monkeypatch):
+    """A commit still publishing: the resume waits for its outcome (it may
+    be refused, and the plan before it then runs on) rather than counting
+    as done."""
+    from emhass.coordinator.remote import CommitLog
+
+    log = CommitLog(tmp_path / participant_api.COMMIT_LOG_FILE)
+    log.begin("c2", [1.0])
+    assert log.started("c2")
+    monkeypatch.setattr(participant_api, "commit_log", lambda conf: log)
+    conf = {"data_path": str(tmp_path)}
+    participant_api.resume_steps(conf, {"retrieve_hass_conf": {}, "optim_conf": {}}, logger)
+    assert participant_api.resume_pending(conf)
+
+
+def test_a_plan_value_too_large_for_a_float_is_kept_aside(tmp_path):
+    """A damaged file with a huge integer in a plan: copied aside, never a
+    crash at every start."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    CommitLog(path).begin("x", [1.0])
+    path.write_text(path.read_text().replace("[1.0]", "[" + "9" * 400 + "]"))
+    x = CommitLog(path).get("x")
+    assert x["plan_kw"] is None and x["plan_lost"]  # known by its id, without its plan
+    assert list(tmp_path.glob("participant_commits.json.corrupt-*"))
+
+
+def test_a_commit_sent_again_while_the_log_is_unreadable_is_told_to_wait(tmp_path, monkeypatch):
+    """Sent again while its record cannot be read: it may have run, so 503,
+    never a refusal (409) that a coordinator reads as "nothing ran"."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    CommitLog(path).begin("q1", list(_PLAN), _HORIZON)
+    read = pathlib.Path.read_text
+
+    def refused(self, *a, **k):
+        if self == path:
+            raise PermissionError("not now")
+        return read(self, *a, **k)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", refused)
+    service = _service(lambda p, a: ("accepted", ""), log=CommitLog(path))
+    status, problem = service.handle("POST", "/v1/commit", {}, _commit_body())
+    assert status == 503 and "cannot be read" in problem["detail"]
+
+
+def test_a_commit_that_cannot_be_recorded_as_started_never_runs():
+    """Its slot taken but its start not on disk: a restart would not know it
+    ran, so it is dropped, the slot released, and the coordinator told."""
+    from emhass.coordinator.remote import CommitLog
+
+    log = CommitLog()
+    released, ran = [], []
+    service = _service(
+        lambda p, a: ran.append(1) or ("accepted", ""),
+        begin=lambda: ("ok", lambda: released.append(1)),
+        log=log,
+    )
+    log.started = lambda cid: False
+    with time_machine.travel("2026-11-21T09:50:00+00:00"):
+        status, problem = service.handle("POST", "/v1/commit", {}, _commit_body())
+    assert status == 409 and "could not start" in problem["detail"]
+    assert log.get("q1") is None and released == [1] and not ran
+
+
+def test_describe_says_it_cannot_tell_while_its_commit_log_is_unreadable(tmp_path, monkeypatch):
+    """describe never says "runs no committed plan" when its commit log cannot
+    be read: 503, so a coordinator holds what it saved of this remote."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    log = CommitLog(path)
+    log.begin("a", [1.0])
+    log.end("a", "accepted", "")
+    read = pathlib.Path.read_text
+
+    def refused(self, *a, **k):
+        if self == path:
+            raise PermissionError("not now")
+        return read(self, *a, **k)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", refused)
+    service = ParticipantService(lambda: {}, lambda window: _Fixed(), None, log=CommitLog(path))
+    assert service.handle("GET", "/v1/describe", {}, None)[0] == 503
+    monkeypatch.setattr(pathlib.Path, "read_text", read)
+    status, d = service.handle("GET", "/v1/describe", {}, None)
+    assert status == 200 and d["active_commit"]["commit_id"] == "a"
+
+
+def test_a_refused_commit_keeps_only_its_plans_digest_even_with_none_that_ran():
+    """A refused commit never runs: only its digest is kept, even in a log
+    where no commit ever ran."""
+    from emhass.coordinator.remote import CommitLog
+
+    log = CommitLog()
+    for cid in ("a", "b"):
+        log.begin(cid, [1.0] * 288)
+        log.end(cid, "refused", "busy")
+    log.begin("c", [3.0])  # still running: whole
+    assert [r["plan_kw"] for r in log.records()] == [None, None, [3.0]]
+
+
+def test_the_plan_before_an_interrupted_commit_is_kept_whole(tmp_path):
+    """A commit cut off by a stop may have run nothing: the one that ran
+    whole before it keeps its plan, which its host may still run."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    log = CommitLog(path)
+    for cid, plan in (("a", [0.5]), ("b", [1.0])):
+        log.begin(cid, plan)
+        log.end(cid, "accepted", "")
+    log.begin("c", [2.0])
+    log.started("c")  # publishing when EMHASS stops
+    after = CommitLog(path)
+    assert after.get("c")["state"] == "partial" and after.get("c")["interrupted"]
+    assert after.get("b")["plan_kw"] == [1.0] and after.get("c")["plan_kw"] == [2.0]
+    assert after.get("a")["plan_kw"] is None
+
+
+def test_a_superseded_commit_is_told_apart_by_its_digest_after_a_restart(tmp_path):
+    """Read back after a restart, a record that keeps only its digest still
+    answers a resend of its own plan, and refuses another."""
+    from emhass.coordinator.remote import CommitLog
+
+    path = tmp_path / "participant_commits.json"
+    log = CommitLog(path)
+    log.begin("q1", list(_PLAN), _HORIZON)
+    log.end("q1", "accepted", "")
+    log.begin("later", [0.0])
+    log.end("later", "accepted", "")
+    service = _service(lambda p, a: ("accepted", ""), log=CommitLog(path))
+    assert service.log.get("q1")["plan_kw"] is None
+    assert service.handle("POST", "/v1/commit", {}, _commit_body())[0] == 200
+    status, problem = service.handle("POST", "/v1/commit", {}, _commit_body([2.0, 0.0]))
+    assert status == 409 and "another plan_kw" in problem["detail"]
+
+
+def test_a_commits_verdict_is_taken_only_from_its_own_record():
+    """A status answer naming another commit says nothing of this one: not
+    known (it may run), never this commit's refusal."""
+    from emhass.coordinator.remote import RemoteParticipant
+
+    def transport(method, url, headers, data):
+        if url.endswith("/v1/describe"):
+            return 200, (
+                b'{"version": 1, "kinds": ["price_response"], "max_power_kw": 1.0, '
+                b'"features": ["commit_status"]}'
+            )
+        if method == "POST":
+            return 202, json.dumps({"commit_id": "q", "state": "running"}).encode()
+        return 200, json.dumps({"commit_id": "other", "state": "refused"}).encode()
+
+    rp = RemoteParticipant(
+        "r", "http://127.0.0.1:1", PlanWindow(30, 2, "x"), transport=transport, commit_wait_s=0.3
+    )
+    ok, why = rp.commit({"query_id": "q"}, np.zeros(2))
+    assert ok is None, why
+
+
+def test_a_duplicate_commit_with_another_plan_is_refused_even_in_the_race():
+    """Two POSTs of one query_id with different plans: whichever records it
+    second is refused (409), even when it loses the race to create the
+    record, not handed the first plan's record."""
+    from emhass.coordinator.remote import CommitLog
+
+    log = CommitLog()
+    service = _service(lambda p, a: ("accepted", ""), log=log)
+    begin = log.begin
+
+    def the_other_post_first(cid, plan_kw, horizon=None):
+        begin(cid, [1.0000008, 0.0], horizon)  # the other POST's plan: valid, not the same
+        return begin(cid, plan_kw, horizon)
+
+    log.begin = the_other_post_first
+    status, problem = service.handle("POST", "/v1/commit", {}, _commit_body())
+    assert status == 409 and "another plan_kw" in problem["detail"]
+
+
+def test_a_held_slot_holds_from_the_last_slot_published():
+    """The final slot was not published (held_slot 0): Home Assistant holds
+    the first slot's value through the final slot as after the plan's end,
+    never the final slot's."""
+    from emhass.coordinator.backend import _carried
+
+    rec = {**_record([1.0, 4.0]), "held_slot": 0}
+    assert _carried(rec, _at("2026-11-21T10:30:00+00:00", 2), True).tolist() == [1.0, 1.0]
+    assert _carried(_record([1.0, 4.0]), _at("2026-11-21T10:30:00+00:00", 2), True).tolist() == [
+        4.0,
+        4.0,
+    ]
 
 
 def test_the_commit_file_is_written_without_a_file_lock_when_none_exists(tmp_path, monkeypatch):
@@ -5194,7 +7259,8 @@ def test_a_commit_refused_while_publishing_keeps_no_plan_to_resume(data_path, mo
     resume = pa._resume
     monkeypatch.setattr(pa, "_resume", lambda *a, **k: None)
     service = pa.make_service(ec, _params(ec, **GARAGE), TOKEN, logger)
-    service.log.begin("c1", [1.0], _HORIZON)  # on disk: running
+    service.log.begin("c1", [1.0], _HORIZON)
+    service.log.started("c1")  # on disk: running, holding the slot
     res = pd.DataFrame({"P_deferrable0": 1.0}, index=pd.date_range(_now(), periods=2, freq="30min"))
     out = service._commit(None, Answer(np.zeros(2), 0.0, np.zeros(3), detail=res), "c1")
     assert out[0] == "refused" and not pa.committed_plan_path(ec, "c1").exists()

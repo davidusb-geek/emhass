@@ -272,6 +272,19 @@ class _DryRunLog(logging.Handler):
             records.append((record.levelno, record.getMessage()))
 
 
+# The participant API's own records (its commits, its plan steps, run in their
+# own threads): on the console like any other, but never in the action log, from
+# which a local action's HTTP status is read.
+participant_logger = app.logger.getChild("participant")
+
+
+def _not_from_the_participant(record: logging.LogRecord) -> bool:
+    """Keep the participant API's records out of the action log: an error a
+    commit or a plan step logged there could fail an unrelated local action
+    running at the same time."""
+    return not record.name.startswith(participant_logger.name)
+
+
 def _not_from_a_dry_run(record: logging.LogRecord) -> bool:
     """Keep a dry run's records out of the action log.
 
@@ -687,14 +700,80 @@ async def _resume_participant_steps() -> None:
 
     if _web_workers() > 1:
         return  # no participant API, so no commit to step
+    loop = asyncio.get_running_loop()
+    # a commit (in a worker thread) that leaves its resume pending: retried here
+    participant_api.resume_pending_hook = lambda: loop.call_soon_threadsafe(_ensure_resume_retry)
     try:
         params = await participant_api.read_params(emhass_conf)
-    except Exception:  # noqa: BLE001 - nothing to resume from
+    except Exception:  # noqa: BLE001 - not read now: tried again
+        if _resume_retry["task"] is None:
+            _resume_retry["task"] = asyncio.create_task(_retry_resume())
         return
     if params is not None:
-        await asyncio.to_thread(
-            participant_api.resume_steps, emhass_conf, params, app.logger, _take_live_optim_slot
+        try:
+            await asyncio.to_thread(
+                participant_api.resume_steps,
+                emhass_conf,
+                params,
+                participant_logger,
+                _take_live_optim_slot,
+            )
+        except Exception as exc:  # noqa: BLE001 - tried again below
+            participant_logger.warning(f"participant API: not resumed at start-up ({exc})")
+        if participant_api.resume_pending(emhass_conf) and _resume_retry["task"] is None:
+            # what it needed could not be read: tried again, whether or not
+            # the participant API serves (nothing else would try it then)
+            _resume_retry["task"] = asyncio.create_task(_retry_resume())
+
+
+RESUME_RETRY_S, RESUME_RETRIES = 60.0, 60  # an hour of tries, one a minute
+
+
+def _ensure_resume_retry() -> None:
+    """A resume left pending (what it needed could not be read): tried again
+    in the background, one task at a time, even if no request comes."""
+    from emhass import participant_api
+
+    if not emhass_conf.get("data_path"):
+        return  # no data folder: no committed plan to resume
+    if participant_api.resume_pending(emhass_conf) and _resume_retry["task"] is None:
+        _resume_retry["task"] = asyncio.create_task(_retry_resume())
+
+
+_resume_retry: dict[str, asyncio.Task | None] = {"task": None}
+
+
+async def _retry_resume() -> None:
+    from emhass import participant_api
+
+    try:
+        for _ in range(RESUME_RETRIES):
+            await asyncio.sleep(RESUME_RETRY_S)
+            try:
+                params = await participant_api.read_params(emhass_conf)
+            except Exception:  # noqa: BLE001 - tried again next time
+                continue
+            if params is None:
+                continue  # no params file now (being saved, say): tried again next time
+            try:
+                await asyncio.to_thread(
+                    participant_api.resume_steps,
+                    emhass_conf,
+                    params,
+                    participant_logger,
+                    _take_live_optim_slot,
+                )
+            except Exception as exc:  # noqa: BLE001 - tried again next time
+                participant_logger.warning(f"participant API: resume failed ({exc})")
+                continue
+            if not participant_api.resume_pending(emhass_conf):
+                return
+        participant_logger.warning(
+            "participant API: the committed plan could not be resumed; it is "
+            "tried again on the next participant request, or when EMHASS restarts"
         )
+    finally:
+        _resume_retry["task"] = None
 
 
 async def _participant_service_for_params():
@@ -746,15 +825,25 @@ async def _participant_service_built(params, token, built_from):
             emhass_conf,
             params,
             token,
-            app.logger,
+            participant_logger,
             begin=_take_live_optim_slot,
         )
         _participant_service = (built_from, service)
     else:
         # the same params: a quick check that the committed plan is stepped
-        await asyncio.to_thread(
-            participant_api.resume_steps, emhass_conf, params, app.logger, _take_live_optim_slot
-        )
+        try:
+            await asyncio.to_thread(
+                participant_api.resume_steps,
+                emhass_conf,
+                params,
+                participant_logger,
+                _take_live_optim_slot,
+            )
+        except Exception as exc:  # noqa: BLE001 - still pending: tried again, served meanwhile
+            participant_logger.warning(
+                f"participant API: the committed plan was not resumed ({exc})"
+            )
+    _ensure_resume_retry()  # left pending by this request: tried again in the background
     return _participant_service[1]
 
 
@@ -770,6 +859,10 @@ async def _configure_api_auth() -> None:
 @app.after_serving
 async def after_serving():
     """Clean up resources after serving."""
+    from emhass import participant_api
+
+    # its loop ends with serving: a later failed follow never schedules on it
+    participant_api.resume_pending_hook = None
     try:
         # Only close WebSocket connection if it was established
         if is_connected():
@@ -2265,7 +2358,7 @@ async def participant_v1(op: str):
         service = await _participant_service_for_params()
     except Exception as exc:  # noqa: BLE001 - nothing ran: said so
         service = None
-        app.logger.warning(f"participant API: the service could not be started ({exc})")
+        participant_logger.warning(f"participant API: the service could not be started ({exc})")
     if service is None:
         return await _problem(*refused, "the participant API could not be started")
     # A chunked body has no Content-Length: the limit holds on what arrives,
@@ -3038,6 +3131,7 @@ async def _configure_logging(logging_level: str) -> None:
     formatter = logging.Formatter("%(levelname)s - %(name)s - %(message)s")
     file_logger.setFormatter(formatter)  # add format to Handler
     file_logger.addFilter(_not_from_a_dry_run)
+    file_logger.addFilter(_not_from_the_participant)
     if logging_level == "DEBUG":
         app.logger.setLevel(logging.DEBUG)
         file_logger.setLevel(logging.DEBUG)

@@ -24,6 +24,7 @@ import os
 import pathlib
 import threading
 import time
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
@@ -1107,7 +1108,23 @@ def _write_remote_commits(
             try:
                 try:
                     current = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-                except (OSError, ValueError) as exc:
+                    if not isinstance(current, dict):
+                        # a list, or any other root, is not a record of commits:
+                        # kept aside, as JSON that is not a record is
+                        raise ValueError("not a record of commits")
+                except ValueError:
+                    # not JSON, so it never will be: kept aside for diagnosis, and
+                    # a new record started (else no commit would be recorded again)
+                    aside = path.with_name(
+                        f"{path.name}.corrupt-{int(time.time())}-{uuid.uuid4().hex[:8]}"
+                    )
+                    os.replace(path, aside)
+                    opt.logger.warning(
+                        f"site: the remotes' commits were not readable JSON; kept as {aside.name}, "
+                        "and recorded anew"
+                    )
+                    current = {}
+                except OSError as exc:
                     # there but not readable now: rewriting it would lose
                     # every other remote's record
                     opt.logger.warning(
@@ -1186,11 +1203,11 @@ def _carried(
         # plan's own boundaries - never one sample per plan slot within a
         # window slot.
         held = record.get("held_slot")
-        final = (
-            plan[held]
-            if isinstance(held, int) and not isinstance(held, bool) and 0 <= held < len(plan)
-            else plan[-1]
-        )
+        if isinstance(held, int) and not isinstance(held, bool) and 0 <= held < len(plan):
+            # its later slots were never published: Home Assistant has held
+            # this slot's value since, through them as after the plan's end
+            plan = plan[: held + 1]
+        final = plan[-1]
         h = 60.0 * horizon.step_minutes
         knots = h * np.arange(len(plan) + 1)
         energy = np.concatenate([[0.0], np.cumsum(plan) * h])
@@ -1200,6 +1217,32 @@ def _carried(
         return np.diff(e) / np.diff(edges)
     except (KeyError, TypeError, ValueError, OverflowError):
         return None
+
+
+def _plan_lost(active: Any) -> bool:
+    """Whether a remote's active commit says its plan could not be read back:
+    it runs a commitment, but not one it can describe."""
+    return isinstance(active, dict) and active.get("plan_lost") is True
+
+
+def _with_held_slot(record: dict[str, Any], active: Any) -> dict[str, Any]:
+    """`record` with the slot Home Assistant holds as the remote reports it:
+    its `held_slot`, or none (the plan's last) when it reports none."""
+    held = active.get("held_slot") if isinstance(active, dict) else None
+    if isinstance(held, int) and not isinstance(held, bool):
+        return {**record, "held_slot": held}
+    return {k: v for k, v in record.items() if k != "held_slot"}
+
+
+def _saved_is(record: Any, active: Any, url: str) -> bool:
+    """Whether this coordinator's saved record of a remote is of the commit the
+    remote reports (`active`), as their commit ids show."""
+    if not isinstance(record, dict) or not isinstance(active, dict) or record.get("url") != url:
+        return False
+    ids = record.get("commit_id"), active.get("commit_id")
+    # by its id only: a horizon match does not show it is that commit (a
+    # record saved before ids were kept is not used for a lost plan)
+    return all(isinstance(i, str) for i in ids) and ids[0] == ids[1]
 
 
 def _held_plan(
@@ -1212,11 +1255,16 @@ def _held_plan(
     """What remote `key` still runs of its last plan (_carried): as it says
     itself when it answered (its active_commit - None: it runs no committed
     plan), else as this coordinator last committed it to, at that url."""
-    if rp is not None:
+    if rp is not None and not _plan_lost(rp.active_commit):
         return _carried(rp.active_commit, window, "plan_steps" in rp.features, rp.max_power_kw)
+    # not reachable, or it says its plan was lost: as this coordinator saved it
     record = saved.get(key)
     if not isinstance(record, dict) or record.get("url") != url:
         return None
+    if rp is not None and not _saved_is(record, rp.active_commit, url):
+        return None  # the lost plan is not the commit this coordinator saved
+    if rp is not None:
+        record = _with_held_slot(record, rp.active_commit)
     try:
         bound = min(float(record.get("max_power_kw", MAX_POWER_KW)), MAX_POWER_KW)
     except (TypeError, ValueError):
@@ -1269,9 +1317,19 @@ def _heard(
     time the remote cannot be reached)."""
     _set_running(running, rp.key, _held_plan(rp, rp.key, rp.url, window, saved))
     active = rp.active_commit
+    if _plan_lost(active) and _saved_is(saved.get(rp.key), active, rp.url):
+        # what it runs is this coordinator's saved record, with the slot Home
+        # Assistant holds as the remote reports it
+        kept = _with_held_slot(saved[rp.key], active)
+        if kept != saved[rp.key]:
+            observed = saved[rp.key]
+            saved[rp.key] = kept
+            if not getattr(opt, "fed_dry_run", False):
+                _write_remote_commits(opt, {rp.key: kept}, expect={rp.key: observed})
+        return
     record = (
         None
-        if active is None
+        if active is None or _plan_lost(active)  # lost, of another commit: not what it runs
         else {
             "state": active.get("state"),
             "url": rp.url,
@@ -1279,6 +1337,11 @@ def _heard(
             "max_power_kw": rp.max_power_kw,
             "horizon": active.get("horizon"),
             "plan_kw": active.get("plan_kw"),
+            **(
+                {"commit_id": active["commit_id"]}
+                if isinstance(active.get("commit_id"), str)
+                else {}
+            ),
             **(
                 {"held_slot": active["held_slot"]}
                 if isinstance(active.get("held_slot"), int)
@@ -1783,6 +1846,13 @@ def optimize(
                 "max_power_kw": rp.max_power_kw,
                 "horizon": rp.window.to_dict(),
                 "plan_kw": [float(x) for x in np.asarray(chosen.power, dtype=float)],
+                # the commit's id, as the remote names it back (active_commit)
+                **(
+                    {"commit_id": chosen.detail["query_id"]}
+                    if isinstance(chosen.detail, dict)
+                    and isinstance(chosen.detail.get("query_id"), str)
+                    else {}
+                ),
             }
             # at once: a crash keeps it
             _write_remote_commits(opt, {rp.key: saved_commits[rp.key]})
