@@ -2689,8 +2689,11 @@ class Optimization:
         n = self.num_timesteps
         nominal_powers = self.optim_conf.get("nominal_power_of_deferrable_loads", [])
         max_costs = self.optim_conf.get("deferrable_load_max_cost") or []
+        is_electric_loads = self.optim_conf.get("is_electric_load") or []
         for k, power in enumerate(nominal_powers):
             if not isinstance(power, list):
+                continue
+            if k < len(is_electric_loads) and not is_electric_loads[k]:
                 continue
             running = bool(self.param_def_current_state[k].value)
             if not running and k < len(max_costs) and max_costs[k] > 0:
@@ -2773,6 +2776,8 @@ class Optimization:
             ):
                 if k >= len(is_electric_loads) or is_electric_loads[k]:
                     return None
+                continue
+            if k < len(is_electric_loads) and not is_electric_loads[k]:
                 continue
             running = bool(self.param_def_current_state[k].value)
 

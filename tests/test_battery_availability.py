@@ -1104,6 +1104,56 @@ class TestBatteryAvailability(unittest.TestCase):
         self.assertEqual(opt.param_soc_low_required[0].value, 0.0)
         self.assertGreaterEqual(res["P_deferrable0"].iloc[0], 999.0)
 
+    def test_no_grid_recovery_ignores_non_electric_scalar_and_sequence_loads(self):
+        for load_type in ("scalar", "sequence"):
+            with self.subTest(load_type=load_type):
+                is_sequence = load_type == "sequence"
+                opt = build_optimization(
+                    optim_overrides={
+                        "set_nocharge_from_grid": True,
+                        "number_of_deferrable_loads": 1,
+                        "nominal_power_of_deferrable_loads": [[1000] if is_sequence else 1000],
+                        "treat_deferrable_load_as_semi_cont": [False],
+                        "set_deferrable_load_single_constant": [False],
+                        "set_deferrable_startup_penalty": [False],
+                        "operating_hours_of_each_deferrable_load": [0],
+                        "start_timesteps_of_each_deferrable_load": [0],
+                        "end_timesteps_of_each_deferrable_load": [1],
+                        "is_electric_load": [False],
+                    },
+                    plant_overrides={
+                        "battery_nominal_energy_capacity": 10000,
+                        "battery_charge_power_max": 2000,
+                        "battery_discharge_power_max": 2000,
+                        "battery_charge_efficiency": 1.0,
+                        "battery_discharge_efficiency": 1.0,
+                        "battery_minimum_state_of_charge": 0.1,
+                        "battery_maximum_state_of_charge": 0.9,
+                        "maximum_power_from_grid": 0,
+                    },
+                )
+                index = pd.date_range("2026-11-01", periods=N, freq="30min", tz="Europe/Brussels")
+                df_input = pd.DataFrame(index=index)
+                df_input["unit_load_cost"] = [0.05] * N
+                df_input["unit_prod_price"] = [0.01] * N
+                res = opt.perform_naive_mpc_optim(
+                    df_input,
+                    pd.Series([1000.0] + [0.0] * (N - 1), index=index),
+                    pd.Series([0.0] * N, index=index),
+                    N,
+                    soc_init=0.05,
+                    soc_final=0.1,
+                    def_total_hours=[0],
+                    def_total_timestep=[] if is_sequence else [1],
+                    def_start_timestep=[0],
+                    def_end_timestep=[1],
+                )
+
+                self.assertEqual(opt.optim_status, "Optimal")
+                self.assertEqual(opt.param_soc_low_required[0].value, 1.0)
+                self.assertGreaterEqual(float(res["SOC_opt"].iloc[0]), 0.1 - 1e-4)
+                self.assertGreaterEqual(float(res["P_deferrable0"].iloc[0]), 999.0)
+
     def test_no_grid_recovery_counts_pinned_scalar_deferrable_load(self):
         for semi_cont in (False, True):
             with self.subTest(semi_cont=semi_cont):
