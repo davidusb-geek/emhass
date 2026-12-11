@@ -2792,12 +2792,33 @@ class Optimization:
                 required_steps = 0
                 target_energy = 0.0
 
+            availability = (
+                np.asarray(def_avail_list[k], dtype=float)
+                if def_avail_list is not None
+                else np.ones(n)
+            )
+            force_on_at_start = (
+                k < len(self._def_current_power_affected)
+                and self._def_current_power_affected[k]
+                and (availability[0] >= 1.0 if semi_cont else availability[0] > 0.0)
+            )
+            pinned_power = None
+            if (
+                k < len(self.param_def_current_power_active)
+                and self.param_def_current_power_active[k].value > 0.5
+            ):
+                candidate_pin = float(self.param_def_current_power[k].value)
+                if candidate_pin <= nominal_power * availability[0] + 1e-6:
+                    pinned_power = candidate_pin
+            elif semi_cont and force_on_at_start:
+                pinned_power = nominal_power
+
             # A max-cost load's operating target is conditional on the load being
             # scheduled. The dispatch may choose to leave it off, even when its
-            # reported current state is on. Keep only power forced by a separate
-            # current-power pin; a remaining minimum-on constraint makes this
-            # estimate inconclusive below.
-            if k < len(max_costs) and max_costs[k] > 0:
+            # reported current state is on. Keep only power forced by current-power
+            # input; a remaining minimum-on constraint makes this estimate
+            # inconclusive below.
+            if k < len(max_costs) and max_costs[k] > 0 and pinned_power is None:
                 has_requirement = False
                 required_steps = 0
                 target_energy = 0.0
@@ -2826,27 +2847,6 @@ class Optimization:
                 # energy across slots, which can incorrectly leave recovery required.
                 if semi_cont and not exact_full_steps:
                     return None
-            availability = (
-                np.asarray(def_avail_list[k], dtype=float)
-                if def_avail_list is not None
-                else np.ones(n)
-            )
-            force_on_at_start = (
-                k < len(self._def_current_power_affected)
-                and self._def_current_power_affected[k]
-                and (availability[0] >= 1.0 if semi_cont else availability[0] > 0.0)
-            )
-            pinned_power = None
-            if (
-                k < len(self.param_def_current_power_active)
-                and self.param_def_current_power_active[k].value > 0.5
-            ):
-                candidate_pin = float(self.param_def_current_power[k].value)
-                if candidate_pin <= nominal_power * availability[0] + 1e-6:
-                    pinned_power = candidate_pin
-            elif semi_cont and force_on_at_start:
-                pinned_power = nominal_power
-
             pinned_energy_wh = None
             if pinned_power is not None and pinned_power > 0.0:
                 pinned_energy_wh = pinned_power * self.time_step
@@ -3029,6 +3029,19 @@ class Optimization:
                     support_power_caps[k] = power_cap
                     support_energy_caps[k] = energy_cap
                     support_charge_power_caps[k] = charge_power_cap
+
+        # The dispatch model makes high-SOC recovery a one-way transition: once
+        # a battery that started above its maximum reaches that maximum, it may
+        # not charge above it again. This static auxiliary model cannot represent
+        # that state-dependent ceiling, so defer to dispatch while the hard
+        # recovery requirement is active instead of retaining an optimistic
+        # support-battery path.
+        if any(
+            soc_init[k] > batt_conf["soc_max"][k] + 1e-6
+            and self.param_soc_high_required[k].value > 0.5
+            for k in support_batteries
+        ):
+            return None
 
         low_discharge_start = n_charge_vars + n_slack_vars
         n_low_discharge_vars = n_batteries * n_steps

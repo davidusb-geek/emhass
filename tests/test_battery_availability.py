@@ -804,6 +804,36 @@ class TestBatteryAvailability(unittest.TestCase):
                     self.assertIsNotNone(shortfalls)
                     self.assertAlmostEqual(float(shortfalls[0]), expected_shortfall, delta=1e-6)
 
+    def test_above_max_support_battery_does_not_recharge_after_recovery(self):
+        opt = build_optimization(
+            optim_overrides={"set_nocharge_from_grid": True},
+            plant_overrides={
+                "number_of_batteries": 2,
+                "battery_nominal_energy_capacity": [10000, 1000],
+                "battery_charge_power_max": [1000, 1000],
+                "battery_discharge_power_max": [1000, 1000],
+                "battery_charge_efficiency": [1.0, 1.0],
+                "battery_discharge_efficiency": [1.0, 1.0],
+                "battery_minimum_state_of_charge": [0.1, 0.1],
+                "battery_maximum_state_of_charge": [0.9, 0.2],
+                "maximum_power_from_grid": 0,
+            },
+        )
+
+        res = run_pv_scenario(
+            opt,
+            [0.0, 1400.0] + [0.0] * (N - 2),
+            [400.0, 0.0, 600.0] + [0.0] * (N - 3),
+            soc_init=[0.05, 0.4],
+            soc_final=[0.05, 0.2],
+        )
+
+        self.assertEqual(opt.optim_status, "Optimal")
+        self.assertEqual(opt.param_soc_low_required[0].value, 0.0)
+        self.assertEqual(opt.param_soc_high_required[1].value, 1.0)
+        self.assertLessEqual(float(res["SOC_opt_1"].max()), 0.2 + 1e-4)
+        self.assertLessEqual(float(res["P_grid"].clip(lower=0.0).max()), 1e-3)
+
     def test_no_grid_recovery_leaves_electric_thermal_demand_to_dispatch(self):
         opt = build_optimization(
             optim_overrides={
@@ -913,6 +943,55 @@ class TestBatteryAvailability(unittest.TestCase):
         self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
         self.assertEqual(opt.param_soc_low_required[0].value, 1.0)
         self.assertGreaterEqual(float(res["SOC_opt"].iloc[0]), 0.1 - 1e-4)
+
+    def test_no_grid_recovery_keeps_full_target_for_pinned_max_cost_load(self):
+        opt = build_optimization(
+            optim_overrides={
+                "set_nocharge_from_grid": True,
+                "number_of_deferrable_loads": 1,
+                "nominal_power_of_deferrable_loads": [1000],
+                "treat_deferrable_load_as_semi_cont": [True],
+                "set_deferrable_load_single_constant": [False],
+                "set_deferrable_startup_penalty": [0.0],
+                "deferrable_load_max_cost": [0.001],
+                "def_current_state": [True],
+                "def_current_power": [1000],
+                "operating_hours_of_each_deferrable_load": [0],
+                "start_timesteps_of_each_deferrable_load": [0],
+                "end_timesteps_of_each_deferrable_load": [0],
+            },
+            plant_overrides={
+                "battery_nominal_energy_capacity": 10000,
+                "battery_charge_power_max": 1000,
+                "battery_discharge_power_max": 1000,
+                "battery_charge_efficiency": 1.0,
+                "battery_discharge_efficiency": 1.0,
+                "battery_minimum_state_of_charge": 0.1,
+                "battery_maximum_state_of_charge": 0.9,
+                "maximum_power_from_grid": 0,
+            },
+        )
+        index = pd.date_range("2026-11-01", periods=N, freq="30min", tz="Europe/Brussels")
+        df_input = pd.DataFrame(
+            {"unit_load_cost": [0.05] * N, "unit_prod_price": [0.01] * N},
+            index=index,
+        )
+        res = opt.perform_naive_mpc_optim(
+            df_input,
+            pd.Series([1000.0, 1000.0] + [0.0] * (N - 2), index=index),
+            pd.Series([0.0] * N, index=index),
+            N,
+            soc_init=0.05,
+            soc_final=0.05,
+            def_total_hours=[0],
+            def_total_timestep=[2],
+            def_start_timestep=[0],
+            def_end_timestep=[0],
+        )
+
+        self.assertEqual(opt.optim_status, "Optimal")
+        self.assertEqual(opt.param_soc_low_required[0].value, 0.0)
+        np.testing.assert_allclose(res["P_deferrable0"].to_numpy()[:2], [1000.0, 1000.0], atol=1e-3)
 
     def test_individually_unreachable_battery_does_not_consume_shared_pv(self):
         """A gap that cannot fit the PV budget is excluded before allocation."""
