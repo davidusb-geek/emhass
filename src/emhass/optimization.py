@@ -2672,6 +2672,18 @@ class Optimization:
             low = max(low - drop_max, floor_wh)
         return reach
 
+    def _no_grid_grouped_deferrable_loads(self) -> set[int]:
+        """Return deferrable loads that consume a shared group power cap."""
+        grouped_loads = set()
+        for group in self.optim_conf.get("deferrable_load_groups") or []:
+            if group.get("max_power") is None:
+                continue
+            for name in group.get("names") or []:
+                kind, index = utils.parse_deferrable_group_member(name)
+                if kind == "deferrable":
+                    grouped_loads.add(index)
+        return grouped_loads
+
     def _no_grid_sequence_load_options(
         self,
         def_start_timestep: list,
@@ -2690,10 +2702,11 @@ class Optimization:
         nominal_powers = self.optim_conf.get("nominal_power_of_deferrable_loads", [])
         max_costs = self.optim_conf.get("deferrable_load_max_cost") or []
         is_electric_loads = self.optim_conf.get("is_electric_load") or []
+        grouped_loads = self._no_grid_grouped_deferrable_loads()
         for k, power in enumerate(nominal_powers):
             if not isinstance(power, list):
                 continue
-            if k < len(is_electric_loads) and not is_electric_loads[k]:
+            if k < len(is_electric_loads) and not is_electric_loads[k] and k not in grouped_loads:
                 continue
             running = bool(self.param_def_current_state[k].value)
             if not running and k < len(max_costs) and max_costs[k] > 0:
@@ -2760,10 +2773,20 @@ class Optimization:
         minimum_on_times = self.optim_conf.get("def_minimum_on_time") or []
         minimum_off_times = self.optim_conf.get("def_minimum_off_time") or []
         is_electric_loads = self.optim_conf.get("is_electric_load") or []
+        grouped_loads = self._no_grid_grouped_deferrable_loads()
         min_powers = getattr(self, "_min_power_of_deferrable_loads", None)
         if min_powers is None:
             min_powers = self.optim_conf.get("minimum_power_of_deferrable_loads") or []
         configs = self.optim_conf.get("def_load_config") or []
+
+        for group in self.optim_conf.get("deferrable_load_groups") or []:
+            if group.get("mutual_exclusion") and any(
+                utils.parse_deferrable_group_member(name)[0] == "deferrable"
+                for name in group.get("names") or []
+            ):
+                # The recovery LP does not model the group's at-most-one-on
+                # binaries. Let dispatch decide whether recovery can coexist.
+                return None
 
         for k, nominal_power in enumerate(nominal_powers):
             if isinstance(nominal_power, list) or k >= len(self.param_current_operating_timesteps):
@@ -2774,10 +2797,10 @@ class Optimization:
                 or "thermal_battery" in load_config
                 or k in self.param_thermal
             ):
-                if k >= len(is_electric_loads) or is_electric_loads[k]:
+                if k >= len(is_electric_loads) or is_electric_loads[k] or k in grouped_loads:
                     return None
                 continue
-            if k < len(is_electric_loads) and not is_electric_loads[k]:
+            if k < len(is_electric_loads) and not is_electric_loads[k] and k not in grouped_loads:
                 continue
             running = bool(self.param_def_current_state[k].value)
 
@@ -2823,10 +2846,16 @@ class Optimization:
             # reported current state is on. Keep only power forced by current-power
             # input; a remaining minimum-on constraint makes this estimate
             # inconclusive below.
-            if k < len(max_costs) and max_costs[k] > 0 and pinned_power is None:
-                has_requirement = False
-                required_steps = 0
-                target_energy = 0.0
+            if k < len(max_costs) and max_costs[k] > 0:
+                if pinned_power is None:
+                    has_requirement = False
+                    required_steps = 0
+                    target_energy = 0.0
+                elif not semi_cont:
+                    # A continuous max-cost load can satisfy the current power pin
+                    # without being marked scheduled, so its remaining target is
+                    # not mandatory in this auxiliary recovery model.
+                    return None
 
             if has_requirement:
                 required_steps = max(0, required_steps - elapsed)
@@ -2959,6 +2988,11 @@ class Optimization:
             return max(0.01, deadline - time.perf_counter())
 
         sequence_load_options = sequence_load_options or []
+        is_electric_loads = self.optim_conf.get("is_electric_load") or []
+
+        def is_electric_deferrable_load(index: int) -> bool:
+            return index >= len(is_electric_loads) or bool(is_electric_loads[index])
+
         exact_shared_inverter_bus = shared_inverter_paths is not None
         n_charge_vars = n_batteries * n_steps
         n_slack_vars = n_batteries
@@ -3184,8 +3218,8 @@ class Optimization:
         pv_available = np.maximum(np.asarray(pv_power[:n_steps], dtype=float), 0.0)
         load_power = np.maximum(np.asarray(self.param_load_forecast.value, dtype=float), 0.0)
         fixed_sequence_load = np.zeros(n_steps)
-        for _load_index, options in sequence_load_options:
-            if len(options) == 1:
+        for load_index, options in sequence_load_options:
+            if is_electric_deferrable_load(load_index) and len(options) == 1:
                 fixed_sequence_load += options[0]
         grid_import_limit = np.zeros(n_steps)
         inverter_dc_efficiency = 1.0
@@ -3259,12 +3293,15 @@ class Optimization:
                 pv_row[support_charge_start + j * n_steps + t] = 1.0
             if not joint_load_balance and not exact_shared_inverter_bus:
                 for load_index, options in sequence_load_options:
+                    if not is_electric_deferrable_load(load_index):
+                        continue
                     indices = sequence_var_indices.get(load_index)
                     if indices is not None:
                         for index, option in zip(indices, options, strict=True):
                             pv_row[index] = float(option[t] * self.time_step)
-                for load_index in range(len(scalar_load_requirements)):
-                    pv_row[scalar_load_start + load_index * n_steps + t] = 1.0
+                for load_index, (deferrable_index, *_rest) in enumerate(scalar_load_requirements):
+                    if is_electric_deferrable_load(deferrable_index):
+                        pv_row[scalar_load_start + load_index * n_steps + t] = 1.0
             add_row(
                 pv_row,
                 float(
@@ -3436,12 +3473,15 @@ class Optimization:
                 for j in range(len(support_batteries)):
                     coefficients[support_charge_start + j * n_steps + t] = 1.0
                 for load_index, options in sequence_load_options:
+                    if not is_electric_deferrable_load(load_index):
+                        continue
                     indices = sequence_var_indices.get(load_index)
                     if indices is not None:
                         for index, option in zip(indices, options, strict=True):
                             coefficients[index] = float(option[t] * self.time_step)
-                for load_index in range(len(scalar_load_requirements)):
-                    coefficients[scalar_load_start + load_index * n_steps + t] = 1.0
+                for load_index, (deferrable_index, *_rest) in enumerate(scalar_load_requirements):
+                    if is_electric_deferrable_load(deferrable_index):
+                        coefficients[scalar_load_start + load_index * n_steps + t] = 1.0
                 for j in range(len(support_batteries)):
                     coefficients[support_start + j * n_steps + t] = -1.0
                 coefficients[grid_start + t] = -1.0
@@ -3469,13 +3509,17 @@ class Optimization:
                         **{
                             index: float(option[t] * self.time_step)
                             for load_index, options in sequence_load_options
+                            if is_electric_deferrable_load(load_index)
                             for indices in [sequence_var_indices.get(load_index)]
                             if indices is not None
                             for index, option in zip(indices, options, strict=True)
                         },
                         **{
                             scalar_load_start + load_index * n_steps + t: 1.0
-                            for load_index in range(len(scalar_load_requirements))
+                            for load_index, (deferrable_index, *_rest) in enumerate(
+                                scalar_load_requirements
+                            )
+                            if is_electric_deferrable_load(deferrable_index)
                         },
                     },
                     -float((load_power[t] + fixed_sequence_load[t]) * self.time_step),
@@ -3514,9 +3558,12 @@ class Optimization:
             for t in range(n_steps):
                 ac_output_row = {}
                 ac_load_row = {grid_start + t: -1.0}
-                for load_index in range(len(scalar_load_requirements)):
-                    ac_load_row[scalar_load_start + load_index * n_steps + t] = 1.0
+                for load_index, (deferrable_index, *_rest) in enumerate(scalar_load_requirements):
+                    if is_electric_deferrable_load(deferrable_index):
+                        ac_load_row[scalar_load_start + load_index * n_steps + t] = 1.0
                 for load_index, options in sequence_load_options:
+                    if not is_electric_deferrable_load(load_index):
+                        continue
                     indices = sequence_var_indices.get(load_index)
                     if indices is not None:
                         for index, option in zip(indices, options, strict=True):
@@ -3910,7 +3957,8 @@ class Optimization:
             cap = float(batt_conf["cap"][k])
             init_wh = float(soc_init[k]) * cap
             state_bounds.append((init_wh, init_wh))
-            state_bounds.extend((0.0, cap) for _ in range(n_steps))
+            max_wh = float(batt_conf["soc_max"][k]) * cap
+            state_bounds.extend((0.0, max_wh) for _ in range(n_steps))
         bounds.extend(state_bounds)
         support_state_bounds = []
         for _j, k in enumerate(support_batteries):
@@ -12809,9 +12857,9 @@ class Optimization:
                 for k in accepted_relaxation:
                     self.logger.warning(
                         f"Battery {k}: the main optimization is infeasible with its "
-                        "below-minimum SOC recovery requirement and a mandatory scalar "
-                        "load whose scheduling constraints are not represented by the "
-                        "recovery estimate; retrying without that minimum-SOC requirement."
+                        "below-minimum SOC recovery requirement and scheduling constraints "
+                        "the recovery estimate cannot represent; retrying without that "
+                        "minimum-SOC requirement."
                     )
 
         # DP COP refinement. Self-triggering - corrects and re-solves only the
