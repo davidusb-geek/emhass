@@ -1,5 +1,36 @@
 # Installation Methods
 
+## CPU requirements for the app and Docker
+
+The published images support `amd64` (x86-64) and `aarch64` (ARM64).
+For the standard AMD64 image, the CPU exposed to the container must support at
+least x86-64-v2. NumPy 2.4 raised its default CPU baseline to this level
+(see the [NumPy 2.4 release notes](https://numpy.org/doc/2.4/release/2.4.0-notes.html#modulate-dispatched-x86-cpu-features)).
+This is a minimum CPU feature requirement, not a guarantee that every binary
+dependency will run on every CPU. The x86 requirement does not apply to ARM64.
+
+### NumPy fails to import on a virtual machine
+
+If the app or container fails to start with
+`NumPy was built with baseline optimizations: (X86_V2) but your machine doesn't support: (X86_V2)`,
+check the CPU features exposed inside the guest rather than just the physical CPU.
+The Proxmox `kvm64` CPU model can hide the required features, even on compatible hardware.
+
+1. Shut down the Home Assistant (or other Docker host) VM.
+2. In Proxmox, open the VM's **Hardware → Processors → Edit** settings.
+   Set the CPU type to either:
+   - `x86-64-v2-AES`, if the physical CPU supports this model. This is preferable
+     for migration between compatible hosts; all destination hosts must support the
+     selected features. AES is an additional feature of this model, not a NumPy requirement.
+   - `host`, to pass through the physical CPU features. This is useful for a
+     single-host deployment, but can limit migration to a different CPU.
+3. Start the VM again and restart the EMHASS app or container. Check the startup logs.
+
+These workarounds were confirmed in [issue #1358](https://github.com/davidusb-geek/emhass/issues/1358).
+They cannot supply missing CPU features on genuinely incompatible physical
+hardware. Use a compatible host rather than downgrading individual dependencies
+inside the published container.
+
 ## Method 1) The EMHASS app for Home Assistant OS and supervised users
 
 For Home Assistant OS and HA Supervised users, A [EMHASS app repository](https://github.com/davidusb-geek/emhass-add-on) has been developed to allow the EMHASS Docker container to run as a [Home Assistant app](https://www.home-assistant.io/addons/). The app is more user-friendly as the Home Assistant secrets (URL and API key) are automatically placed inside of the EMHASS container, and web server port *(default 5000)* is already opened.
