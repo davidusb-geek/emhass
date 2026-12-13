@@ -4561,7 +4561,7 @@ def test_a_commit_names_its_plan_and_follows_its_stamp_even_if_its_record_fails(
     plan_store.record(data_path, [], "2026-11-21T10:00:00Z", "1.0")
     seen = {}
 
-    async def publishing(conf, params, res, logger, on_recorded=None, origin=None):
+    async def publishing(conf, params, res, logger, on_recorded=None, origin=None, row_at=None):
         seen["origin"] = origin
         plan_store.record(data_path, [], "2026-11-21T10:05:00Z", "1.0", origin=origin)
         on_recorded(plan_store.stamp(plan_store.read(data_path)))
