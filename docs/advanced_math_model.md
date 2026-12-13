@@ -626,3 +626,16 @@ and Fabio Polonara. Multi-apartment residential microgrid with electrical and th
 residential microgrids. Electric Power Systems Research, 146:371–382, May 2017.
 
 - R. Bourbon, S.U. Ngueveu, X. Roboam, B. Sareni, C. Turpin, and D. Hernandez-Torres. Energy management optimization of a smart wind power plant comparing heuristic and linear programming methods. Mathematics and Computers in Simulation, 158:418–431, April 2019.
+
+## Opt-in shortened first MPC timestep
+
+Let the native step be $h$ hours and the effective instant be $e$ hours after
+the first native boundary. Use $h_0=h-e$, with $h_t=h$ for all later steps.
+Power balance and instantaneous power limits retain W units. Energy terms in
+the objective, SOC transitions and standard deferrable energy constraints use
+$P_t h_t$ (Wh), rather than scaling the power itself. For an active native
+capacity measurement interval, the first native import average is
+$(e P_{elapsed} + h_0 P_{grid,0}^{+})/h$. Combine this with completed native
+history and future native import averages using the existing tariff interval
+aggregation. The capacity rate remains a charge on peak kW, not kWh.
+See [passing data](passing_data.md#shortened-first-timestep-mpc) for scope.

@@ -2949,3 +2949,69 @@ def test_a_boolean_is_not_a_per_load_number(web, key, value):
     assert code == 400, reply
     assert utils.load_numbers_text(key) in reply
     assert web.files() == before
+
+
+def test_shortened_step_runtime_contract():
+    now = datetime(2026, 2, 1, 12, 0, 30, tzinfo=UTC)
+    payload = {
+        "time_zone": "UTC",
+        "optimization_time_step": 5,
+        "prediction_horizon": 6,
+        "first_time_step_effective_time": "2026-02-01T12:01:00Z",
+        "first_time_step_elapsed_import": 2000,
+    }
+    with patch.object(utils, "_get_now", return_value=now):
+        params, *_ = _treat(payload, "naive-mpc-optim")
+        passed = orjson.loads(params)["passed_data"]
+        assert passed["first_time_step_effective_time"] == payload["first_time_step_effective_time"]
+        assert passed["first_time_step_elapsed_import"] == 2000
+        assert passed["forecast_start"].startswith("2026-02-01T12:00:00")
+        with pytest.raises(utils.RuntimeParamError):
+            _treat(payload, "dayahead-optim")
+        with pytest.raises(utils.RuntimeParamError):
+            _treat(
+                {**payload, "first_time_step_effective_time": "2026-02-01T12:00:05Z"},
+                "naive-mpc-optim",
+            )
+        with pytest.raises(utils.RuntimeParamError):
+            _treat({**payload, "publish_prefix": "test"}, "naive-mpc-optim")
+
+
+def test_shortened_step_runtime_solve(tmp_path):
+    import shutil
+
+    import time_machine
+
+    data = tmp_path / "data"
+    shutil.copytree(TEST_ROOT / "data", data)
+    conf = {**CONF, "data_path": data}
+    params_json = _params_json_with_secrets(
+        set_use_battery=False, number_of_deferrable_loads=0, method_ts_round="first"
+    )
+    runtime = {
+        "time_zone": "UTC",
+        "optimization_time_step": 30,
+        "prediction_horizon": 10,
+        "first_time_step_effective_time": "2026-02-01T12:01:00Z",
+        "pv_power_forecast": [0.0] * 10,
+        "load_power_forecast": [500.0] * 10,
+        "load_cost_forecast": [0.2] * 10,
+        "prod_price_forecast": [0.1] * 10,
+    }
+    now = datetime(2026, 2, 1, 12, 0, 30, tzinfo=UTC)
+    with time_machine.travel(now, tick=False):
+        idd = asyncio.run(
+            command_line.set_input_data_dict(
+                conf,
+                "profit",
+                params_json,
+                orjson.dumps(runtime).decode(),
+                "naive-mpc-optim",
+                logger,
+                get_data_from_file=True,
+            )
+        )
+        result = asyncio.run(command_line.naive_mpc_optim(idd, logger, save_data_to_file=False))
+    assert result["optim_status"].iloc[0] == "Optimal"
+    assert result["step_duration_seconds"].iloc[0] == pytest.approx(1740)
+    assert result["P_grid_pos"].iloc[0] == pytest.approx(500)

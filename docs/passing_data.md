@@ -856,3 +856,50 @@ Secret Parameters such as: `solcast_api_key`, `solcast_rooftop_id` and `solar_fo
 
 Secret Parameters such as: `time_zone`, `lon`, `lat` and `alt` are also automatically passed in via the Home Assistants `Supervisor API`. _(Values set in the Home Assistants config/general page)_  
 _Note: Local currency could also be obtained via the Home Assistant environment, however as of writing, this functionality has not yet been developed._
+
+## Shortened first timestep (MPC)
+
+For an intra-step replan, optionally supply these **runtime-only** parameters to
+`naive-mpc-optim` (also via its dry-run endpoint):
+
+| Parameter | Type | Meaning |
+| --- | --- | --- |
+| `first_time_step_effective_time` | ISO 8601 string with UTC offset | Expected actuation instant, strictly inside the first native step and not earlier than the request clock. |
+| `first_time_step_elapsed_import` | non-negative finite number, W | Average positive grid import from the first native step start to the effective instant; required with a positive capacity charge. |
+
+Set `method_ts_round` to `first` to retain the active native step. The original timestamp
+grid, forecast length and power limits are unchanged. The first step ends at its original
+boundary; all subsequent steps retain their configured duration. Omitting both parameters
+preserves the ordinary calculation. This is not a saved configuration setting.
+
+Example: for an active 12:00–12:05 UTC step, request before 12:01 UTC, with
+`first_time_step_effective_time: "2026-02-01T12:01:00Z"`, and
+`first_time_step_elapsed_import: 2000` if the elapsed minute averages 2 kW import.
+A planned 6 kW import over the remaining four minutes gives 5.2 kW average over
+the complete native step. With an earlier completed native step at 4 kW within a
+two-step demand interval, the resulting interval average is 4.6 kW.
+Use the existing capacity history parameter for **completed** native steps only;
+do not include the elapsed fraction a second time. The caller must provide correctly
+aligned history, including the correct phase of each measurement interval.
+
+The caller supplies forecasts for the remaining fraction (physical average power
+in W and applicable prices), projects `soc_init` to the effective instant, and supplies
+remaining deferrable energy requirements in equivalent nominal-power hours. Forecast
+arrays and windows keep the native grid indices. The horizon covers
+`prediction_horizon * optimization_time_step` minus the elapsed prefix.
+The caller is responsible for credible projections, clock alignment, verifying a
+successful plan before the effective instant, and applying it at that instant.
+An optimization finishing after the requested instant is refused; retry with a
+new valid effective instant rather than treating a stale plan as current.
+
+The initial scope is the CVXPY single-battery/single-inverter model (or no battery),
+standard continuous and semi-continuous deferrables, and native single- or
+multi-component capacity charges. Thermal and sequence loads, coordinated solvers,
+multiple batteries/inverters, out-of-band SOC recovery, intermediate SOC targets,
+SOC floors, battery/deferrable availability, minimum deferrable power, battery-first
+priority, dynamic/stress and advanced deferrable operating constraints are not
+qualified and are refused when detected. Saved entity publishing, prefixed publishing
+and continual publishing are not supported with this option. A fresh optimizer is
+used for each shortened solve. See [plan output](plan_output_schema.md) for the
+optional metadata and [publishing](publish_data.md) for timing. Omitting the option
+does not impose these restrictions on ordinary MPC.

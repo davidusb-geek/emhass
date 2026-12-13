@@ -76,3 +76,7 @@ So that no caller gets a live run it did not ask for, and no caller believes som
 
 - `dry_run` as a runtime parameter of `/action/<action>`, or of the command line, unless it is `false`: 400, and nothing runs. Older releases ignore the parameter and run live, so use the dry-run URL. A `dry_run` left in the saved configuration is ignored: only the dry-run URL makes a dry run.
 - On the dry-run URL: an action without a dry run; `dry_run` set to anything but `true`; `entity_save` or `weather_forecast_cache` set to true (they ask for a write); a body that is not a JSON object (`null` included; an empty body is fine). Each gives 400, and nothing runs. `weather_forecast_cache_only` is allowed: it only reads.
+
+## Shortened first-step what-if
+
+The naive-MPC dry run accepts the same [shortened-step runtime parameters](passing_data.md#shortened-first-timestep-mpc) and returns optional plan timing metadata without publishing or saving. The effective instant and deadline checks still apply.

@@ -1,0 +1,113 @@
+"""Analytical shortened-step tests: power is unchanged, energy is time-weighted."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from emhass import utils
+from tests.test_capacity_charge_multi_component import build_optimization, make_scenario
+
+
+@pytest.fixture
+def first_step(monkeypatch):
+    start = pd.Timestamp("2026-02-01", tz="Europe/Tallinn")
+    monkeypatch.setattr(utils, "_get_now", lambda: start + pd.Timedelta(seconds=30))
+    return (start + pd.Timedelta(minutes=1)).isoformat()
+
+
+def solve(opt, effective=None, elapsed=None, load=None, **kwargs):
+    pv, load, data = make_scenario(load if load is not None else [6000, 0, 0, 0, 0, 0], 0.30, 0.05)
+    return opt.perform_naive_mpc_optim(
+        data,
+        pv,
+        load,
+        len(data),
+        first_time_step_effective_time=effective,
+        first_time_step_elapsed_import=elapsed,
+        **kwargs,
+    )
+
+
+def test_energy_cost_and_ordinary_parity(first_step):
+    opt = build_optimization()
+    normal = solve(opt)
+    shortened = solve(opt, first_step)
+    assert shortened["optim_status"].iloc[0] == "Optimal"
+    assert shortened["P_grid_pos"].iloc[0] == pytest.approx(6000)
+    assert shortened["cost_profit"].iloc[0] == pytest.approx(-0.12)
+    assert shortened["step_duration_seconds"].tolist() == pytest.approx(
+        [240, 300, 300, 300, 300, 300]
+    )
+    assert pd.Timestamp(shortened["step_effective_start"].iloc[0]) == pd.Timestamp(first_step)
+    assert shortened.index.equals(normal.index)
+    assert normal["cost_profit"].iloc[0] == pytest.approx(-0.15)
+    pd.testing.assert_frame_equal(normal, solve(opt))
+
+
+@pytest.mark.parametrize(
+    "rate,interval,history,expected",
+    [
+        (2.0, 1, None, 5200),
+        (2.0, 2, [4000], 4600),
+        ([2.0, 3.0], [1, 2], [None, [4000]], [5200, 4600]),
+    ],
+)
+def test_capacity_elapsed_import(first_step, rate, interval, history, expected):
+    opt = build_optimization(
+        {"capacity_cost_per_kw": rate, "capacity_charge_interval_timesteps": interval}
+    )
+    res = solve(opt, first_step, 2000, capacity_charge_current_interval_history=history)
+    assert res["optim_status"].iloc[0] == "Optimal"
+    if isinstance(rate, list):
+        assert [v.value for v in opt.vars["peak_import_k"]] == pytest.approx(expected)
+    else:
+        assert opt.vars["peak_import"].value == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("semi", [False, True])
+def test_deferrable_remaining_energy(first_step, semi):
+    opt = build_optimization(
+        {
+            "number_of_deferrable_loads": 1,
+            "nominal_power_of_deferrable_loads": [3000],
+            "treat_deferrable_load_as_semi_cont": [semi],
+            "set_deferrable_load_single_constant": [False],
+            "set_deferrable_startup_penalty": [0],
+            "operating_hours_of_each_deferrable_load": [4 / 60],
+            "start_timesteps_of_each_deferrable_load": [0],
+            "end_timesteps_of_each_deferrable_load": [1],
+        }
+    )
+    res = solve(opt, first_step, load=[0] * 6)
+    assert res["optim_status"].iloc[0] == "Optimal"
+    assert res["P_deferrable0"].iloc[0] == pytest.approx(3000)
+    assert np.dot(res["P_deferrable0"], res["step_duration_seconds"]) / 3600 == pytest.approx(200)
+
+
+def test_battery_soc(first_step):
+    opt = build_optimization(
+        {"set_use_battery": True, "set_nodischarge_to_grid": False},
+        {"battery_discharge_power_max": 6000, "battery_charge_power_max": 6000},
+    )
+    res = solve(opt, first_step, soc_init=0.6, soc_final=0.6)
+    assert res["optim_status"].iloc[0] == "Optimal"
+    np.testing.assert_allclose(
+        res["SOC_opt"],
+        0.6 - np.cumsum(res["P_batt"] * res["step_duration_seconds"] / 3600) / 10000,
+        atol=1e-8,
+    )
+    assert np.max(np.abs(res["P_batt"])) <= 6000 + 1e-4
+
+
+def test_invalid_timestamp(first_step):
+    opt = build_optimization()
+    with pytest.raises(utils.RuntimeParamError):
+        solve(opt, "2026-02-01T00:01:00")
+    with pytest.raises(utils.RuntimeParamError):
+        solve(opt, elapsed=0)
+
+
+def test_unsupported_feature(first_step):
+    opt = build_optimization({"set_battery_dynamic": True})
+    with pytest.raises(utils.RuntimeParamError, match="set_battery_dynamic"):
+        solve(opt, first_step)

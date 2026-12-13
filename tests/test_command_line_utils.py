@@ -3101,7 +3101,7 @@ class TestSchemaVersion(unittest.IsolatedAsyncioTestCase):
     def test_constant_value(self):
         from emhass.command_line import EMHASS_SCHEMA_VERSION
 
-        self.assertEqual(EMHASS_SCHEMA_VERSION, "1.1")
+        self.assertEqual(EMHASS_SCHEMA_VERSION, "1.2")
 
     async def test_publish_data_attaches_schema_version_on_saved_entities_path(self):
         from emhass.command_line import EMHASS_SCHEMA_VERSION
@@ -3139,6 +3139,23 @@ class TestPublishInfeasibleGuard(unittest.IsolatedAsyncioTestCase):
         ):
             result = await publish_data({}, logger, opt_res_latest=infeasible_res)
         self.assertIsNone(result)
+
+    async def test_shortened_plan_not_published_outside_effective_horizon(self):
+        idx = pd.date_range("2026-02-01T12:00:00Z", periods=2, freq="5min")
+        plan = pd.DataFrame(
+            {
+                "P_Load": [500, 600],
+                "step_duration_seconds": [240, 300],
+                "step_effective_start": [idx[0] + pd.Timedelta(minutes=1), idx[1]],
+            },
+            index=idx,
+        )
+        for now in (idx[0], idx[-1] + pd.Timedelta(minutes=5)):
+            with (
+                patch("emhass.command_line._get_params", return_value={"passed_data": {}}),
+                patch("emhass.utils._get_now", return_value=now),
+            ):
+                self.assertIsNone(await publish_data({}, logger, opt_res_latest=plan))
 
 
 class TestOptimizationCache(unittest.TestCase):

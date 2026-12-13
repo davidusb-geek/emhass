@@ -56,7 +56,7 @@ SHIPPED_RESULTS_TEXT = (
 default_pkl_suffix = "_mlf.pkl"
 default_metadata_json = "metadata.json"
 test_df_literal = "test_df_final.pkl"
-EMHASS_SCHEMA_VERSION = "1.1"
+EMHASS_SCHEMA_VERSION = "1.2"
 
 
 def is_dry_run(input_data_dict: dict) -> bool:
@@ -2889,7 +2889,8 @@ async def _set_input_data_dict(
             # run when shared tanks are present so the live tank state and
             # forecast are honored. (A future optimization could parameterize
             # these like thermal_battery to restore warm-starting.)
-            use_optim_cache = not optim_conf.get("shared_thermal_tanks")
+            shortened_step = params["passed_data"].get("first_time_step_effective_time") is not None
+            use_optim_cache = not optim_conf.get("shared_thermal_tanks") and not shortened_step
             opt = (
                 _built(
                     logger,
@@ -2906,7 +2907,9 @@ async def _set_input_data_dict(
             )
             if opt is None:
                 # Cache miss (or cache bypassed) - create new Optimization object
-                if not use_optim_cache:
+                if shortened_step:
+                    logger.debug("OptimizationCache bypassed for shortened first timestep")
+                elif not use_optim_cache:
                     logger.debug(
                         "OptimizationCache bypassed: shared_thermal_tanks present; "
                         "rebuilding so MPC tank-temperature feedback is honored (#970)"
@@ -3540,6 +3543,17 @@ async def naive_mpc_optim(
     def_end_timestep = input_data_dict["params"]["optim_conf"].get(
         "end_timesteps_of_each_deferrable_load"
     )
+    first_time_step_effective_time = input_data_dict["params"]["passed_data"].get(
+        "first_time_step_effective_time"
+    )
+    first_step_kwargs = {}
+    if first_time_step_effective_time is not None:
+        first_step_kwargs = {
+            "first_time_step_effective_time": first_time_step_effective_time,
+            "first_time_step_elapsed_import": input_data_dict["params"]["passed_data"].get(
+                "first_time_step_elapsed_import"
+            ),
+        }
     with stage_timer(input_data_dict["stage_times"], "optim_solve", logger):
         opt = input_data_dict["opt"]
         lock = getattr(opt, "_solve_lock", None)
@@ -3571,6 +3585,7 @@ async def naive_mpc_optim(
                     pv_plant_inverters=input_data_dict.get("pv_plant_inverters"),
                     battery_discharge_availability=battery_discharge_availability,
                     soc_floor=soc_floor,
+                    **first_step_kwargs,
                 )
         else:
             opt_res_naive_mpc = opt.perform_naive_mpc_optim(
@@ -3598,6 +3613,12 @@ async def naive_mpc_optim(
                 pv_plant_inverters=input_data_dict.get("pv_plant_inverters"),
                 battery_discharge_availability=battery_discharge_availability,
                 soc_floor=soc_floor,
+                **first_step_kwargs,
+            )
+    if first_time_step_effective_time is not None:
+        if pd.Timestamp(utils._get_now()) > pd.Timestamp(first_time_step_effective_time):
+            raise utils.RuntimeParamError(
+                "Shortened first timestep effective time passed before optimization completed"
             )
     # Save CSV file for publish_data
     if save_data_to_file:
@@ -5158,7 +5179,23 @@ async def _publish_data(
         )
         return None
     # Determine Closest Index
-    idx_closest = _get_closest_index(input_data_dict["retrieve_hass_conf"], opt_res_latest.index)
+    if "step_effective_start" in opt_res_latest:
+        now = pd.Timestamp(utils._get_now())
+        effective = pd.DatetimeIndex(
+            pd.to_datetime(opt_res_latest["step_effective_start"], utc=True)
+        )
+        idx_closest = effective.get_indexer([now], method="ffill")[0]
+        if idx_closest < 0 or now >= effective[-1] + pd.Timedelta(
+            seconds=float(opt_res_latest["step_duration_seconds"].iloc[-1])
+        ):
+            logger.error(
+                "Shortened first-step plan is not effective at this time; nothing published"
+            )
+            return None
+    else:
+        idx_closest = _get_closest_index(
+            input_data_dict["retrieve_hass_conf"], opt_res_latest.index
+        )
     # Create Context
     common_kwargs = {
         "publish_prefix": publish_prefix,

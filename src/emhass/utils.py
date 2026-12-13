@@ -299,6 +299,27 @@ def forecast_starts_near(
     }
 
 
+def validate_first_step_effective_time(value, start, freq, now):
+    """Return the effective instant, strictly inside the active grid step."""
+    message = "first_time_step_effective_time must be a timezone-aware ISO 8601 timestamp inside the active first step and not in the past"
+    if not isinstance(value, str) or len(value) > 64:
+        raise RuntimeParamError(message)
+    try:
+        effective = pd.Timestamp(datetime.fromisoformat(value))
+        start = pd.Timestamp(start)
+        now = pd.Timestamp(now)
+        if (
+            effective.tzinfo is None
+            or start.tzinfo is None
+            or not start < effective < start + freq
+            or not start <= now <= effective
+        ):
+            raise ValueError(message)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RuntimeParamError(message) from exc
+    return effective
+
+
 def get_forecast_start(
     now: pd.Timestamp | datetime,
     freq: pd.Timedelta,
@@ -3327,6 +3348,33 @@ async def treat_runtimeparams(
             now=request_now,
         )
         params["passed_data"]["forecast_start"] = forecast_dates[0]
+        effective = runtimeparams.get("first_time_step_effective_time")
+        elapsed_import = runtimeparams.get("first_time_step_elapsed_import")
+        if effective is not None or elapsed_import is not None:
+            if set_type != "naive-mpc-optim":
+                raise RuntimeParamError(
+                    "Shortened first timestep is only available for naive-mpc-optim"
+                )
+            if effective is None:
+                raise RuntimeParamError(
+                    "first_time_step_elapsed_import requires first_time_step_effective_time"
+                )
+            validate_first_step_effective_time(
+                effective,
+                forecast_dates[0],
+                pd.Timedelta(minutes=optimization_time_step),
+                request_now,
+            )
+            if (
+                params["retrieve_hass_conf"].get("continual_publish")
+                or runtimeparams.get("entity_save")
+                or runtimeparams.get("publish_prefix")
+            ):
+                raise RuntimeParamError(
+                    "Shortened first timestep does not yet support continual_publish, entity_save or publish_prefix"
+                )
+            params["passed_data"]["first_time_step_effective_time"] = effective
+            params["passed_data"]["first_time_step_elapsed_import"] = elapsed_import
 
         # Add runtime exclusive (not in config) parameters to params
         # regressor-model-fit

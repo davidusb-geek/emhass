@@ -126,3 +126,7 @@ The plan-cycle behavior with a 30-minute re-run cadence and a 24 h horizon: at m
 - How-to: [EV walkthrough](ev.md)
 - Explanation: [Good Practices](good_practices.md)
 - Explanation: [Advanced math model](../advanced_math_model.md)
+
+## Optional intra-step replanning
+
+The ordinary MPC examples use equal-length steps. To keep the native grid but execute only the remaining portion of the first step, follow the [runtime contract](../passing_data.md#shortened-first-timestep-mpc). Keep the same number of forecast rows and update the remaining first-row forecasts, effective-instant SOC and remaining load energy. Do not interpret the first power row as a full-step energy quantity.

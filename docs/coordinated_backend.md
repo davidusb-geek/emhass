@@ -168,3 +168,7 @@ python scripts/federated_benchmark.py
 ## How it works
 
 Each participant answers one question: its cheapest plan when its energy is charged at a given price. The coordinator (Dantzig-Wolfe decomposition) asks every participant at the current meter price, combines the plans they offer in a small linear programme that holds the meter (tariff, grid limits), and updates the price until the plans stop improving. A participant whose devices are on/off is then fixed to one plan, and the others re-plan around it. The code is in `src/emhass/coordinator/`.
+
+## Shortened first timestep
+
+The optional [shortened first-step MPC](passing_data.md#shortened-first-timestep-mpc) is currently limited to CVXPY; coordinated backends are not qualified for this option.

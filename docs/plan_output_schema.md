@@ -13,7 +13,7 @@ Every result DataFrame carries the schema version as a pandas attribute:
 ```python
 result = await publish_data(...)
 result.attrs["emhass_schema_version"]
-# "1.1"
+# "1.2"
 ```
 
 The version string is also exposed as a module-level constant:
@@ -196,4 +196,18 @@ DataFrame to the published columns before returning.
 | Version | Date | Change |
 |---------|------|--------|
 | 1.0 | 2026-05-10 | Initial published schema. Sign conventions derived from `src/emhass/optimization.py` with inline citations. |
+| 1.2 | Unreleased | Optional shortened first-step duration and effective-start metadata. No existing column changed. |
 | 1.1 | 2026-11-06 | Added the optional `P_PV_plant{j}` columns (only with two or more PV plants). Documented the `P_batt_{k}` and `SOC_opt_{k}` columns that appear with more than one battery. Added the per-inverter columns `P_PV_{i}`, `P_PV_curtailment_{i}`, `P_hybrid_inverter_{i}` and `inv_stress_cost_{i}` (only with more than one inverter). Added `P_PV_spill_{i}` (only for a hybrid inverter with curtailment off, above one inverter). Above one inverter, a PV-only inverter with curtailment off has its `P_PV_{i}` (and so `P_PV`) clipped, and the `P_PV_plant{j}` columns then no longer always add up to `P_PV`. Added the per-inverter Home Assistant sensors for these columns (`sensor.p_pv_forecast_inverter{i}` and the others listed above). With more than one inverter the battery power and SOC sensors have an `inverter` attribute. No existing column changed. |
+
+## Optional shortened-step timing metadata (1.2)
+
+These columns appear only for a successful shortened-first-step plan; ordinary
+plans retain their existing columns. All power outputs remain in W.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `step_duration_seconds` | number | Duration represented by the row, in seconds. First row is shortened, subsequent rows are native duration. |
+| `step_effective_start` | timezone-aware timestamp | Instant at which the row becomes effective; the JSON API serializes in UTC. First row differs from its native `timestamp`; all later rows match. |
+
+Integrate power with the duration column when present. The original row timestamp
+remains the grid key. Neither column creates a Home Assistant control sensor.

@@ -181,3 +181,7 @@ Alternatively, you can choose to publish all the saved files .json files with `p
 curl -H "Authorization: Bearer $EMHASS_API_TOKEN" -i -H 'Content-Type:application/json' -X POST -d '{"publish_prefix":"all"}'  http://localhost:5000/action/publish-data
 ```
 This action will publish the dayahead (_dh) and MPC (_mpc) optimization results from the optimizations above.
+
+## Publishing a shortened first MPC step
+
+For a [shortened first-step plan](passing_data.md#shortened-first-timestep-mpc), publish selects the row by its effective start (not the nearest native timestamp). Before the first effective start or beyond the plan horizon it publishes nothing. The caller schedules publishing at the effective instant and verifies the result; publishing is not an actuator acknowledgement. Continual publishing, saved-entity and prefixed publishing are outside the supported shortened-step workflow.
