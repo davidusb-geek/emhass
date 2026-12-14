@@ -1,10 +1,9 @@
-"""Trusted controller for SonarQube Cloud pull request analysis (.github/workflows/sonar-pr.yaml).
+"""SonarQube Cloud analysis of pull requests the CodeCov job cannot scan (forks and Dependabot).
 
-Runs from the default branch only. Pull request sources, artifacts and event text are data: nothing
-from them is imported or executed. Sub-commands: resolve, prepare, verdict, report.
+Called by .github/workflows/sonar-pr.yaml with code from the default branch. Pull request sources,
+artifacts and event text are data: nothing from them is imported or executed.
 """
 
-import hashlib
 import io
 import json
 import os
@@ -12,336 +11,222 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 import urllib.parse
-import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sonar_review_policy import Decision, Event, Outcome, Record, Revision, can_publish, decide
-
-CONTEXT = "sonar/pr-analysis"
-STATUS_AUTHOR = "github-actions[bot]"
-ARTIFACT = "sonar-coverage"
-COVERAGE_WORKFLOW = ".github/workflows/codecov.yaml"
-SONAR_HOST = "https://sonarcloud.io"
-ORGANIZATION = "davidusb-geek"
-PROJECT = "davidusb-geek_emhass"
+MARK = "<!-- sonar-pr -->"
+BOT = "github-actions[bot]"
+TRIGGERS = (".github/workflows/codecov.yaml", ".github/workflows/sonar-pr-ready.yaml")
+TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+STATES = {"waiting": "pending", "running": "pending", "passed": "success", "failed": "failure"}
+MAX_ATTEMPTS = 3
 MAX_ARTIFACT = 20 * 1024 * 1024
 MAX_COVERAGE = 50 * 1024 * 1024
-TRUSTED_FILES = (
-    ".github/workflows/sonar-pr.yaml",
-    ".github/scripts/sonar_review.py",
-    ".github/scripts/sonar_review_policy.py",
-    "sonar-project.properties",
-)
-_SHA = re.compile(r"[0-9a-f]{40}")
-_RECORD = re.compile(r"pr=(\d+) base=([0-9a-f]{40}) cfg=([0-9a-f]{64}) (\w+)")
 
 
 class Unavailable(Exception):
     """The analysis cannot be completed for this revision."""
 
 
-def gh(path, *, fields=None, raw=False):
+def gh(path, *, fields=None, method=None, raw=False):
     """Call the GitHub API with the gh CLI. Arguments are passed as a list, never to a shell."""
-    command = ["gh", "api", path]
+    command = ["gh", "api", path] + (["--method", method] if method else [])
     for key, value in (fields or {}).items():
         command += ["-f", f"{key}={value}"]
     done = subprocess.run(command, capture_output=True, check=True)
     return done.stdout if raw else json.loads(done.stdout)
 
 
-def output(**values):
-    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
-        for key, value in values.items():
-            handle.write(f"{key}={value}\n")
-
-
-def public_json(url, token=None):
-    request = urllib.request.Request(url)
-    if token:
-        request.add_header("Authorization", f"Bearer {token}")
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.load(response)
-
-
-def quality_gate():
-    """The effective gate of the public project, or None when it cannot be read."""
-    query = urllib.parse.urlencode({"project": PROJECT, "organization": ORGANIZATION})
-    try:
-        gate = public_json(f"{SONAR_HOST}/api/qualitygates/get_by_project?{query}")["qualityGate"]
-        query = urllib.parse.urlencode({"id": gate["id"], "organization": ORGANIZATION})
-        return public_json(f"{SONAR_HOST}/api/qualitygates/show?{query}")
-    except (OSError, KeyError, ValueError):
-        return None
-
-
-def fingerprint(root, gate):
-    """Digest of everything trusted that decides a verdict."""
-    digest = hashlib.sha256()
-    for name in TRUSTED_FILES:
-        digest.update(name.encode())
-        digest.update((root / name).read_bytes())
-    digest.update(json.dumps(gate, sort_keys=True).encode())
-    return digest.hexdigest()
-
-
 def run_url(repo, run_id):
     return f"https://github.com/{repo}/actions/runs/{run_id}"
 
 
-def latest_statuses(api, repo, sha):
-    """Newest controller status of each run; the API returns statuses newest first."""
-    seen = {}
-    for status in api(f"repos/{repo}/commits/{sha}/statuses?per_page=100"):
-        if status["context"] != CONTEXT or status["creator"]["login"] != STATUS_AUTHOR:
-            continue
-        seen.setdefault(status["target_url"], status)
-    return list(seen.values())
+def url_run_id(url):
+    return int(url.rsplit("/", 1)[-1])
 
 
-def read_records(api, revision):
-    """Policy records for this PR, and whether a request is waiting for coverage."""
-    records, waiting, newest = [], False, True
-    for status in latest_statuses(api, revision.repository, revision.head):
-        match = _RECORD.fullmatch(status["description"] or "")
-        if not match or int(match[1]) != revision.pr:
-            continue
-        seen = Revision(revision.repository, revision.pr, revision.head, match[2], match[3])
-        # A request is unanswered only while nothing newer was recorded for this PR and head.
-        waiting = waiting or (newest and match[4] == "waiting")
-        newest = False
-        if match[4] == "waiting":
-            continue
-        try:
-            outcome = Outcome(match[4])
-        except ValueError:
-            continue
-        if outcome == Outcome.RUNNING:
-            run_id = run_id_of(status)
-            if api(f"repos/{revision.repository}/actions/runs/{run_id}")["status"] == "completed":
-                outcome = Outcome.CANCELLED
-        records.append(Record(seen, outcome))
-    return tuple(records), waiting
+def history(api, repo, head, pr):
+    """This controller's statuses for one PR head, newest first, as (word, coverage run, url)."""
+    found = []
+    for status in api(f"repos/{repo}/commits/{head}/statuses?per_page=100"):
+        if status["context"] == f"sonar/pr-{pr}" and status["creator"]["login"] == BOT:
+            word, _, rest = (status["description"] or "").partition(" ")
+            run = re.search(r"\brun (\d+)", rest)
+            found.append((word, run and int(run[1]), status["target_url"]))
+    return found
 
 
-def run_id_of(status):
-    return int(status["target_url"].rsplit("/", 1)[-1])
-
-
-def post_status(api, revision, outcome, state, run_id):
-    text = f"pr={revision.pr} base={revision.base} cfg={revision.analysis_config} {outcome}"
+def post(api, repo, head, pr, word, url, *, run=None, base=None):
+    """One context per PR, so PRs sharing a head commit cannot overwrite each other."""
+    description = word
+    if run:
+        description += f" | run {run}"
+    if base:
+        description += f" | base {base[:7]}"
+    if word in ("passed", "failed"):
+        description += " | coverage self-reported"
     api(
-        f"repos/{revision.repository}/statuses/{revision.head}",
+        f"repos/{repo}/statuses/{head}",
         fields={
-            "state": state,
-            "context": CONTEXT,
-            "description": text,
-            "target_url": run_url(revision.repository, run_id),
+            "state": STATES.get(word, "error"),
+            "context": f"sonar/pr-{pr}",
+            "description": description,
+            "target_url": url,
         },
     )
 
 
-def is_maintainer(api, repo, user):
-    if not re.fullmatch(r"[A-Za-z0-9-]+(\[bot\])?", user) or user.endswith("[bot]"):
-        return False
-    try:
-        permission = api(f"repos/{repo}/collaborators/{user}/permission")["permission"]
-    except subprocess.CalledProcessError:
-        print(f"Permission of {user} unreadable; treated as not a maintainer")
-        return False
-    return permission in ("admin", "write")
-
-
-def shared_head(api, repo, number, sha):
-    """Whether another open PR has this head. Its status would then show on both."""
+def say(api, repo, pr, text, *, create=True):
+    """Keep one reply per PR, edited in place, so repeated requests add no comments."""
+    body = f"{MARK}\n**SonarQube:** {text}"
     for page in range(1, 11):
-        pulls = api(f"repos/{repo}/pulls?state=open&base=master&per_page=100&page={page}")
-        if any(p["head"]["sha"] == sha and p["number"] != number for p in pulls):
-            return True
-        if len(pulls) < 100:
-            return False
-    return True
+        comments = api(f"repos/{repo}/issues/{pr}/comments?per_page=100&page={page}")
+        for comment in comments:
+            if comment["user"]["login"] == BOT and comment["body"].startswith(MARK):
+                path = f"repos/{repo}/issues/comments/{comment['id']}"
+                api(path, fields={"body": body}, method="PATCH")
+                return
+        if len(comments) < 100:
+            break
+    if create:
+        api(f"repos/{repo}/issues/{pr}/comments", fields={"body": body})
 
 
-def coverage_runs(api, repo, pull):
-    """Unprivileged coverage runs of the PR head, newest first."""
-    workflow = COVERAGE_WORKFLOW.rsplit("/", 1)[-1]
-    runs = api(
-        f"repos/{repo}/actions/workflows/{workflow}/runs"
-        f"?event=pull_request&head_sha={pull['head']['sha']}&per_page=20"
-    )["workflow_runs"]
-    source = pull["head"]["repo"]["full_name"]
-    return sorted(
-        (r for r in runs if (r["head_repository"] or {}).get("full_name") == source),
-        key=lambda r: r["id"],
-        reverse=True,
-    )
+def is_external(pull, repo):
+    """Whether the CodeCov job has no secrets for this PR, so this workflow has to analyse it."""
+    source = pull["head"]["repo"]
+    if source is None:
+        return False
+    return source["full_name"] != repo or pull["user"]["login"] == "dependabot[bot]"
 
 
 def find_pull(api, repo, run):
-    """The open PR whose current head is the head of a coverage run, or None if it is stale."""
-    head = run["head_repository"]
-    query = urllib.parse.urlencode(
-        {
-            "state": "open",
-            "base": "master",
-            "head": f"{head['owner']['login']}:{run['head_branch']}",
-        }
-    )
-    for pull in api(f"repos/{repo}/pulls?{query}"):
+    """The open PR whose current head is the head of a finished workflow run, or None if stale."""
+    owner = run["head_repository"]["owner"]["login"]
+    query = {"state": "open", "base": "master", "head": f"{owner}:{run['head_branch']}"}
+    for pull in api(f"repos/{repo}/pulls?{urllib.parse.urlencode(query)}"):
         if pull["head"]["sha"] == run["head_sha"]:
             return pull
     return None
 
 
-def resolve(api, event_name, payload, *, repo, actor, config, run_id, reusable=True):
-    """Decide whether to analyse. Returns outputs for the scan job, or None."""
-    comment, run = "", None
+def coverage_run(api, repo, pull):
+    """The newest unprivileged test run of the PR head, or None."""
+    runs = api(
+        f"repos/{repo}/actions/workflows/codecov.yaml/runs"
+        f"?event=pull_request&head_sha={pull['head']['sha']}&per_page=20"
+    )["workflow_runs"]
+    source = pull["head"]["repo"]["full_name"]
+    mine = [r for r in runs if (r["head_repository"] or {}).get("full_name") == source]
+    return max(mine, key=lambda r: r["id"], default=None)
+
+
+def requested_pull(api, event_name, payload, repo):
+    """The PR an event is about, or None when the event must be ignored."""
     if event_name == "workflow_run":
         run = payload["workflow_run"]
-        if run["event"] != "pull_request" or run["path"].split("@")[0] != COVERAGE_WORKFLOW:
+        if run["event"] != "pull_request" or run["path"].split("@")[0] not in TRIGGERS:
             return None
-        pull = find_pull(api, repo, run)
-        if pull is None:
-            return None
-        event = Event.SYNCHRONIZE
-    elif event_name == "issue_comment":
-        comment = payload["comment"]["body"]
-        if "pull_request" not in payload["issue"] or comment.strip() != "/sonar review":
-            return None
-        actor = payload["comment"]["user"]["login"]
-        pull = api(f"repos/{repo}/pulls/{int(payload['issue']['number'])}")
-        event = Event.COMMENT
-    elif event_name == "workflow_dispatch":
-        pull = api(f"repos/{repo}/pulls/{int(payload['inputs']['pr'])}")
-        event = Event.DISPATCH
-    else:
+        return find_pull(api, repo, run)
+    if event_name == "workflow_dispatch":
+        return api(f"repos/{repo}/pulls/{int(payload['inputs']['pr'])}")
+    comment = payload.get("comment", {})
+    if "pull_request" not in payload.get("issue", {}) or comment["body"].strip() != "/sonar review":
         return None
+    pull = api(f"repos/{repo}/pulls/{int(payload['issue']['number'])}")
+    author = comment["user"]["id"] == pull["user"]["id"]
+    if author or comment["author_association"] in TRUSTED_ASSOCIATIONS:
+        return pull
+    reactions = f"repos/{repo}/issues/comments/{int(comment['id'])}/reactions"
+    api(reactions, fields={"content": "-1"})
+    return None
 
-    if pull["base"]["ref"] != "master" or pull["base"]["repo"]["full_name"] != repo:
-        return None
-    if pull["head"]["repo"] is None:
-        return None
-    if shared_head(api, repo, pull["number"], pull["head"]["sha"]):
-        print(f"PR #{pull['number']} shares its head commit with another open PR: not analysed")
-        return None
 
-    revision = Revision(repo, pull["number"], pull["head"]["sha"], pull["base"]["sha"], config)
-    records, waiting = read_records(api, revision)
-    draft = pull["draft"]
-    if not reusable:  # the quality gate is unreadable, so no earlier verdict can be trusted
-        records = tuple(r for r in records if r.outcome == Outcome.RUNNING)
-    # A requested draft analysis that was waiting for coverage continues when coverage completes.
-    requested = event == Event.SYNCHRONIZE and waiting
-    if requested:
-        event, comment = Event.COMMENT, "/sonar review"
-    decision = decide(
-        revision,
-        event,
-        is_open=pull["state"] == "open",
-        draft=draft,
-        actor_is_author=requested
-        or (event == Event.COMMENT and actor.lower() == pull["user"]["login"].lower()),
-        actor_is_maintainer=event in (Event.COMMENT, Event.DISPATCH)
-        and not requested
-        and is_maintainer(api, repo, actor),
-        comment=comment,
-        records=records,
-    )
-    print(f"PR #{revision.pr} {revision.head}: {event} -> {decision}")
-    if decision != Decision.START:
+def resolve(api, event_name, payload, *, repo, run_id):
+    """Decide whether to analyse, answering manual requests. Returns scan job inputs or None."""
+    pull = requested_pull(api, event_name, payload, repo)
+    if pull is None:
         return None
+    pr, head = pull["number"], pull["head"]["sha"]
+    manual = event_name != "workflow_run"
+    force = event_name == "workflow_dispatch"  # only users with write access can dispatch
+    here = run_url(repo, run_id)
 
-    if run is None:
-        runs = coverage_runs(api, repo, pull)
-        run = runs[0] if runs else None
-        if run is None or run["status"] != "completed":
-            post_status(api, revision, "waiting", "pending", run_id)
-            return None
+    def answer(text):
+        if manual:
+            say(api, repo, pr, text)
+
+    if pull["state"] != "open" or pull["base"]["ref"] != "master":
+        return answer("Refused: only open pull requests into `master` are analysed.")
+    if not is_external(pull, repo):
+        return answer(
+            "The `CodeCov` check already runs Sonar for this branch. Re-run it to repeat."
+        )
+
+    past = history(api, repo, head, pr)
+    word, analysed, url = past[0] if past else (None, None, None)
+    if not manual and pull["draft"] and word != "waiting":
+        return None
+    if word == "running":
+        if api(f"repos/{repo}/actions/runs/{url_run_id(url)}")["status"] != "completed":
+            return answer(f"An analysis of this commit is already [running]({url}).")
+
+    run = coverage_run(api, repo, pull)
+    if run is None or run["status"] != "completed" or run["conclusion"] == "action_required":
+        post(api, repo, head, pr, "waiting", here)
+        return answer(
+            "Queued until the `CodeCov` tests of this commit finish. "
+            "A first-time contributor's run needs a maintainer's approval."
+        )
+    if not force and word in ("passed", "failed") and analysed == run["id"]:
+        return answer(
+            f"Already analysed: **{word}** ([run]({url})). "
+            "A maintainer can force a repeat from the Actions page."
+        )
+    attempts = sum(w == "unavailable" and r == run["id"] for w, r, _ in past)
+    if not force and attempts >= MAX_ATTEMPTS:
+        return answer(
+            f"Refused after {MAX_ATTEMPTS} unavailable attempts. "
+            "A maintainer can force another from the Actions page."
+        )
+
     artifacts = api(f"repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100")["artifacts"]
-    usable = [a for a in artifacts if a["name"] == ARTIFACT and not a["expired"]]
+    usable = [a for a in artifacts if a["name"] == "sonar-coverage" and not a["expired"]]
     if len(usable) != 1 or usable[0]["size_in_bytes"] > MAX_ARTIFACT:
-        post_status(api, revision, Outcome.UNAVAILABLE, "error", run_id)
-        print("No usable coverage artifact")
-        return None
-    post_status(api, revision, Outcome.RUNNING, "pending", run_id)
+        post(api, repo, head, pr, "unavailable", here, run=run["id"])
+        return answer(
+            "Unavailable: the `CodeCov` run of this commit has no saved coverage (tests failed, it "
+            "expired, or it predates this workflow). Push a commit, or close and reopen the pull "
+            "request, to run the tests again."
+        )
+    post(api, repo, head, pr, "running", here, run=run["id"])
+    say(api, repo, pr, f"Analysis of `{head[:7]}` is [running]({here}).", create=manual)
     return {
         "start": "true",
-        "pr": revision.pr,
-        "head": revision.head,
-        "base": revision.base,
-        "config": revision.analysis_config,
+        "pr": pr,
+        "head": head,
+        "run": run["id"],
         "artifact": usable[0]["id"],
         "head_ref": re.sub(r"[^A-Za-z0-9._/-]", "-", pull["head"]["ref"])[:200],
     }
 
 
-def read_member(archive, name, limit):
-    with archive.open(name) as handle:
-        data = handle.read(limit + 1)
-    if len(data) > limit:
-        raise Unavailable(f"{name} is too large")
-    return data
+def check_coverage(data, workspace, sources):
+    """Accept a plain Cobertura report and point its source paths at the fetched sources.
 
-
-def sanitize_coverage(data, sources):
-    """Rebuild a Cobertura report from line data only, for files that exist under ``sources/src``.
-
-    The numbers are reported by the pull request's own test run and cannot be proven truthful.
+    The numbers come from the pull request's own test run and cannot be proven truthful.
     """
     try:
         text = data.decode("utf-8")
         if "<!DOCTYPE" in text or "<!ENTITY" in text:
             raise Unavailable("coverage report declares a DTD")
-        parsed = ET.fromstring(text)  # a str is always read as UTF-8, whatever it declares
+        if ET.fromstring(text).tag != "coverage":
+            raise Unavailable("coverage report has an unexpected root")
     except (UnicodeDecodeError, ET.ParseError) as error:
         raise Unavailable("coverage report is not valid XML") from error
-    if parsed.tag != "coverage":
-        raise Unavailable("coverage report has an unexpected root")
-
-    root = sources.resolve()
-    files = {}
-    for item in parsed.iter("class"):
-        name = item.get("filename", "")
-        if not re.fullmatch(r"[A-Za-z0-9_./-]+\.py", name) or ".." in name.split("/"):
-            continue
-        for candidate in (f"src/emhass/{name}", name):
-            path = (root / candidate).resolve()
-            if (
-                candidate.startswith("src/")
-                and path.is_relative_to(root / "src")
-                and path.is_file()
-            ):
-                lines = files.setdefault(candidate, {})
-                for line in item.iter("line"):
-                    number, hits = line.get("number", ""), line.get("hits", "")
-                    if not re.fullmatch(r"[1-9]\d{0,6}", number):
-                        continue
-                    if not re.fullmatch(r"\d{1,12}", hits):
-                        continue
-                    attributes = {"number": number, "hits": hits}
-                    condition = line.get("condition-coverage", "")
-                    if re.fullmatch(r"\d{1,3}% \(\d{1,6}/\d{1,6}\)", condition):
-                        attributes |= {"branch": "true", "condition-coverage": condition}
-                    lines[int(number)] = attributes
-                break
-    if not any(files.values()):
-        raise Unavailable("coverage report covers no source file of this pull request")
-
-    report = ET.Element("coverage", version="1")
-    ET.SubElement(ET.SubElement(report, "sources"), "source").text = str(root)
-    package = ET.SubElement(ET.SubElement(report, "packages"), "package", name="emhass")
-    classes = ET.SubElement(package, "classes")
-    for filename, lines in sorted(files.items()):
-        item = ET.SubElement(classes, "class", name=filename, filename=filename)
-        holder = ET.SubElement(item, "lines")
-        for number in sorted(lines):
-            ET.SubElement(holder, "line", lines[number])
-    return ET.tostring(report, encoding="utf-8", xml_declaration=True)
+    return text.replace(f"<source>{workspace}", f"<source>{sources}")
 
 
 def git(directory, *args):
@@ -369,23 +254,17 @@ def git(directory, *args):
 
 
 def checkout_merge(directory, remote, pr, head, base):
-    """Check out the merge of ``head`` into ``base``, computed here rather than taken on trust.
+    """Check out the merge of ``head`` into the tested ``base``, computed here.
 
-    Forks share the object store of the repository, so a merge commit named by an artifact could
-    hold any tree. Only ``base`` is taken from the artifact, and only if it is on master.
+    CodeCov measured coverage on this merge. Forks share the repository's object store, so a merge
+    commit named by an artifact could hold any tree: only ``base`` is used, and only if on master.
     """
-    if not _SHA.fullmatch(base) or not _SHA.fullmatch(head):
+    if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (head, base)):
         raise Unavailable("invalid commit identifier")
     directory.mkdir(parents=True)
     git(directory, "init", "-q")
-    git(
-        directory,
-        "fetch",
-        "-q",
-        "--no-tags",
-        remote,
-        "+refs/heads/master:refs/remotes/origin/master",
-    )
+    master = "+refs/heads/master:refs/remotes/origin/master"
+    git(directory, "fetch", "-q", "--no-tags", remote, master)
     git(directory, "fetch", "-q", "--no-tags", remote, f"refs/pull/{int(pr)}/head")
     if git(directory, "rev-parse", "FETCH_HEAD") != head:
         raise Unavailable("the pull request head moved")
@@ -403,7 +282,7 @@ def write_settings(trusted, sources, *, pr, head, head_ref, coverage):
             shutil.rmtree(target)
         else:
             target.unlink(missing_ok=True)
-    (sources / "coverage.xml").write_bytes(coverage)
+    (sources / "coverage.xml").write_text(coverage, encoding="utf-8")
     settings = (trusted / "sonar-project.properties").read_text(encoding="utf-8").rstrip()
     settings += (
         f"\nsonar.pullrequest.key={int(pr)}"
@@ -415,12 +294,15 @@ def write_settings(trusted, sources, *, pr, head, head_ref, coverage):
 
 
 def prepare(api, env, trusted):
+    """Fetch the artifact and sources. Returns the base commit that is being analysed."""
     repo, sources = env["GITHUB_REPOSITORY"], Path(env["SOURCES"]).resolve()
     data = api(f"repos/{repo}/actions/artifacts/{int(env['ARTIFACT_ID'])}/zip", raw=True)
     try:
-        archive = zipfile.ZipFile(io.BytesIO(data))
-        base = read_member(archive, "sonar-base.txt", 100).decode("ascii").strip()
-        report = read_member(archive, "coverage.xml", MAX_COVERAGE)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            if sum(item.file_size for item in archive.infolist()) > MAX_COVERAGE:
+                raise Unavailable("coverage artifact is too large")
+            base = archive.read("sonar-base.txt").decode("ascii").strip()
+            report = archive.read("coverage.xml")
     except (zipfile.BadZipFile, KeyError, UnicodeDecodeError) as error:
         raise Unavailable("coverage artifact is malformed") from error
     checkout_merge(sources, f"https://github.com/{repo}.git", env["PR"], env["HEAD_SHA"], base)
@@ -430,84 +312,54 @@ def prepare(api, env, trusted):
         pr=env["PR"],
         head=env["HEAD_SHA"],
         head_ref=env["HEAD_REF"],
-        coverage=sanitize_coverage(report, sources),
+        coverage=check_coverage(report, env["GITHUB_WORKSPACE"], sources),
     )
-
-
-def verdict(report_task, pr, token, fetch=public_json, sleep=time.sleep):
-    """passed or failed_gate only for a finished server analysis of this pull request."""
-    try:
-        lines = report_task.read_text(encoding="utf-8").splitlines()
-        task_id = dict(line.split("=", 1) for line in lines if "=" in line)["ceTaskId"]
-        query = urllib.parse.urlencode({"id": task_id})
-        for _ in range(60):
-            task = fetch(f"{SONAR_HOST}/api/ce/task?{query}", token)["task"]
-            if task["status"] not in ("PENDING", "IN_PROGRESS"):
-                break
-            sleep(5)
-        if task["status"] != "SUCCESS" or str(task.get("pullRequest")) != str(pr):
-            return Outcome.UNAVAILABLE
-        query = urllib.parse.urlencode({"analysisId": task["analysisId"]})
-        gate = fetch(f"{SONAR_HOST}/api/qualitygates/project_status?{query}", token)
-        status = gate["projectStatus"]["status"]
-    except (OSError, KeyError, ValueError):
-        return Outcome.UNAVAILABLE
-    return {"OK": Outcome.PASSED, "ERROR": Outcome.FAILED_GATE}.get(status, Outcome.UNAVAILABLE)
+    return base
 
 
 def report(api, env):
     """Publish the result on the original PR, unless it was superseded."""
-    repo, head, run_id = env["GITHUB_REPOSITORY"], env["HEAD_SHA"], env["GITHUB_RUN_ID"]
-    revision = Revision(repo, int(env["PR"]), head, env["BASE_SHA"], env["CONFIG"])
-    for status in latest_statuses(api, repo, head):
-        match = _RECORD.fullmatch(status["description"] or "")
-        if match and int(match[1]) == revision.pr and run_id_of(status) > int(run_id):
-            return  # a later run owns the status of this head
-    try:
-        outcome = Outcome(env.get("OUTCOME") or "")
-    except ValueError:
-        outcome = Outcome.UNAVAILABLE
-    if env.get("SCAN_RESULT") == "cancelled":
-        outcome = Outcome.CANCELLED
-    pull = api(f"repos/{repo}/pulls/{revision.pr}")
-    current = Revision(repo, revision.pr, pull["head"]["sha"], pull["base"]["sha"], env["CONFIG"])
-    states = {Outcome.PASSED: "success", Outcome.FAILED_GATE: "failure"}
-    is_open = pull["state"] == "open" and not shared_head(api, repo, revision.pr, head)
-    if can_publish(Record(revision, outcome), current, is_open=is_open):
-        post_status(api, revision, outcome, states.get(outcome, "error"), run_id)
+    repo, head, pr = env["GITHUB_REPOSITORY"], env["HEAD_SHA"], int(env["PR"])
+    run_id = int(env["GITHUB_RUN_ID"])
+    past = history(api, repo, head, pr)
+    if past and url_run_id(past[0][2]) > run_id:
+        return  # a later run owns this status
+    pull = api(f"repos/{repo}/pulls/{pr}")
+    current = (pull["state"], pull["base"]["ref"], pull["head"]["sha"]) == ("open", "master", head)
+    word = {"PASSED": "passed", "FAILED": "failed"}.get(env.get("GATE"), "unavailable")
+    if env.get("SCAN_RESULT") == "cancelled" or not current:
+        word = "superseded"
+    url = run_url(repo, run_id)
+    post(api, repo, head, pr, word, url, run=env["COVERAGE_RUN"], base=env.get("BASE_SHA"))
+    if word in ("passed", "failed"):
+        advice = "Coverage comes from the pull request's own tests, so treat it as advisory."
     else:
-        post_status(api, revision, Outcome.CANCELLED, "error", run_id)
+        advice = "Comment `/sonar review` to retry."
+    text = f"**{word}** for `{head[:7]}` ([run]({url})). {advice}"
+    say(api, repo, pr, text, create=False)
 
 
 def main(command):
     env = os.environ
     trusted = Path(__file__).resolve().parents[2]
+    if command == "report":
+        report(gh, env)
+        return
     if command == "resolve":
         payload = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-        gate = quality_gate()
-        result = resolve(
+        outputs = resolve(
             gh,
             env["GITHUB_EVENT_NAME"],
             payload,
             repo=env["GITHUB_REPOSITORY"],
-            actor=env["GITHUB_ACTOR"],
-            config=fingerprint(trusted, gate),
-            reusable=gate is not None,
             run_id=env["GITHUB_RUN_ID"],
-        )
-        output(**(result or {"start": "false"}))
+        ) or {"start": "false"}
     elif command == "prepare":
-        prepare(gh, env, trusted)
-    elif command == "verdict":
-        outcome = verdict(Path(env["REPORT_TASK"]), env["PR"], env["SONAR_TOKEN"])
-        output(outcome=outcome)
-        print(f"Quality gate: {outcome}")
-        if outcome != Outcome.PASSED:
-            sys.exit(1)
-    elif command == "report":
-        report(gh, env)
+        outputs = {"base": prepare(gh, env, trusted)}
     else:
         sys.exit(f"unknown command {command}")
+    with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+        handle.writelines(f"{key}={value}\n" for key, value in outputs.items())
 
 
 if __name__ == "__main__":

@@ -39,20 +39,16 @@ def test_a_failed_scan_fails_the_job(job):
     assert "continue-on-error" not in job
 
 
-def test_the_codecov_upload_is_skipped_only_for_fork_pull_requests(job):
+@pytest.mark.parametrize("action", ["codecov/codecov-action", "SonarSource/sonarqube-scan-action"])
+def test_upload_and_scan_are_skipped_only_for_fork_pull_requests(job, action):
     assert "if" not in job
-    step = job["steps"][_step_index(job, "codecov/codecov-action")]
+    step = job["steps"][_step_index(job, action)]
     assert step.get("if") == "github.event.pull_request.head.repo.fork == false"
 
 
-def test_pull_requests_are_left_to_the_trusted_sonar_workflow(job):
-    scan = job["steps"][_step_index(job, "SonarSource/sonarqube-scan-action")]
-    assert scan.get("if") == "github.event_name != 'pull_request'"
-
-
-def test_every_pull_request_keeps_coverage_for_sonar(job):
+def test_coverage_is_kept_for_pull_requests_without_secrets(job):
     step = job["steps"][_step_index(job, "actions/upload-artifact")]
-    assert step["if"] == "github.event_name == 'pull_request'"
+    assert "head.repo.fork" in step["if"] and "dependabot[bot]" in step["if"]
     assert step["with"]["path"].split() == ["coverage.xml", "sonar-base.txt"]
 
 

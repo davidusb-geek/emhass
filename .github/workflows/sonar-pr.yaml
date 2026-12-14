@@ -1,17 +1,18 @@
 name: SonarQube PR
 
-# Analyses pull requests, including forks, with trusted code from the default branch. Pull request
-# code is only ever run by the unprivileged `CodeCov` workflow; here it is read as data.
+# Analyses pull requests whose CodeCov job has no secrets (forks and Dependabot), with code from the
+# default branch. Pull request code only ever runs in unprivileged jobs; here it is read as data.
+# Branches of this repository are analysed by the CodeCov workflow and are not touched here.
 on:
   workflow_run:
-    workflows: [ CodeCov ]
+    workflows: [ CodeCov, SonarQube PR ready ]
     types: [ completed ]
   issue_comment:
     types: [ created ]
   workflow_dispatch:
     inputs:
       pr:
-        description: Pull request number
+        description: Pull request number (analyses again even if a result exists)
         required: true
         type: number
 
@@ -20,22 +21,23 @@ permissions: {}
 jobs:
   resolve:
     if: >-
-      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+      (github.event.workflow_run.head_repository.full_name != github.repository ||
+      github.event.workflow_run.actor.login == 'dependabot[bot]')) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
-      contains(github.event.comment.body, '/sonar review')) ||
+      startsWith(github.event.comment.body, '/sonar review')) ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: read
-      pull-requests: read
+      pull-requests: write
       statuses: write
     outputs:
       start: ${{ steps.resolve.outputs.start }}
       pr: ${{ steps.resolve.outputs.pr }}
       head: ${{ steps.resolve.outputs.head }}
-      base: ${{ steps.resolve.outputs.base }}
-      config: ${{ steps.resolve.outputs.config }}
+      run: ${{ steps.resolve.outputs.run }}
       artifact: ${{ steps.resolve.outputs.artifact }}
       head_ref: ${{ steps.resolve.outputs.head_ref }}
     steps:
@@ -61,7 +63,8 @@ jobs:
       actions: read
       contents: read
     outputs:
-      outcome: ${{ steps.verdict.outputs.outcome }}
+      gate: ${{ steps.gate.outputs.quality-gate-status }}
+      base: ${{ steps.prepare.outputs.base }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,6 +73,7 @@ jobs:
 
       # No secret is available to this step.
       - name: Prepare pull request sources as data
+        id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_ID: ${{ needs.resolve.outputs.artifact }}
@@ -79,9 +83,8 @@ jobs:
           SOURCES: ${{ github.workspace }}/pr-sources
         run: python3 -I trusted/.github/scripts/sonar_review.py prepare
 
-      # The verdict step reads the server's answer, so a failed gate does not stop the job here.
+      # Dependency analysis is off: it can run build tools found in the sources.
       - name: SonarQube Scan
-        continue-on-error: true
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -98,25 +101,22 @@ jobs:
             -Dsonar.working.directory=${{ runner.temp }}/scannerwork
             -Dsonar.scanner.metadataFilePath=${{ runner.temp }}/report-task.txt
             -Dsonar.scanner.skipJreProvisioning=true
-            -Dsonar.qualitygate.wait=true
-            -Dsonar.qualitygate.timeout=300
 
-      - name: Read the quality gate
-        id: verdict
+      - name: Quality gate
+        id: gate
+        uses: SonarSource/sonarqube-quality-gate-action@7a5fffe8e523c40e0c740b6bc2712ab503e52efa # v1.2.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-          PR: ${{ needs.resolve.outputs.pr }}
-          REPORT_TASK: ${{ runner.temp }}/report-task.txt
-        run: python3 -I trusted/.github/scripts/sonar_review.py verdict
+        with:
+          scanMetadataReportFile: ${{ runner.temp }}/report-task.txt
 
   report:
     needs: [ resolve, scan ]
     if: always() && needs.resolve.outputs.start == 'true'
     runs-on: ubuntu-latest
     permissions:
-      actions: read
       contents: read
-      pull-requests: read
+      pull-requests: write
       statuses: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -128,8 +128,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ needs.resolve.outputs.pr }}
           HEAD_SHA: ${{ needs.resolve.outputs.head }}
-          BASE_SHA: ${{ needs.resolve.outputs.base }}
-          CONFIG: ${{ needs.resolve.outputs.config }}
-          OUTCOME: ${{ needs.scan.outputs.outcome }}
+          COVERAGE_RUN: ${{ needs.resolve.outputs.run }}
+          BASE_SHA: ${{ needs.scan.outputs.base }}
+          GATE: ${{ needs.scan.outputs.gate }}
           SCAN_RESULT: ${{ needs.scan.result }}
         run: python3 -I .github/scripts/sonar_review.py report
