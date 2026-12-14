@@ -165,3 +165,57 @@ def test_discharge_energy_budget_uses_remaining_duration(first_step):
     )
     # The whole budget goes to the dear step: 100 Wh over 240 s.
     assert res["P_batt"].iloc[0] == pytest.approx(1500)
+
+
+@pytest.mark.parametrize("hours,expected", [(0, 3000), (2 / 60, 1500)])
+def test_running_semi_cont_load_keeps_its_level(first_step, hours, expected):
+    """Forced ON with no target runs at nominal; a 2 minute remainder is 100 Wh
+    spread over the 240 s step."""
+    opt = build_optimization(
+        {
+            "number_of_deferrable_loads": 1,
+            "nominal_power_of_deferrable_loads": [3000],
+            "treat_deferrable_load_as_semi_cont": [True],
+            "set_deferrable_load_single_constant": [False],
+            "set_deferrable_startup_penalty": [0],
+            "operating_hours_of_each_deferrable_load": [hours],
+            "start_timesteps_of_each_deferrable_load": [0],
+            "end_timesteps_of_each_deferrable_load": [0],
+            "def_current_power": [3000],
+        }
+    )
+    res = solve(opt, first_step, load=[0] * 6)
+    assert res["P_deferrable0"].iloc[0] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    "optim,plant,kwargs,match",
+    [
+        ({}, {}, {"soc_floor": [0.1] * 6}, "soc_floor"),
+        ({"optimization_backend": "coordinate"}, {}, {}, "coordinated backend"),
+        ({"set_battery_first_priority": True}, {}, {}, "set_battery_first_priority"),
+        ({}, {"battery_stress_cost": 0.1}, {}, "battery_stress_cost"),
+        ({"capacity_cost_per_kw": 2.0}, {}, {}, "first_time_step_elapsed_import is required"),
+        (
+            {"capacity_cost_per_kw": 2.0},
+            {},
+            {"first_time_step_elapsed_import": True},
+            "finite non-negative",
+        ),
+        (
+            {"capacity_cost_per_kw": 2.0, "capacity_charge_interval_timesteps": 2},
+            {},
+            {
+                "first_time_step_elapsed_import": 0,
+                "capacity_charge_current_interval_history": [-1],
+            },
+            "capacity_charge_current_interval_history",
+        ),
+    ],
+)
+def test_refusals(first_step, optim, plant, kwargs, match):
+    pv, load, data = make_scenario([500] * 6)
+    with pytest.raises(utils.RuntimeParamError, match=match):
+        build_optimization(optim, plant).perform_naive_mpc_optim(
+            data, pv, load, len(data), first_time_step_effective_time=first_step, **kwargs
+        )

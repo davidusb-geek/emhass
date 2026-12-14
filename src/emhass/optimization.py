@@ -9698,6 +9698,9 @@ class Optimization:
             # depending on whether step 0 runs. The weighted energy equality
             # determines that level; all other ON steps still run at nominal W.
             constraints.append(cp.sum(remainder) <= 1)
+            # Without an energy target nothing would fix that step's level, so a
+            # load forced ON (def_current_power) could be planned at 0 W.
+            constraints.append(remainder <= self.param_energy_active[k])
             constraints.append(self.vars["p_deferrable"][k] >= cp.multiply(on_level, bin1))
             constraints.append(self.vars["p_deferrable"][k] <= cp.multiply(on_level, bin2))
         else:
@@ -13284,6 +13287,11 @@ class Optimization:
             "Optimal (Incumbent)",
         ]:
             self.logger.warning("Cost function cannot be evaluated or Infeasible/Unbounded")
+            if self._shortened_hours is not None:
+                self.logger.warning(
+                    "Shortened first timestep: check that each remaining load requirement and "
+                    "window still fits; step 0 covers only the remaining time"
+                )
 
             # Create a DataFrame with the correct index (timestamps)
             opt_tp = pd.DataFrame(index=data_opt.index)

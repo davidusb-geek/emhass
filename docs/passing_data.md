@@ -904,8 +904,10 @@ multi-component capacity charges. Thermal and sequence loads, coordinated solver
 multiple batteries/inverters, out-of-band SOC recovery, intermediate SOC targets,
 SOC floors, battery/deferrable availability, minimum deferrable power, battery-first
 priority, dynamic/stress and advanced deferrable operating constraints are not
-qualified and are refused when detected. Saved entity publishing, prefixed publishing
-and continual publishing are not supported with this option. A fresh optimizer is
+qualified and are refused when detected. Unlike an ordinary run, an initial SOC
+outside the configured minimum and maximum is therefore refused. A shortened request
+is also refused with `entity_save`, `publish_prefix`, or `continual_publish` (saved or
+runtime). A fresh optimizer is
 used for each shortened solve. See [plan output](plan_output_schema.md) for the
 optional metadata and [publishing](publish_data.md) for timing. Omitting the option
 does not impose these restrictions on ordinary MPC.

@@ -2975,6 +2975,17 @@ def test_shortened_step_runtime_contract():
             )
         with pytest.raises(utils.RuntimeParamError):
             _treat({**payload, "publish_prefix": "test"}, "naive-mpc-optim")
+        with pytest.raises(utils.RuntimeParamError):
+            _treat({**payload, "entity_save": True}, "naive-mpc-optim")
+        with pytest.raises(utils.RuntimeParamError):
+            _treat({**payload, "continual_publish": True}, "naive-mpc-optim")
+        # The saved setting counts even when the request switches it off.
+        with pytest.raises(utils.RuntimeParamError):
+            _treat(
+                {**payload, "continual_publish": False},
+                "naive-mpc-optim",
+                params_json=_params_json(continual_publish=True),
+            )
 
 
 def test_shortened_step_runtime_solve(tmp_path):

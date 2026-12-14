@@ -2903,6 +2903,8 @@ async def treat_runtimeparams(
     params["retrieve_hass_conf"].update(retrieve_hass_conf)
     params["optim_conf"].update(optim_conf)
     params["plant_conf"].update(plant_conf)
+    # Read before the request overrides it: the web server's loop follows the saved value.
+    saved_continual_publish = params["retrieve_hass_conf"].get("continual_publish")
 
     # Check defaults on HA retrieved config
     default_currency_unit = "€"
@@ -3366,7 +3368,8 @@ async def treat_runtimeparams(
                 request_now,
             )
             if (
-                params["retrieve_hass_conf"].get("continual_publish")
+                saved_continual_publish
+                or params["retrieve_hass_conf"].get("continual_publish")
                 or runtimeparams.get("entity_save")
                 or runtimeparams.get("publish_prefix")
             ):
