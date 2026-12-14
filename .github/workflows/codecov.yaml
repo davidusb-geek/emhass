@@ -5,6 +5,8 @@ on:
     branches: [ master ]
   pull_request:
     branches: [ master ]
+    # ready_for_review lets `SonarQube PR` analyse a pull request when it leaves draft.
+    types: [ opened, synchronize, reopened, ready_for_review ]
   workflow_dispatch:
 
 jobs:
@@ -38,6 +40,22 @@ jobs:
           uv run --no-sync coverage report
           uv run --no-sync coverage xml -o coverage.xml
 
+      # `SonarQube PR` reads this as untrusted data: it works for fork pull requests too.
+      - name: Record the tested base commit
+        if: github.event_name == 'pull_request'
+        run: git rev-parse HEAD^1 > sonar-base.txt
+
+      - name: Keep coverage for Sonar analysis
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: sonar-coverage
+          path: |
+            coverage.xml
+            sonar-base.txt
+          if-no-files-found: error
+          overwrite: true
+
       - name: Upload coverage reports to Codecov
         if: github.event.pull_request.head.repo.fork == false
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
@@ -47,8 +65,9 @@ jobs:
           fail_ci_if_error: true
           verbose: true
 
+      # Pull requests are analysed by .github/workflows/sonar-pr.yaml.
       - name: SonarQube Scan
-        if: github.event.pull_request.head.repo.fork == false
+        if: github.event_name != 'pull_request'
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
