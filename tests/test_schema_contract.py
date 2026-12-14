@@ -39,6 +39,7 @@ _KNOWN_TYPE_MISMATCHES = frozenset(
         "load_peak_hour_periods",  # declared array.time, default is dict
         "battery_discharge_power_max",
         "battery_charge_power_max",
+        "battery_self_discharge_power",
         "battery_discharge_efficiency",
         "battery_charge_efficiency",
         "battery_nominal_energy_capacity",

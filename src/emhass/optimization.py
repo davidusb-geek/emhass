@@ -2568,6 +2568,17 @@ class Optimization:
         caller stays in lockstep on the same normalised view. Read-only:
         never mutates self.plant_conf/self.optim_conf.
         """
+        self_discharge_power = self._batt_list(
+            self.plant_conf, "battery_self_discharge_power", default=0
+        )
+        self_discharge_power = [0 if value is None else value for value in self_discharge_power]
+        for k, value in enumerate(self_discharge_power):
+            if not utils._is_real_number(value) or value < 0:
+                label = "battery_self_discharge_power"
+                if self.n_batt > 1:
+                    label = f"{label}[{k}]"
+                raise ValueError(f"{label} must be a finite number of Watts >= 0, got {value!r}")
+
         return {
             "charge_power_max": self._batt_list(
                 self.plant_conf, "battery_charge_power_max", default=0
@@ -2575,6 +2586,7 @@ class Optimization:
             "discharge_power_max": self._batt_list(
                 self.plant_conf, "battery_discharge_power_max", default=0
             ),
+            "self_discharge_power": self_discharge_power,
             "cap": self._batt_list(
                 self.plant_conf, "battery_nominal_energy_capacity", required=True
             ),
@@ -5611,6 +5623,16 @@ class Optimization:
                 * sum(cp.sum(s) for s in soc_floor_shortfall if s is not None)
             )
 
+        # A self-discharge run also makes the configured minimum SOC a soft floor.
+        # Its shortfall is capped by cumulative self-discharge and priced at the same
+        # high per-Wh rate, so the optimizer recharges when it can preserve that floor.
+        self_discharge_min_shortfall = self.vars.get("battery_self_discharge_min_shortfall")
+        if self_discharge_min_shortfall is not None:
+            objective_terms.append(
+                -self.param_soc_floor_penalty
+                * sum(cp.sum(s) for s in self_discharge_min_shortfall if s is not None)
+            )
+
         # Battery-first priority penalty (issue #834/#1002). battery_first_penalty
         # is the grid import that occurs while the battery is still above its
         # minimum SoC. Priced at BATTERY_FIRST_IMPORT_PENALTY_FACTOR times the
@@ -6672,10 +6694,36 @@ class Optimization:
             # Calculate Cumulative Energy used/added
             cumulative_energy = cp.cumsum(energy_change)
 
-            # SOC State (kWh) at every timestep t
+            # Battery-side self-discharge is a fixed drain (W * h = Wh). If it
+            # cannot be covered by charging, allow a penalised SOC-minimum
+            # shortfall bounded by cumulative self-discharge. The optimizer
+            # recharges when that is preferable, while an unavailable battery
+            # does not make the problem infeasible.
+            self_discharge_power = float(batt_conf["self_discharge_power"][k] or 0)
+            self_discharge_energy = None
+            self_discharge_floor_shortfall = None
+            if self_discharge_power > 0:
+                requested_drain_wh = self_discharge_power * self.time_step
+                self_discharge_energy = np.full(self.num_timesteps, requested_drain_wh)
+                self_discharge_floor_shortfall = cp.Variable(
+                    self.num_timesteps,
+                    nonneg=True,
+                    name=f"self_discharge_soc_min_shortfall_{k}",
+                )
+                self.vars.setdefault("battery_self_discharge_min_shortfall", [None] * self.n_batt)
+                self.vars["battery_self_discharge_min_shortfall"][k] = (
+                    self_discharge_floor_shortfall
+                )
+                constraints.append(
+                    self_discharge_floor_shortfall <= np.cumsum(self_discharge_energy)
+                )
+
+            # SOC State (Wh) at every timestep t
             # SOC_t = SOC_init - Cumulative_Change
             # (Subtracting because positive flow is Discharge/Depletion)
             current_stored_energy = (soc_init_k * cap) - cumulative_energy
+            if self_discharge_energy is not None:
+                current_stored_energy -= np.cumsum(self_discharge_energy)
             current_stored_energy_list.append(current_stored_energy)
 
             # SOC-dependent charge power ceiling (issue #807).
@@ -6718,6 +6766,11 @@ class Optimization:
             # After recovery the usual hard SOC limits apply and cannot be violated again.
             constraints.append(
                 current_stored_energy
+                + (
+                    self_discharge_floor_shortfall
+                    if self_discharge_floor_shortfall is not None
+                    else 0.0
+                )
                 >= min_energy - self.param_soc_low_gap[k] * (1 - soc_low_recovered_k)
             )
             constraints.append(
@@ -6765,6 +6818,8 @@ class Optimization:
             # the equality still holds exactly whenever a schedule exists for it. Per
             # battery: each battery's own target relaxes independently.
             total_energy_change = cp.sum(energy_change)
+            if self_discharge_energy is not None:
+                total_energy_change += float(np.sum(self_discharge_energy))
             constraints.append(
                 total_energy_change
                 == (soc_init_k - soc_final_k) * cap
@@ -10569,6 +10624,9 @@ class Optimization:
                     p_sto_neg_list[k] * eff_chg_k
                 )
                 energy_change_k = power_flow_k * self.time_step
+                self_discharge_power = batt_conf["self_discharge_power"][k]
+                if self_discharge_power > 0:
+                    energy_change_k += self_discharge_power * self.time_step
                 cumulative_change_k = np.cumsum(energy_change_k)
                 soc_init_k = soc_init[k] if isinstance(soc_init, list) else soc_init
                 soc_opt_k = soc_init_k - (cumulative_change_k / cap_k)
@@ -11522,7 +11580,10 @@ class Optimization:
         # or export price by size, since a reserve can be traded for selling, for
         # not buying, or for room to soak up a paid (negative) import. Same scaling
         # and 1e-3 floor as the soc_final penalty above.
-        if any(soc_floor_present):
+        self_discharge_floor_active = batt_conf is not None and any(
+            batt_conf["self_discharge_power"]
+        )
+        if any(soc_floor_present) or self_discharge_floor_active:
             self.param_soc_floor_penalty.value = (
                 0.001
                 * SOC_FLOOR_SHORTFALL_PENALTY_FACTOR

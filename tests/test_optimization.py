@@ -223,6 +223,66 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
             kwargs.get("logger", logger),
         )
 
+    def run_battery_self_discharge_case(
+        self,
+        load_power,
+        load_cost,
+        *,
+        battery_conf,
+        soc_init,
+        soc_final,
+        set_nocharge_from_grid=False,
+        omit_self_discharge=False,
+    ):
+        """Run a short, grid-connected battery case for issue #1448 regressions."""
+        horizon = len(load_power)
+        data = self.prepare_forecast_data().iloc[:horizon].copy()
+        pv = np.zeros(horizon)
+        load = np.asarray(load_power, dtype=float)
+        unit_load_cost = np.asarray(load_cost, dtype=float)
+        unit_prod_price = np.zeros(horizon)
+        data["p_pv_forecast"] = pv
+        data["p_load_forecast"] = load
+
+        optim_conf = copy.deepcopy(self.optim_conf)
+        optim_conf.update(
+            {
+                "set_use_battery": True,
+                "number_of_deferrable_loads": 0,
+                "set_battery_dynamic": False,
+                "set_nodischarge_to_grid": True,
+                "set_nocharge_from_grid": set_nocharge_from_grid,
+            }
+        )
+        plant_conf = copy.deepcopy(self.plant_conf)
+        plant_conf.update(
+            {
+                "battery_nominal_energy_capacity": 1000,
+                "battery_discharge_power_max": 1000,
+                "battery_charge_power_max": 1000,
+                "battery_minimum_state_of_charge": 0.3,
+                "battery_maximum_state_of_charge": 0.9,
+                "battery_discharge_efficiency": 1.0,
+                "battery_charge_efficiency": 1.0,
+                **battery_conf,
+            }
+        )
+        if omit_self_discharge:
+            plant_conf.pop("battery_self_discharge_power", None)
+        opt = self.create_optimization(costfun="cost", optim_conf=optim_conf, plant_conf=plant_conf)
+        data[opt.var_load_cost] = unit_load_cost
+        data[opt.var_prod_price] = unit_prod_price
+        result = opt.perform_optimization(
+            data,
+            pv,
+            load,
+            unit_load_cost,
+            unit_prod_price,
+            soc_init=soc_init,
+            soc_final=soc_final,
+        )
+        return result, opt
+
     def prepare_forecast_data(self, df=None):
         """Prepare input data with load cost and production price forecasts.
 
@@ -3736,6 +3796,129 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
                     least = cp.Problem(cp.Minimize(p_grid_pos[t]), self.opt.prob.constraints)
                     least.solve(solver=cp.HIGHS)
                     self.assertAlmostEqual(floor[t], least.value, delta=0.5, msg=f"step {t}")
+
+    def test_battery_self_discharge_drains_idle_battery_by_power_times_timestep(self):
+        """Issue #1448: 100 W for 30-minute steps removes 50 Wh per step."""
+        result, opt = self.run_battery_self_discharge_case(
+            [0.0] * 4,
+            [0.2] * 4,
+            battery_conf={"battery_self_discharge_power": 100},
+            soc_init=0.5,
+            soc_final=0.3,
+        )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        np.testing.assert_allclose(
+            result["SOC_opt"].to_numpy(),
+            [0.45, 0.40, 0.35, 0.30],
+        )
+        np.testing.assert_allclose(result["P_batt"].to_numpy(), 0.0, atol=1e-5)
+
+    def test_battery_self_discharge_recharges_cheaply_to_preserve_soc_min(self):
+        """Issue #1448: cheap early energy offsets the later load and self-discharge."""
+        result, opt = self.run_battery_self_discharge_case(
+            [0.0, 0.0, 0.0, 100.0],
+            [0.05, 0.4, 0.4, 0.4],
+            battery_conf={"battery_self_discharge_power": 100},
+            soc_init=0.4,
+            soc_final=0.3,
+        )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertLess(result["P_batt"].iloc[0], -100.0)
+        self.assertGreater(result["P_batt"].iloc[-1], 50.0)
+        self.assertGreaterEqual(result["SOC_opt"].min(), 0.3 - 1e-5)
+        self.assertAlmostEqual(result["SOC_opt"].iloc[-1], 0.3, delta=1e-4)
+
+    def test_battery_self_discharge_is_bounded_when_minimum_soc_cannot_be_recharged(self):
+        """Issue #1448: unavailable self-discharge is bounded without infeasibility."""
+        result, opt = self.run_battery_self_discharge_case(
+            [0.0] * 2,
+            [0.2] * 2,
+            battery_conf={"battery_self_discharge_power": 100},
+            soc_init=0.3,
+            soc_final=0.2,
+            set_nocharge_from_grid=True,
+        )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        np.testing.assert_allclose(result["SOC_opt"].to_numpy(), [0.25, 0.2], atol=1e-5)
+        np.testing.assert_allclose(
+            opt.vars["battery_self_discharge_min_shortfall"][0].value, [50.0, 100.0]
+        )
+
+    def test_battery_self_discharge_keeps_low_soc_recovery_feasible(self):
+        """A run starting below soc_min retains the existing one-time recovery path."""
+        result, opt = self.run_battery_self_discharge_case(
+            [0.0] * 2,
+            [0.2] * 2,
+            battery_conf={"battery_self_discharge_power": 100},
+            soc_init=0.2,
+            soc_final=0.3,
+        )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertGreaterEqual(result["SOC_opt"].iloc[-1], 0.3 - 1e-5)
+
+    def test_battery_self_discharge_rejects_negative_power(self):
+        with self.assertRaisesRegex(ValueError, "battery_self_discharge_power.*>= 0"):
+            self.run_battery_self_discharge_case(
+                [0.0],
+                [0.2],
+                battery_conf={"battery_self_discharge_power": -1},
+                soc_init=0.5,
+                soc_final=0.5,
+            )
+
+    def test_battery_self_discharge_zero_default_matches_legacy_soc_balance(self):
+        """An absent setting and its new zero default build identical results."""
+        self.assertEqual(self.plant_conf["battery_self_discharge_power"], 0)
+        common = {
+            "battery_nominal_energy_capacity": 1000,
+            "battery_discharge_power_max": 1000,
+            "battery_charge_power_max": 1000,
+            "battery_minimum_state_of_charge": 0.0,
+            "battery_maximum_state_of_charge": 0.9,
+            "battery_discharge_efficiency": 1.0,
+            "battery_charge_efficiency": 1.0,
+        }
+        legacy, legacy_opt = self.run_battery_self_discharge_case(
+            [0.0] * 2,
+            [0.2] * 2,
+            battery_conf=common,
+            soc_init=0.5,
+            soc_final=0.5,
+            omit_self_discharge=True,
+        )
+        zero, zero_opt = self.run_battery_self_discharge_case(
+            [0.0] * 2,
+            [0.2] * 2,
+            battery_conf={**common, "battery_self_discharge_power": 0},
+            soc_init=0.5,
+            soc_final=0.5,
+        )
+        self.assertIn(legacy_opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertIn(zero_opt.optim_status, VALID_OPTIMAL_STATUSES)
+        pd.testing.assert_frame_equal(legacy, zero)
+
+    def test_battery_self_discharge_change_invalidates_optimization_cache(self):
+        """The plant-conf hash already covers this structural battery parameter."""
+        from emhass.command_line import OptimizationCache
+
+        plant_conf = copy.deepcopy(self.plant_conf)
+        zero_key = OptimizationCache._compute_cache_key(
+            self.optim_conf,
+            {**plant_conf, "battery_self_discharge_power": 0},
+            "profit",
+            self.retrieve_hass_conf,
+        )
+        drain_key = OptimizationCache._compute_cache_key(
+            self.optim_conf,
+            {**plant_conf, "battery_self_discharge_power": 100},
+            "profit",
+            self.retrieve_hass_conf,
+        )
+        self.assertNotEqual(zero_key, drain_key)
 
     def test_dayahead_forecast_optim_honours_soc_final(self):
         """Issue #1002: ``perform_dayahead_forecast_optim`` now accepts
