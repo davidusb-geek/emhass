@@ -10704,9 +10704,7 @@ def read_request_load_numbers(
                 continue
         if name == "deferrable_power_change_cost" and isinstance(values, list):
             values = [
-                None
-                if isinstance(value, str) and value.strip().lower() == "null"
-                else value
+                None if isinstance(value, str) and value.strip().lower() == "null" else value
                 for value in values
             ]
             optim_conf[name] = values

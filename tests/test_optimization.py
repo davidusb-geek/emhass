@@ -19631,9 +19631,7 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         zero_opt, zero = self._run_power_change_scenario([0.0], prices)
         self.assertEqual(len(absent_opt.prob.variables()), len(zero_opt.prob.variables()))
         self.assertEqual(len(absent_opt.prob.constraints), len(zero_opt.prob.constraints))
-        np.testing.assert_allclose(
-            absent["P_deferrable0"], zero["P_deferrable0"], atol=1e-6
-        )
+        np.testing.assert_allclose(absent["P_deferrable0"], zero["P_deferrable0"], atol=1e-6)
         self.assertNotIn("deferrable_power_change_cost", absent.columns)
         self.assertNotIn("deferrable_power_change_cost", zero.columns)
 

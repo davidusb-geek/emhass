@@ -5655,8 +5655,7 @@ class Optimization:
                 objective_terms.append(-weight * cp.sum(variation) / 1000.0)
             if boundary is not None:
                 objective_terms.append(
-                    -weight
-                    * cp.multiply(self.param_def_previous_power_valid[k], boundary)
+                    -weight * cp.multiply(self.param_def_previous_power_valid[k], boundary)
                 )
 
         # Deferrable Load Startup Penalties
@@ -10726,9 +10725,7 @@ class Optimization:
                 costs = np.zeros(self.num_timesteps)
                 if len(powers) and self.param_def_previous_power_valid[k].value > 0.5:
                     costs[0] = (
-                        weight
-                        * abs(powers[0] - self.param_def_previous_power[k].value)
-                        / 1000.0
+                        weight * abs(powers[0] - self.param_def_previous_power[k].value) / 1000.0
                     )
                 if len(powers) > 1:
                     costs[1:] = weight * np.abs(np.diff(powers)) / 1000.0
