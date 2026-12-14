@@ -39,7 +39,7 @@ jobs:
       artifact: ${{ steps.resolve.outputs.artifact }}
       head_ref: ${{ steps.resolve.outputs.head_ref }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -63,7 +63,7 @@ jobs:
     outputs:
       outcome: ${{ steps.verdict.outputs.outcome }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           path: trusted
@@ -82,7 +82,7 @@ jobs:
       # The verdict step reads the server's answer, so a failed gate does not stop the job here.
       - name: SonarQube Scan
         continue-on-error: true
-        uses: SonarSource/sonarqube-scan-action@c7ee0f9df90b7aa20e8dcf9695dcfe2e7da5b4f2 # v7.2.1
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         with:
@@ -93,6 +93,7 @@ jobs:
             -Dsonar.host.url=https://sonarcloud.io
             -Dsonar.sources=./src
             -Dsonar.tests=./tests
+            -Dsonar.sca.enabled=false
             -Dsonar.python.coverage.reportPaths=coverage.xml
             -Dsonar.working.directory=${{ runner.temp }}/scannerwork
             -Dsonar.scanner.metadataFilePath=${{ runner.temp }}/report-task.txt
@@ -118,7 +119,7 @@ jobs:
       pull-requests: read
       statuses: write
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 

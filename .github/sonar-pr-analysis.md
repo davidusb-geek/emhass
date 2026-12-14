@@ -49,6 +49,9 @@ First live check: one internal PR, then one fork PR with a deliberate finding (g
 
 ## Limitations
 
+- Commit statuses are per commit: two open PRs with one head are not analysed.
+- Sonar dependency analysis is switched off for PR scans (`sonar.sca.enabled=false`), so that no PR
+  build file is resolved while the token is present. Its effect has not been observed live.
 - Coverage truthfulness cannot be shown: the tested code writes the report.
 - A base or settings change invalidates a result only at the next trigger.
 - Pull requests tested before this change have no coverage artifact until `CodeCov` runs again.

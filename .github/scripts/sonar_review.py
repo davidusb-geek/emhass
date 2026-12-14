@@ -79,13 +79,13 @@ def quality_gate():
         return None
 
 
-def fingerprint(root, gate, run_id):
-    """Digest of everything trusted that decides a verdict. An unreadable gate prevents reuse."""
+def fingerprint(root, gate):
+    """Digest of everything trusted that decides a verdict."""
     digest = hashlib.sha256()
     for name in TRUSTED_FILES:
         digest.update(name.encode())
         digest.update((root / name).read_bytes())
-    digest.update(json.dumps(gate, sort_keys=True).encode() if gate else f"run {run_id}".encode())
+    digest.update(json.dumps(gate, sort_keys=True).encode())
     return digest.hexdigest()
 
 
@@ -105,17 +105,16 @@ def latest_statuses(api, repo, sha):
 
 def read_records(api, revision):
     """Policy records for this PR, and whether a request is waiting for coverage."""
-    records, waiting, seen_any = [], False, False
+    records, waiting, newest = [], False, True
     for status in latest_statuses(api, revision.repository, revision.head):
         match = _RECORD.fullmatch(status["description"] or "")
         if not match or int(match[1]) != revision.pr:
             continue
         seen = Revision(revision.repository, revision.pr, revision.head, match[2], match[3])
-        newest = seen == revision and not seen_any
-        seen_any = seen_any or seen == revision
+        # A request is unanswered only while nothing newer was recorded for this PR and head.
+        waiting = waiting or (newest and match[4] == "waiting")
+        newest = False
         if match[4] == "waiting":
-            # Only an unanswered request counts: nothing newer was recorded for this revision.
-            waiting = waiting or newest
             continue
         try:
             outcome = Outcome(match[4])
@@ -157,6 +156,17 @@ def is_maintainer(api, repo, user):
     return permission in ("admin", "write")
 
 
+def shared_head(api, repo, number, sha):
+    """Whether another open PR has this head. Its status would then show on both."""
+    for page in range(1, 11):
+        pulls = api(f"repos/{repo}/pulls?state=open&base=master&per_page=100&page={page}")
+        if any(p["head"]["sha"] == sha and p["number"] != number for p in pulls):
+            return True
+        if len(pulls) < 100:
+            return False
+    return True
+
+
 def coverage_runs(api, repo, pull):
     """Unprivileged coverage runs of the PR head, newest first."""
     workflow = COVERAGE_WORKFLOW.rsplit("/", 1)[-1]
@@ -188,7 +198,7 @@ def find_pull(api, repo, run):
     return None
 
 
-def resolve(api, event_name, payload, *, repo, actor, config, run_id):
+def resolve(api, event_name, payload, *, repo, actor, config, run_id, reusable=True):
     """Decide whether to analyse. Returns outputs for the scan job, or None."""
     comment, run = "", None
     if event_name == "workflow_run":
@@ -216,10 +226,15 @@ def resolve(api, event_name, payload, *, repo, actor, config, run_id):
         return None
     if pull["head"]["repo"] is None:
         return None
+    if shared_head(api, repo, pull["number"], pull["head"]["sha"]):
+        print(f"PR #{pull['number']} shares its head commit with another open PR: not analysed")
+        return None
 
     revision = Revision(repo, pull["number"], pull["head"]["sha"], pull["base"]["sha"], config)
     records, waiting = read_records(api, revision)
     draft = pull["draft"]
+    if not reusable:  # the quality gate is unreadable, so no earlier verdict can be trusted
+        records = tuple(r for r in records if r.outcome == Outcome.RUNNING)
     # A requested draft analysis that was waiting for coverage continues when coverage completes.
     requested = event == Event.SYNCHRONIZE and waiting
     if requested:
@@ -457,7 +472,8 @@ def report(api, env):
     pull = api(f"repos/{repo}/pulls/{revision.pr}")
     current = Revision(repo, revision.pr, pull["head"]["sha"], pull["base"]["sha"], env["CONFIG"])
     states = {Outcome.PASSED: "success", Outcome.FAILED_GATE: "failure"}
-    if can_publish(Record(revision, outcome), current, is_open=pull["state"] == "open"):
+    is_open = pull["state"] == "open" and not shared_head(api, repo, revision.pr, head)
+    if can_publish(Record(revision, outcome), current, is_open=is_open):
         post_status(api, revision, outcome, states.get(outcome, "error"), run_id)
     else:
         post_status(api, revision, Outcome.CANCELLED, "error", run_id)
@@ -468,13 +484,15 @@ def main(command):
     trusted = Path(__file__).resolve().parents[2]
     if command == "resolve":
         payload = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+        gate = quality_gate()
         result = resolve(
             gh,
             env["GITHUB_EVENT_NAME"],
             payload,
             repo=env["GITHUB_REPOSITORY"],
             actor=env["GITHUB_ACTOR"],
-            config=fingerprint(trusted, quality_gate(), env["GITHUB_RUN_ID"]),
+            config=fingerprint(trusted, gate),
+            reusable=gate is not None,
             run_id=env["GITHUB_RUN_ID"],
         )
         output(**(result or {"start": "false"}))

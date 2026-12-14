@@ -43,6 +43,7 @@ class FakeGitHub:
             {"id": 55, "name": "sonar-coverage", "expired": False, "size_in_bytes": 1000}
         ]
         self.statuses = []
+        self.others = []
         self.active_runs = set()
         self.permissions = {"maintainer": "write", "reader": "read"}
 
@@ -69,7 +70,7 @@ class FakeGitHub:
                 raise subprocess.CalledProcessError(1, "gh")
             return {"permission": self.permissions[user]}
         if path.startswith("pulls?"):
-            return [self.pull]
+            return [self.pull, *self.others]
         if path.startswith("pulls/"):
             return self.pull
         if path.startswith("commits/"):
@@ -97,8 +98,8 @@ def resolve(
         "dispatch": ("workflow_dispatch", {"inputs": {"pr": "7"}}),
     }
     name, payload = events[event]
-    config = kw.get("config", CONFIG)
-    return review.resolve(api, name, payload, repo=REPO, actor=actor, config=config, run_id=run_id)
+    kw = {"config": CONFIG, **kw}
+    return review.resolve(api, name, payload, repo=REPO, actor=actor, run_id=run_id, **kw)
 
 
 def states(api):
@@ -445,11 +446,56 @@ def test_a_scanner_that_never_submitted_is_unavailable(tmp_path):
     assert review.verdict(tmp_path / "none", "7", "token") == "unavailable"
 
 
-def test_an_unreadable_quality_gate_prevents_reuse():
+def test_the_quality_gate_is_part_of_the_fingerprint():
     gate = {"conditions": []}
-    assert review.fingerprint(ROOT, gate, "1") == review.fingerprint(ROOT, gate, "2")
-    assert review.fingerprint(ROOT, gate, "1") != review.fingerprint(ROOT, {"c": 1}, "1")
-    assert review.fingerprint(ROOT, None, "1") != review.fingerprint(ROOT, None, "2")
+    assert review.fingerprint(ROOT, gate) == review.fingerprint(ROOT, dict(gate))
+    assert review.fingerprint(ROOT, gate) != review.fingerprint(ROOT, {"conditions": [1]})
+
+
+def test_an_unreadable_quality_gate_prevents_reuse_but_still_coalesces():
+    api = FakeGitHub()
+    resolve(api, reusable=False)
+    api.active_runs.add(200)
+    assert resolve(api, run_id=201, reusable=False) is None
+    api.active_runs.clear()
+    finish(api)
+    assert resolve(api, run_id=300, reusable=False)["start"] == "true"
+
+
+@pytest.mark.parametrize("change", ["base", "config"])
+def test_a_waiting_draft_request_survives_a_base_or_settings_change(change):
+    api = FakeGitHub(draft=True, coverage="in_progress")
+    resolve(api, "comment")
+    api.runs = [api.run()]
+    config = CONFIG
+    if change == "base":
+        api.pull["base"]["sha"] = "e" * 40
+    else:
+        config = "d" * 64
+    assert resolve(api, run_id=300, config=config)["start"] == "true"
+
+
+def test_a_head_shared_with_another_open_pull_request_gets_no_status():
+    api = FakeGitHub()
+    api.others = [{**api.pull, "number": 8}]
+    assert resolve(api, "comment") is None
+    assert api.statuses == []
+
+
+def test_a_head_that_becomes_shared_during_the_scan_is_not_reported_as_passed():
+    api = FakeGitHub()
+    resolve(api)
+    api.others = [{**api.pull, "number": 8}]
+    finish(api)
+    assert states(api)[-1] == ("error", "cancelled")
+
+
+def test_actions_match_the_pins_used_by_the_coverage_workflow(workflow):
+    coverage = (ROOT / ".github" / "workflows" / "codecov.yaml").read_text(encoding="utf-8")
+    for job in workflow["jobs"].values():
+        for step in job["steps"]:
+            if "uses" in step:
+                assert step["uses"] in coverage
 
 
 @pytest.fixture(name="workflow", scope="module")

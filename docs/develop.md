@@ -400,7 +400,7 @@ Pull requests, including those from forks, are analysed by the `SonarQube PR` wo
 
 | When | What happens |
 | --- | --- |
-| A ready (non-draft) pull request is opened, reopened, updated or marked ready | It is analysed after its `CodeCov` run succeeds. |
+| A ready (non-draft) pull request is opened, reopened, updated or marked ready | It is analysed once the tests in its `CodeCov` run have passed. |
 | A draft is opened or updated | Nothing. Drafts are analysed only on request. |
 | The pull request author, or anyone with write access, comments exactly `/sonar review` | It is analysed, drafts included. This also repeats a finished analysis. |
 | A maintainer runs the `SonarQube PR` workflow from `master` with a pull request number | Same as the comment. |
@@ -414,13 +414,15 @@ As for any workflow, a first-time contributor's `CodeCov` run waits for a mainta
 | Success | The quality gate passed (`passed`). |
 | Failure | The quality gate failed (`failed_gate`). Fix the findings and update the pull request. |
 | Pending | An analysis is running (`running`), or a request is waiting for coverage (`waiting`). |
-| Error | No verdict: the analysis was `unavailable`, or `cancelled` because the pull request changed. |
+| Error | No verdict: the analysis was `unavailable`, or `cancelled` because the pull request or its base changed during the analysis. |
 
 Only "Success" is a pass, and a green `CodeCov` check alone does not mean that Sonar analysed the change. The status is not required for merging.
 
 A finished verdict is not repeated automatically while the head, the base commit and the analysis settings are unchanged, for example when a draft whose analysis you requested is marked ready. A change to `master` or to the settings does not re-analyse open pull requests: the status shown is for the revision named in its description, so comment `/sonar review` to refresh it before merging.
 
 The result is unavailable if the tests fail, if SonarQube Cloud does not answer in time, or if there is no coverage to read. Coverage is kept as an artifact of the `CodeCov` run and expires. A pull request last tested before this workflow existed has none: add a commit, or close and reopen it. If the head conflicts with `master`, the workflows do not run at all. To retry, comment `/sonar review`.
+
+A status belongs to a commit, so nothing is analysed while two open pull requests have the same head commit. Close the duplicate, then comment `/sonar review`.
 
 **How fork code is kept away from credentials.** `CodeCov` runs the pull request's code without secrets and saves `coverage.xml` with the `master` commit it tested. `SonarQube PR` then runs only code from `master`. It fetches the pull request's files, merges them into that commit itself and hands them to the scanner as data: nothing is installed, imported or executed. The pull request's `sonar-project.properties` is replaced by the one on `master`, so changes to Sonar settings or to these workflows take effect only after merging. When changing `.github/workflows/sonar-pr.yaml` or `.github/scripts/sonar_review*.py`, never run contributor code in that workflow and never put event text into a `run:` script.
 
