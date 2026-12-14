@@ -175,9 +175,11 @@ def resolve(api, event_name, payload, *, repo, run_id):
 
     run = coverage_run(api, repo, pull)
     if run is None or run["status"] != "completed" or run["conclusion"] == "action_required":
-        if run is None and pull.get("mergeable") is False:
+        # A conflicted PR never gets a test run; GitHub reports that late, so require a clean one.
+        if run is None and pull.get("mergeable") is not True:
             return answer(
-                "Refused: resolve the conflicts with `master` first, so the tests can run."
+                "No `CodeCov` run exists for this commit. Resolve any conflicts with `master`, "
+                "then comment `/sonar review` again."
             )
         if word != "waiting":
             post(api, repo, head, pr, "waiting", here)

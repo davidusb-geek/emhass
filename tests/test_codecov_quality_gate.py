@@ -48,7 +48,8 @@ def test_upload_and_scan_are_skipped_only_for_fork_pull_requests(job, action):
 
 def test_coverage_is_kept_for_pull_requests_without_secrets(job):
     step = job["steps"][_step_index(job, "actions/upload-artifact")]
-    assert "head.repo.fork" in step["if"] and "dependabot[bot]" in step["if"]
+    assert "head.repo.fork" in step["if"]
+    assert "github.event.pull_request.user.login == 'dependabot[bot]'" in step["if"]
     assert step["with"]["path"].split() == ["coverage.xml", "sonar-base.txt"]
 
 

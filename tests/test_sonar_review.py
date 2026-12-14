@@ -37,6 +37,7 @@ class FakeGitHub:
             "user": {"login": "contributor", "id": 1},
             "head": {"sha": HEAD, "ref": "feature", "repo": {"full_name": FORK}},
             "base": {"ref": "master"},
+            "mergeable": True,
         }
         self.runs = [self.run(100, coverage)] if coverage else []
         self.artifacts = [
@@ -239,9 +240,10 @@ def test_a_request_waits_for_the_tests_and_is_honoured_once_for_a_draft(run):
     assert resolve(api, run_id=400) is None
 
 
-def test_a_conflicted_pull_request_is_refused_instead_of_queued():
+@pytest.mark.parametrize("mergeable", [False, None])
+def test_a_request_that_can_never_be_tested_is_not_queued(mergeable):
     api = FakeGitHub(coverage=None)
-    api.pull["mergeable"] = False
+    api.pull["mergeable"] = mergeable
     assert resolve(api, "comment") is None
     assert api.statuses == []
     assert "conflicts" in api.comments[0]["body"]
