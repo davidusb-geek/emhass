@@ -424,11 +424,12 @@ The `SonarQube PR` workflow analyses pull requests from forks, and from Dependab
 | A ready pull request is opened, reopened or updated | It is analysed after the tests in its `CodeCov` run pass. |
 | A draft is marked ready | It is analysed with the coverage already measured; the tests do not run again. |
 | A draft is opened or updated | Nothing. |
-| The author, or an owner, member or collaborator, comments exactly `/sonar review` | It is analysed, drafts included, and the workflow replies with the state of the request. A commit that already has a verdict is not analysed again. |
+| The author, or an owner, member or collaborator, comments exactly `/sonar review` | It is analysed, drafts included, and the workflow replies with the state of the request. A verdict is reused until `CodeCov` runs again for that commit. |
 | A maintainer runs `SonarQube PR` from `master` with a pull request number | It is analysed again, for example after the quality gate settings changed. |
 
 The verdict is the `sonar/pr-<number>` status on the head commit, together with one reply comment that is edited in place when someone has asked for the analysis. `success` is the only pass; `failure` is a failed gate; `error` means no verdict (`unavailable` or `superseded`). SonarQube Cloud adds its own check and summary comment with the findings.
 
+- **Check the number in the status name.** Another pull request can be opened on the same commit, and its `sonar/pr-<number>` status is listed on the commit too.
 - **Coverage is advisory.** It is measured by the pull request's own test run, and a contributor can write any numbers into it. Judge the coverage condition of the gate accordingly.
 - **The status names the `master` commit analysed** (`base`). Later changes to `master` do not re-analyse open pull requests; update the branch to analyse against current `master`.
 - **Pull requests last tested before this workflow existed** have no saved coverage: update the branch, or close and reopen the pull request. A first-time contributor's run also needs a maintainer's approval.

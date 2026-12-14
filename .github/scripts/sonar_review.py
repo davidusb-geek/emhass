@@ -175,7 +175,12 @@ def resolve(api, event_name, payload, *, repo, run_id):
 
     run = coverage_run(api, repo, pull)
     if run is None or run["status"] != "completed" or run["conclusion"] == "action_required":
-        post(api, repo, head, pr, "waiting", here)
+        if run is None and pull.get("mergeable") is False:
+            return answer(
+                "Refused: resolve the conflicts with `master` first, so the tests can run."
+            )
+        if word != "waiting":
+            post(api, repo, head, pr, "waiting", here)
         return answer(
             "Queued until the `CodeCov` tests of this commit finish. "
             "A first-time contributor's run needs a maintainer's approval."

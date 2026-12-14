@@ -18,5 +18,8 @@ Constraints to keep:
   as the existing `CodeCov` job does, because that is what coverage was measured on.
 - `pull_request_target` is not used; `sonar-pr-ready.yaml` carries the draft-to-ready event.
 
+A failed quality-gate step still passes its verdict on: the runner (checked at actions/runner
+`75697f7`) processes composite and job outputs after a failed step.
+
 Unverified until it runs from `master`: event delivery, fork decoration, coverage import through the
-rewritten `<source>` path, the quality-gate outputs, and Dependabot.
+rewritten `<source>` path, and Dependabot.

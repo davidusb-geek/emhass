@@ -239,6 +239,22 @@ def test_a_request_waits_for_the_tests_and_is_honoured_once_for_a_draft(run):
     assert resolve(api, run_id=400) is None
 
 
+def test_a_conflicted_pull_request_is_refused_instead_of_queued():
+    api = FakeGitHub(coverage=None)
+    api.pull["mergeable"] = False
+    assert resolve(api, "comment") is None
+    assert api.statuses == []
+    assert "conflicts" in api.comments[0]["body"]
+
+
+def test_asking_again_while_queued_posts_no_second_status():
+    api = FakeGitHub(coverage="in_progress")
+    resolve(api, "comment")
+    resolve(api, "comment", run_id=201)
+    assert api.states == [("pending", "waiting")]
+    assert len(api.comments) == 1
+
+
 @pytest.mark.parametrize(
     "artifacts",
     [
