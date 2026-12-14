@@ -13,8 +13,9 @@ Constraints to keep:
 - Never execute anything from the pull request in `sonar-pr.yaml`. `actions/checkout` refuses fork
   code under `workflow_run`; sources are fetched with plain `git` without config, hooks or symlinks.
 - The base is derived from the run's `created_at` (first-parent history of `master`), never from
-  anything the pull request writes. If `master` moved in the seconds between GitHub computing its
-  merge and creating the run, coverage lines of files changed there can be slightly off.
+  anything the pull request writes. It goes by committer date, so it can pick a commit the tests never
+  saw: one committed before the run but pushed to `master` after it, or one missing from GitHub's
+  merge because `master` moved just before the run. Coverage lines of files changed there can be off.
 - Authorisation of `/sonar review` uses `author_association`. That matches write access while the
   repository belongs to a personal account; under an organisation `MEMBER` would be too broad.
 - SonarQube Cloud documents analysis of the PR branch head. This analyses the merge of head and base,
