@@ -1,7 +1,8 @@
 name: SonarQube PR ready
 
 # Lets `SonarQube PR` analyse a fork pull request when it leaves draft, reusing the coverage that
-# `CodeCov` already produced. It does nothing itself and needs no permissions.
+# `CodeCov` already produced. It does nothing itself and needs no permissions. It runs for every pull
+# request; `SonarQube PR` ignores branches of this repository.
 on:
   pull_request:
     branches: [ master ]
@@ -11,7 +12,6 @@ permissions: {}
 
 jobs:
   ready:
-    if: github.event.pull_request.head.repo.fork || github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - run: echo "Ready for Sonar analysis"

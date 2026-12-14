@@ -216,6 +216,7 @@ def resolve(api, event_name, payload, *, repo, run_id):
         "head": head,
         "run": run["id"],
         "artifact": usable[0]["id"],
+        "tested": run["created_at"],
         "head_ref": re.sub(r"[^A-Za-z0-9._/-]", "-", pull["head"]["ref"])[:200],
     }
 
@@ -260,14 +261,15 @@ def git(directory, *args):
     return done.stdout.strip()
 
 
-def checkout_merge(directory, remote, pr, head, base):
-    """Check out the merge of ``head`` into the tested ``base``, computed here.
+def checkout_merge(directory, remote, pr, head, tested_at):
+    """Check out the merge of ``head`` into the ``master`` of the test run, and return that base.
 
-    CodeCov measured coverage on this merge. Forks share the repository's object store, so a merge
-    commit named by an artifact could hold any tree: only ``base`` is used, and only if on master.
+    CodeCov measured coverage on such a merge. The base is the last commit on master when GitHub
+    created the run: nothing the pull request writes can choose it.
     """
-    if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (head, base)):
-        raise Unavailable("invalid commit identifier")
+    stamp = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
+    if not re.fullmatch(r"[0-9a-f]{40}", head) or not re.fullmatch(stamp, tested_at):
+        raise Unavailable("invalid commit or test time")
     directory.mkdir(parents=True)
     git(directory, "init", "-q")
     master = "+refs/heads/master:refs/remotes/origin/master"
@@ -275,10 +277,14 @@ def checkout_merge(directory, remote, pr, head, base):
     git(directory, "fetch", "-q", "--no-tags", remote, f"refs/pull/{int(pr)}/head")
     if git(directory, "rev-parse", "FETCH_HEAD") != head:
         raise Unavailable("the pull request head moved")
-    git(directory, "merge-base", "--is-ancestor", base, "refs/remotes/origin/master")
+    newest = ["rev-list", "-1", "--first-parent", f"--before={tested_at}"]
+    base = git(directory, *newest, "refs/remotes/origin/master")
+    if not base:
+        raise Unavailable("master has no commit from before the test run")
     tree = git(directory, "merge-tree", "--write-tree", base, head).splitlines()[0]
     merged = git(directory, "commit-tree", tree, "-p", base, "-p", head, "-m", "analysis merge")
     git(directory, "checkout", "-q", "--detach", merged)
+    return base
 
 
 def write_settings(trusted, sources, *, pr, head, head_ref, coverage):
@@ -308,11 +314,11 @@ def prepare(api, env, trusted):
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             if sum(item.file_size for item in archive.infolist()) > MAX_COVERAGE:
                 raise Unavailable("coverage artifact is too large")
-            base = archive.read("sonar-base.txt").decode("ascii").strip()
             report = archive.read("coverage.xml")
-    except (zipfile.BadZipFile, KeyError, UnicodeDecodeError) as error:
+    except (zipfile.BadZipFile, KeyError) as error:
         raise Unavailable("coverage artifact is malformed") from error
-    checkout_merge(sources, f"https://github.com/{repo}.git", env["PR"], env["HEAD_SHA"], base)
+    remote = f"https://github.com/{repo}.git"
+    base = checkout_merge(sources, remote, env["PR"], env["HEAD_SHA"], env["TESTED_AT"])
     write_settings(
         trusted,
         sources,

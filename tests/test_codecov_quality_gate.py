@@ -50,7 +50,7 @@ def test_coverage_is_kept_for_pull_requests_without_secrets(job):
     step = job["steps"][_step_index(job, "actions/upload-artifact")]
     assert "head.repo.fork" in step["if"]
     assert "github.event.pull_request.user.login == 'dependabot[bot]'" in step["if"]
-    assert step["with"]["path"].split() == ["coverage.xml", "sonar-base.txt"]
+    assert step["with"]["path"] == "coverage.xml"
 
 
 def test_coverage_is_uploaded_before_the_gate_can_fail_the_job(job):

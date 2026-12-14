@@ -39,6 +39,7 @@ jobs:
       head: ${{ steps.resolve.outputs.head }}
       run: ${{ steps.resolve.outputs.run }}
       artifact: ${{ steps.resolve.outputs.artifact }}
+      tested: ${{ steps.resolve.outputs.tested }}
       head_ref: ${{ steps.resolve.outputs.head_ref }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -80,6 +81,7 @@ jobs:
           PR: ${{ needs.resolve.outputs.pr }}
           HEAD_SHA: ${{ needs.resolve.outputs.head }}
           HEAD_REF: ${{ needs.resolve.outputs.head_ref }}
+          TESTED_AT: ${{ needs.resolve.outputs.tested }}
           SOURCES: ${{ github.workspace }}/pr-sources
         run: python3 -I trusted/.github/scripts/sonar_review.py prepare
 

@@ -39,18 +39,12 @@ jobs:
           uv run --no-sync coverage xml -o coverage.xml
 
       # Forks and Dependabot get no secrets here, so `SonarQube PR` analyses them from this artifact.
-      - name: Record the tested base commit
-        if: github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork || github.event.pull_request.user.login == 'dependabot[bot]')
-        run: git rev-parse HEAD^1 > sonar-base.txt
-
       - name: Keep coverage for Sonar analysis
         if: github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork || github.event.pull_request.user.login == 'dependabot[bot]')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sonar-coverage
-          path: |
-            coverage.xml
-            sonar-base.txt
+          path: coverage.xml
           if-no-files-found: error
           overwrite: true
 

@@ -6,6 +6,7 @@ pull request decoration need the workflows on the default branch and are not exe
 
 import importlib.util
 import io
+import os
 import subprocess
 import zipfile
 from pathlib import Path
@@ -54,6 +55,7 @@ class FakeGitHub:
             "path": ".github/workflows/codecov.yaml",
             "head_sha": HEAD,
             "head_branch": "feature",
+            "created_at": "2026-12-14T00:00:00Z",
             "head_repository": {"full_name": FORK, "owner": {"login": "contributor"}},
             **extra,
         }
@@ -356,50 +358,71 @@ def test_hostile_coverage_reports_are_unavailable(data):
         review.check_coverage(data, "/work", "/work/pr")
 
 
-def git(directory, *args):
+def git(directory, *args, day=None):
     command = ["git", "-C", str(directory), "-c", "user.name=t", "-c", "user.email=t@t"]
-    done = subprocess.run([*command, *args], check=True, capture_output=True, text=True)
+    env = os.environ | ({"GIT_COMMITTER_DATE": f"2026-01-0{day}T00:00:00Z"} if day else {})
+    done = subprocess.run([*command, *args], check=True, capture_output=True, text=True, env=env)
     return done.stdout.strip()
 
 
-def commit(repo, name):
+def commit(repo, name, day):
     (repo / name).write_text(name, encoding="utf-8")
     git(repo, "add", name)
-    git(repo, "commit", "-qm", name)
+    git(repo, "commit", "-qm", name, day=day)
     return git(repo, "rev-parse", "HEAD")
 
 
 @pytest.fixture(name="remote")
 def fixture_remote(tmp_path):
+    """master: a (1st), c (3rd), merge of side (5th), d (7th). side was committed on the 4th."""
     repo = tmp_path / "remote"
     repo.mkdir()
     git(repo, "init", "-q", "-b", "master")
-    start = commit(repo, "a.py")
+    commits = {"a": commit(repo, "a.py", 1)}
     git(repo, "checkout", "-qb", "pr")
-    head = commit(repo, "b.py")
-    git(repo, "update-ref", "refs/pull/7/head", head)
+    commits["head"] = commit(repo, "b.py", 2)
+    git(repo, "update-ref", "refs/pull/7/head", commits["head"])
     git(repo, "checkout", "-q", "master")
-    return repo, start, commit(repo, "c.py"), head
+    commits["c"] = commit(repo, "c.py", 3)
+    git(repo, "checkout", "-qb", "side")
+    commits["side"] = commit(repo, "side.py", 4)
+    git(repo, "checkout", "-q", "master")
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge side", "side", day=5)
+    commits["merge"] = git(repo, "rev-parse", "HEAD")
+    commits["d"] = commit(repo, "d.py", 7)
+    return repo, commits
 
 
-def test_the_merge_is_computed_from_the_verified_base_and_head(remote, tmp_path):
-    repo, _, base, head = remote
+@pytest.mark.parametrize(
+    "day, base, files",
+    [
+        (4, "c", ["a.py", "b.py", "c.py"]),  # the side commit is newer, but master was at c
+        (6, "merge", ["a.py", "b.py", "c.py", "side.py"]),  # d came after the test run
+    ],
+)
+def test_the_base_is_master_as_it_was_when_the_tests_ran(day, base, files, remote, tmp_path):
+    repo, commits = remote
     checkout = tmp_path / "checkout"
-    review.checkout_merge(checkout, str(repo), 7, head, base)
-    assert sorted(p.name for p in checkout.glob("*.py")) == ["a.py", "b.py", "c.py"]
-    assert git(checkout, "log", "-1", "--format=%P").split() == [base, head]
+    tested = f"2026-01-0{day}T12:00:00Z"
+    assert review.checkout_merge(checkout, str(repo), 7, commits["head"], tested) == commits[base]
+    assert sorted(p.name for p in checkout.glob("*.py")) == files
+    parents = git(checkout, "log", "-1", "--format=%P").split()
+    assert parents == [commits[base], commits["head"]]
 
 
-@pytest.mark.parametrize("case", ["base not on master", "head moved", "option as base"])
-def test_an_unverifiable_revision_is_not_checked_out(case, remote, tmp_path):
-    repo, start, base, head = remote
-    wanted = {
-        "base not on master": (head, head),
-        "head moved": (start, base),
-        "option as base": (head, "--upload-pack=x"),
-    }[case]
+@pytest.mark.parametrize(
+    "head, tested",
+    [
+        ("a", "2026-01-06T00:00:00Z"),  # not the pull request head
+        ("head", "2025-01-01T00:00:00Z"),  # before master existed
+        ("head", "--all"),
+        ("head", ""),
+    ],
+)
+def test_an_unverifiable_revision_is_not_checked_out(head, tested, remote, tmp_path):
+    repo, commits = remote
     with pytest.raises(review.Unavailable):
-        review.checkout_merge(tmp_path / "checkout", str(repo), 7, *wanted)
+        review.checkout_merge(tmp_path / "checkout", str(repo), 7, commits[head], tested)
 
 
 def test_contributor_sonar_settings_are_replaced(tmp_path):
@@ -488,3 +511,4 @@ def test_events_cancellation_and_the_secretless_ready_trigger(workflow):
     assert ready["on"] == {"pull_request": {"branches": ["master"], "types": ["ready_for_review"]}}
     assert ready["permissions"] == {}
     assert "secrets." not in str(ready) and "uses" not in str(ready["jobs"])
+    assert "if" not in ready["jobs"]["ready"], "a skipped job reads as a failed check"

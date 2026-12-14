@@ -431,7 +431,7 @@ The verdict is the `sonar/pr-<number>` status on the head commit, together with 
 
 - **Check the number in the status name.** Another pull request can be opened on the same commit, and its `sonar/pr-<number>` status is listed on the commit too.
 - **Coverage is advisory.** It is measured by the pull request's own test run, and a contributor can write any numbers into it. Judge the coverage condition of the gate accordingly.
-- **The status names the `master` commit analysed** (`base`). Later changes to `master` do not re-analyse open pull requests; update the branch to analyse against current `master`.
+- **The status names the `master` commit analysed** (`base`): the latest one when the tests started. A verdict stays on the pull request when `master` moves on. Later changes to `master` do not re-analyse open pull requests; update the branch to analyse against current `master`.
 - **Pull requests last tested before this workflow existed** have no saved coverage: update the branch, or close and reopen the pull request. A first-time contributor's run also needs a maintainer's approval.
 - After three `unavailable` attempts on the same coverage, only a maintainer can start another.
 - The pull request's `sonar-project.properties` is replaced by the one on `master`, and dependency analysis is off for these scans.
