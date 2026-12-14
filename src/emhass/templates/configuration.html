@@ -150,6 +150,10 @@
         <div id="loader"></div>
       </div>
 
+      <!-- Held logins and tokens whose server in config.json is not the confirmed one.
+           Filled by configuration_script.js (loadServerChanges) with text nodes only. -->
+      <div id="server-changes" class="card server-changes" style="display: none" aria-live="polite"></div>
+
       <div id="alert" class="alert" style="display: none">
         <span
           class="closebtn"

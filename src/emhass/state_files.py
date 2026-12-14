@@ -917,6 +917,67 @@ def read_params_now(emhass_conf: dict) -> dict | None:
     return _read_params_sync(emhass_conf)
 
 
+# The servers each stored database login and remote solver token may go to (see
+# emhass.server_pins). Kept in the private folder, never in a data folder moved to /share.
+PINS_FILE = "server_pins.json"
+PINS_MAX_BYTES = 1 << 20
+PINS_VERSION = 1
+
+
+def pins_path(emhass_conf: dict) -> pathlib.Path:
+    return private_dir(emhass_conf) / PINS_FILE
+
+
+def read_pins_now(emhass_conf: dict) -> dict | None:
+    """The record of confirmed servers, or None when there is none.
+
+    Raises StateFileUnreadable when the file as a whole cannot be used: a link, a folder or
+    not a regular file, larger than PINS_MAX_BYTES, not JSON, or not the shape of version
+    1 (an object with the int "version" 1, a bool "config_from_share" and an object
+    "pins"), or when it cannot be opened. Single entries are never checked here."""
+    path = pins_path(emhass_conf)
+    try:
+        content = read_regular_file(path, nofollow=True, max_size=PINS_MAX_BYTES)
+    except FileNotFoundError:
+        return None
+    except FileTooLarge as exc:
+        raise StateFileUnreadable(f"{PINS_FILE} is too large") from exc
+    except NotARegularFile as exc:
+        raise StateFileUnreadable(f"{PINS_FILE} is not a regular file") from exc
+    except OSError as exc:
+        raise StateFileUnreadable(f"{PINS_FILE} cannot be opened") from exc
+    try:
+        record = orjson.loads(content)
+    except orjson.JSONDecodeError as exc:
+        raise StateFileUnreadable(f"{PINS_FILE} is not valid JSON") from exc
+    version = record.get("version") if isinstance(record, dict) else None
+    if (
+        not isinstance(record, dict)
+        or isinstance(version, bool)
+        or not isinstance(version, int)
+        or version != PINS_VERSION
+        or not isinstance(record.get("config_from_share"), bool)
+        or not isinstance(record.get("pins"), dict)
+    ):
+        raise StateFileUnreadable(f"{PINS_FILE} does not hold a record of servers")
+    return record
+
+
+def pins_content(record: dict) -> bytes:
+    """What ``server_pins.json`` holds for ``record``. ValueError when it would be larger
+    than PINS_MAX_BYTES (it could not be read back)."""
+    content = orjson.dumps(record, option=orjson.OPT_SORT_KEYS)
+    if len(content) > PINS_MAX_BYTES:
+        raise ValueError(f"{PINS_FILE} would be too large")
+    return content
+
+
+def write_pins(emhass_conf: dict, record: dict) -> None:
+    """Replace ``server_pins.json`` whole, mode 0600 (replace_whole_sync). Raises
+    ValueError for a record over PINS_MAX_BYTES and OSError when it cannot be written."""
+    _write_private_sync(pins_path(emhass_conf), pins_content(record))
+
+
 async def write_injection(emhass_conf: dict, injection_dict: dict) -> None:
     """Save the results page's parts: a dict of HTML strings."""
     content = orjson.dumps({str(k): str(v) for k, v in injection_dict.items()})
@@ -1018,12 +1079,12 @@ STALE_TEMPORARY_S = 3600
 
 
 def remove_stale_temporaries(emhass_conf: dict) -> None:
-    """Best effort: delete the temporary files of params.json, injection_dict.json and
-    the key that a killed process left in the private folder (older than an hour, so a
-    worker writing one right now keeps it)."""
+    """Best effort: delete the temporary files of params.json, injection_dict.json,
+    server_pins.json and the key that a killed process left in the private folder (older
+    than an hour, so a worker writing one right now keeps it)."""
     try:
         folder = private_dir(emhass_conf)
-        for name in (PARAMS_FILE, INJECTION_FILE, KEY_FILE):
+        for name in (PARAMS_FILE, INJECTION_FILE, KEY_FILE, PINS_FILE):
             for pattern in (f"{name}.*.tmp", f".{name}.*.tmp"):
                 for leftover in folder.glob(pattern):
                     if time.time() - leftover.lstat().st_mtime > STALE_TEMPORARY_S:
