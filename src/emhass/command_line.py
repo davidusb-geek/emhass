@@ -5179,18 +5179,18 @@ async def _publish_data(
         )
         return None
     # Determine Closest Index
-    if "step_effective_start" in opt_res_latest:
-        now = pd.Timestamp(utils._get_now())
-        effective = pd.DatetimeIndex(
-            pd.to_datetime(opt_res_latest["step_effective_start"], utc=True)
-        )
-        idx_closest = effective.get_indexer([now], method="ffill")[0]
-        if idx_closest < 0 or now >= effective[-1] + pd.Timedelta(
+    if "step_duration_seconds" in opt_res_latest:
+        # A shortened plan's rows are still intervals of the native grid: publish the
+        # one running now ("nearest" could pick the next). Row 0 may be published
+        # before its effective start, so the actuator can apply it at that instant.
+        index = opt_res_latest.index
+        now = pd.Timestamp(utils._get_now()).tz_convert(index.tz)
+        idx_closest = index.get_indexer([now], method="ffill")[0]
+        end = index[-1] + pd.Timedelta(
             seconds=float(opt_res_latest["step_duration_seconds"].iloc[-1])
-        ):
-            logger.error(
-                "Shortened first-step plan is not effective at this time; nothing published"
-            )
+        )
+        if idx_closest < 0 or now >= end:
+            logger.error("Shortened first-step plan does not cover this time; nothing published")
             return None
     else:
         idx_closest = _get_closest_index(

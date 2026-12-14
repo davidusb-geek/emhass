@@ -3150,12 +3150,32 @@ class TestPublishInfeasibleGuard(unittest.IsolatedAsyncioTestCase):
             },
             index=idx,
         )
-        for now in (idx[0], idx[-1] + pd.Timedelta(minutes=5)):
+        for now in (idx[0] - pd.Timedelta(seconds=1), idx[-1] + pd.Timedelta(minutes=5)):
             with (
                 patch("emhass.command_line._get_params", return_value={"passed_data": {}}),
                 patch("emhass.utils._get_now", return_value=now),
             ):
                 self.assertIsNone(await publish_data({}, logger, opt_res_latest=plan))
+
+    async def test_shortened_plan_publishes_the_running_interval(self):
+        """Row 0 is publishable ahead of its 60 s effective start, and "nearest"
+        rounding never moves on to row 1 before the native boundary."""
+        idx = pd.date_range("2026-02-01T12:00:00Z", periods=5, freq="30min")
+        plan = pd.DataFrame(
+            {"P_Load": 500.0, "step_duration_seconds": [1740.0] + [1800.0] * 4}, index=idx
+        )
+        idd = {"retrieve_hass_conf": {"method_ts_round": "nearest"}}
+        for seconds, row in ((40, 0), (90, 0), (1700, 0), (1800, 1)):
+            with (
+                patch("emhass.utils._get_now", return_value=idx[0] + pd.Timedelta(seconds=seconds)),
+                patch("emhass.command_line._get_params", return_value={"passed_data": {}}),
+                patch(
+                    "emhass.command_line._forecast_and_setpoint_posts", side_effect=LookupError
+                ) as first,
+                self.assertRaises(LookupError),
+            ):
+                await publish_data(idd, logger, opt_res_latest=plan)
+            self.assertEqual(first.call_args.args[0].idx, row)
 
 
 class TestOptimizationCache(unittest.TestCase):

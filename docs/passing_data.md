@@ -892,6 +892,12 @@ successful plan before the effective instant, and applying it at that instant.
 An optimization finishing after the requested instant is refused; retry with a
 new valid effective instant rather than treating a stale plan as current.
 
+A requirement or window counted in steps still means full native steps of energy:
+`operating_timesteps_of_each_deferrable_load: [2]` on a 5 minute grid asks for 10
+minutes at nominal power. A requirement that no longer fits the shortened horizon or
+window gives an `Infeasible` plan, which is not published; the relaxed retry of ordinary
+runs is not used.
+
 The initial scope is the CVXPY single-battery/single-inverter model (or no battery),
 standard continuous and semi-continuous deferrables, and native single- or
 multi-component capacity charges. Thermal and sequence loads, coordinated solvers,

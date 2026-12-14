@@ -111,3 +111,57 @@ def test_unsupported_feature(first_step):
     opt = build_optimization({"set_battery_dynamic": True})
     with pytest.raises(utils.RuntimeParamError, match="set_battery_dynamic"):
         solve(opt, first_step)
+
+
+def test_objective_weights_the_shortened_step(first_step):
+    """Step 0 is cheaper per kWh. Weighting its power by the full step would price it
+    at 0.25 * 5 / 4 = 0.3125 and move the load to step 1."""
+    opt = build_optimization(
+        {
+            "number_of_deferrable_loads": 1,
+            "nominal_power_of_deferrable_loads": [3000],
+            "treat_deferrable_load_as_semi_cont": [False],
+            "set_deferrable_load_single_constant": [False],
+            "set_deferrable_startup_penalty": [0],
+            "operating_hours_of_each_deferrable_load": [4 / 60],
+            "start_timesteps_of_each_deferrable_load": [0],
+            "end_timesteps_of_each_deferrable_load": [0],
+        }
+    )
+    pv, load, data = make_scenario([0] * 6, 0.5, 0.0)
+    data.loc[data.index[:2], "unit_load_cost"] = [0.25, 0.28]
+    res = opt.perform_naive_mpc_optim(
+        data, pv, load, len(data), first_time_step_effective_time=first_step
+    )
+    assert res["P_deferrable0"].tolist() == pytest.approx([3000, 0, 0, 0, 0, 0])
+
+
+def battery_optimization():
+    return build_optimization(
+        {"set_use_battery": True, "set_nodischarge_to_grid": False},
+        {"battery_discharge_power_max": 6000, "battery_charge_power_max": 6000},
+    )
+
+
+def test_soc_target_uses_remaining_duration(first_step):
+    res = solve(battery_optimization(), first_step, soc_init=0.6, soc_final=0.5)
+    energy = np.dot(res["P_batt"], res["step_duration_seconds"]) / 3600
+    assert energy == pytest.approx(1000)
+    assert res["SOC_opt"].iloc[-1] == pytest.approx(0.5)
+
+
+def test_discharge_energy_budget_uses_remaining_duration(first_step):
+    pv, load, data = make_scenario([6000, 0, 0, 0, 0, 0], 0.05, 0.0)
+    data.loc[data.index[0], "unit_load_cost"] = 1.0
+    res = battery_optimization().perform_naive_mpc_optim(
+        data,
+        pv,
+        load,
+        len(data),
+        soc_init=0.6,
+        soc_final=0.6,
+        battery_discharge_energy_max=100,
+        first_time_step_effective_time=first_step,
+    )
+    # The whole budget goes to the dear step: 100 Wh over 240 s.
+    assert res["P_batt"].iloc[0] == pytest.approx(1500)

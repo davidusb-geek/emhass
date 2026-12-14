@@ -3015,3 +3015,16 @@ def test_shortened_step_runtime_solve(tmp_path):
     assert result["optim_status"].iloc[0] == "Optimal"
     assert result["step_duration_seconds"].iloc[0] == pytest.approx(1740)
     assert result["P_grid_pos"].iloc[0] == pytest.approx(500)
+
+    with time_machine.travel(now, tick=False) as clock:
+        # A solve that finishes after the effective instant is refused.
+        solve = idd["opt"].perform_naive_mpc_optim
+
+        def slow_solve(*args, **kwargs):
+            result = solve(*args, **kwargs)
+            clock.shift(60)
+            return result
+
+        idd["opt"].perform_naive_mpc_optim = slow_solve
+        with pytest.raises(utils.RuntimeParamError, match="passed before optimization"):
+            asyncio.run(command_line.naive_mpc_optim(idd, logger, save_data_to_file=False))

@@ -184,4 +184,4 @@ This action will publish the dayahead (_dh) and MPC (_mpc) optimization results 
 
 ## Publishing a shortened first MPC step
 
-For a [shortened first-step plan](passing_data.md#shortened-first-timestep-mpc), publish selects the row by its effective start (not the nearest native timestamp). Before the first effective start or beyond the plan horizon it publishes nothing. The caller schedules publishing at the effective instant and verifies the result; publishing is not an actuator acknowledgement. Continual publishing, saved-entity and prefixed publishing are outside the supported shortened-step workflow.
+For a [shortened first-step plan](passing_data.md#shortened-first-timestep-mpc), publish selects the row of the native interval that is running (never the nearest timestamp). The first row can be published as soon as the plan is ready; apply its setpoints at `step_effective_start`. Outside the plan's intervals nothing is published. The caller verifies the result; publishing is not an actuator acknowledgement. Continual publishing, saved-entity and prefixed publishing are outside the supported shortened-step workflow.
