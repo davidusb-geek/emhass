@@ -219,3 +219,107 @@ def test_refusals(first_step, optim, plant, kwargs, match):
         build_optimization(optim, plant).perform_naive_mpc_optim(
             data, pv, load, len(data), first_time_step_effective_time=first_step, **kwargs
         )
+
+
+def recovery_optimization(optim=None, plant=None):
+    return build_optimization(
+        {"set_use_battery": True, "set_nodischarge_to_grid": False, **(optim or {})},
+        {
+            "battery_discharge_power_max": 6000,
+            "battery_charge_power_max": 6000,
+            "battery_minimum_state_of_charge": 0.3,
+            "battery_maximum_state_of_charge": 0.8,
+            **(plant or {}),
+        },
+    )
+
+
+@pytest.mark.parametrize("soc_init,soc_final", [(0.2, 0.4), (0.9, 0.7)])
+def test_out_of_band_soc_recovers_over_the_remaining_duration(first_step, soc_init, soc_final):
+    res = solve(recovery_optimization(), first_step, soc_init=soc_init, soc_final=soc_final)
+    assert res["optim_status"].iloc[0] == "Optimal"
+    soc = res["SOC_opt"].to_numpy()
+    energy = res["P_batt"] * res["step_duration_seconds"] / 3600
+    np.testing.assert_allclose(soc, soc_init - np.cumsum(energy) / 10000, atol=1e-8)
+    assert soc[-1] == pytest.approx(soc_final)
+    # Never further out of band than it started.
+    assert np.all(soc >= soc_init - 1e-8) if soc_init < 0.3 else np.all(soc <= soc_init + 1e-8)
+
+
+def test_pv_only_recovery_that_no_longer_fits_relaxes_the_floor(first_step, monkeypatch):
+    """100 Wh below the floor, PV only in step 0: a full step could store 125 Wh,
+    the remaining 180 s only 75 Wh."""
+    start = pd.Timestamp("2026-02-01", tz="Europe/Tallinn")
+    pv, load, data = make_scenario([0] * 6, 0.3, 0.05)
+    pv.iloc[0] = 1500.0
+    opt = recovery_optimization({"set_nocharge_from_grid": True})
+    res = opt.perform_naive_mpc_optim(
+        data,
+        pv,
+        load,
+        len(data),
+        soc_init=0.29,
+        soc_final=0.29,
+        first_time_step_effective_time=(start + pd.Timedelta(minutes=2)).isoformat(),
+    )
+    assert res["optim_status"].iloc[0] == "Optimal"
+    assert res["SOC_opt"].iloc[-1] < 0.3
+
+
+def test_pv_recovery_shared_with_a_load_is_left_to_the_solver(first_step):
+    """With no grid supply the load takes 1800 W of the 3000 W PV: the 1200 W left
+    could store 100 Wh in a full step, over the 80 Wh gap, but only 60 Wh in 180 s."""
+    start = pd.Timestamp("2026-02-01", tz="Europe/Tallinn")
+    pv, load, data = make_scenario([1800, 0, 0, 0, 0, 0], 0.3, 0.05)
+    pv.iloc[0] = 3000.0
+    opt = recovery_optimization({"set_nocharge_from_grid": True}, {"maximum_power_from_grid": 0})
+    res = opt.perform_naive_mpc_optim(
+        data,
+        pv,
+        load,
+        len(data),
+        soc_init=0.292,
+        soc_final=0.292,
+        first_time_step_effective_time=(start + pd.Timedelta(minutes=2)).isoformat(),
+    )
+    assert res["optim_status"].iloc[0] == "Optimal"
+    assert res["SOC_opt"].iloc[-1] < 0.3
+
+
+def test_charge_reach_uses_the_remaining_duration(first_step):
+    opt = recovery_optimization()
+    batt = {"charge_power_max": [6000], "eff_chg": [1.0], "charge_derating": [None]}
+    solve(opt, first_step, soc_init=0.5, soc_final=0.5)
+    assert opt._max_charge_reach_wh(0, batt, np.ones(6), 6, 0.0) == pytest.approx(400 + 5 * 500)
+
+
+def test_discharge_reach_uses_the_remaining_duration(first_step):
+    """100 Wh above the ceiling; 200 W can shed 100 Wh in six full steps but not
+    with 60 s of the first one gone, so the ceiling is relaxed."""
+    opt = recovery_optimization(plant={"battery_discharge_power_max": 200})
+    res = solve(opt, first_step, soc_init=0.81, soc_final=0.81, battery_discharge_energy_max=1000)
+    assert res["optim_status"].iloc[0] == "Optimal"
+
+
+@pytest.mark.parametrize("semi,hours", [(False, 4 / 60), (True, 8 / 60)])
+def test_minimum_power_is_a_power_limit(first_step, semi, hours):
+    opt = build_optimization(
+        {
+            "number_of_deferrable_loads": 1,
+            "nominal_power_of_deferrable_loads": [3000],
+            "minimum_power_of_deferrable_loads": [2000],
+            "treat_deferrable_load_as_semi_cont": [semi],
+            "set_deferrable_load_single_constant": [False],
+            "set_deferrable_startup_penalty": [0],
+            "operating_hours_of_each_deferrable_load": [hours],
+            "start_timesteps_of_each_deferrable_load": [0],
+            "end_timesteps_of_each_deferrable_load": [0],
+        }
+    )
+    res = solve(opt, first_step, load=[0] * 6)
+    assert res["optim_status"].iloc[0] == "Optimal"
+    power = res["P_deferrable0"].to_numpy()
+    assert np.dot(power, res["step_duration_seconds"]) / 3600 == pytest.approx(3000 * hours)
+    on = power[power > 1e-6]
+    # A semi-continuous remainder step may average below the minimum.
+    assert np.sum(on < 2000 - 1e-6) <= (1 if semi else 0)

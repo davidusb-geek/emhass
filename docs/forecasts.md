@@ -843,7 +843,3 @@ Symposium, Martinique, 2014.
 - Maimouna Diagne, Mathieu David, Philippe Lauret, John Boland, NicolasSchmutz, Review of solar irradiance forecasting methods and a proposition for small-scale insular grids. Renewable and Sustainable Energy Reviews 27 (2013) 65–76.
 
 - Bryan Lima, Sercan O. Arik, Nicolas Loeff, Tomas Pfister, Temporal Fusion Transformers for Interpretable Multi-horizon Time Series Forecasting. arXiv:1912.09363v3 [stat.ML] 27 Sep 2020.
-
-## Forecasts for a shortened first MPC step
-
-When opting into [shortened first-step MPC](passing_data.md#shortened-first-timestep-mpc), forecast arrays stay on their native timestamp grid. Supply the first value as the applicable average over the remaining duration; EMHASS does not reconstruct the elapsed energy from a full-slot forecast.

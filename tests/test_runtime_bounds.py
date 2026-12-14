@@ -24,6 +24,7 @@ from unittest.mock import patch
 
 import numpy as np
 import orjson
+import pandas as pd
 import pytest
 
 from emhass import command_line, utils
@@ -2986,6 +2987,28 @@ def test_shortened_step_runtime_contract():
                 "naive-mpc-optim",
                 params_json=_params_json(continual_publish=True),
             )
+
+
+@pytest.mark.parametrize("zone", ["Europe/Paris", "Australia/Lord_Howe"])
+def test_shortened_step_across_spring_forward_and_rounding(zone):
+    """The clock jumps over local time; the grid and effective instant are instants.
+    "nearest" starts a later step than the running one, and the refusal says so."""
+    change = {"Europe/Paris": datetime(2026, 3, 29, 1, 0, tzinfo=UTC)}.get(
+        zone, datetime(2026, 10, 3, 15, 30, tzinfo=UTC)
+    )
+    payload = {
+        "time_zone": zone,
+        "optimization_time_step": 30,
+        "prediction_horizon": 6,
+        "method_ts_round": "first",
+        "first_time_step_effective_time": (change + pd.Timedelta(minutes=21)).isoformat(),
+    }
+    with patch.object(utils, "_get_now", return_value=change + pd.Timedelta(minutes=20)):
+        params, *_ = _treat(payload, "naive-mpc-optim")
+        start = pd.Timestamp(orjson.loads(params)["passed_data"]["forecast_start"])
+        assert start == change
+        with pytest.raises(utils.RuntimeParamError, match="set method_ts_round to 'first'"):
+            _treat({**payload, "method_ts_round": "nearest"}, "naive-mpc-optim")
 
 
 def test_shortened_step_runtime_solve(tmp_path):

@@ -138,7 +138,3 @@ automation:
       entity_id: switch.water_heater_switch
 ```
 These automations will turn on and off the Home Assistant entity `switch.water_heater_switch` using the current state from the EMHASS entity `sensor.p_deferrable0`. `sensor.p_deferrable0`  being the entity generated from the EMHASS day-ahead optimization and published by examples above. The `sensor.p_deferrable0` entity's current state is updated every 30 minutes (or `optimization_time_step` minutes) via an automated publish option 1 or 2. *(selecting one of the stored data values)*
-
-## Intra-step replanning
-
-Automation callers using [shortened first-step MPC](passing_data.md#shortened-first-timestep-mpc) own the effective time, forecast/state projection, successful-plan verification and application at the effective instant. A newer request does not itself guarantee safe dispatch or successful actuation.

@@ -3177,6 +3177,29 @@ class TestPublishInfeasibleGuard(unittest.IsolatedAsyncioTestCase):
                 await publish_data(idd, logger, opt_res_latest=plan)
             self.assertEqual(first.call_args.args[0].idx, row)
 
+    async def test_shortened_plan_publishes_across_a_spring_forward(self):
+        """Europe/Paris skips 02:00-03:00 on 2026-03-29: the rows stay 30 elapsed
+        minutes apart and the running one is selected by instant."""
+        idx = pd.date_range("2026-03-29T00:30:00Z", periods=3, freq="30min").tz_convert(
+            "Europe/Paris"
+        )
+        self.assertEqual([t.hour for t in idx], [1, 3, 3])
+        plan = pd.DataFrame(
+            {"P_Load": 500.0, "step_duration_seconds": [1740.0, 1800.0, 1800.0]}, index=idx
+        )
+        for seconds, row in ((1799, 0), (1800, 1), (3600, 2)):
+            now = idx[0] + pd.Timedelta(seconds=seconds)
+            with (
+                patch("emhass.utils._get_now", return_value=now.tz_convert("UTC")),
+                patch("emhass.command_line._get_params", return_value={"passed_data": {}}),
+                patch(
+                    "emhass.command_line._forecast_and_setpoint_posts", side_effect=LookupError
+                ) as first,
+                self.assertRaises(LookupError),
+            ):
+                await publish_data({"retrieve_hass_conf": {}}, logger, opt_res_latest=plan)
+            self.assertEqual(first.call_args.args[0].idx, row)
+
 
 class TestOptimizationCache(unittest.TestCase):
     """Unit tests for the OptimizationCache warm-starting functionality."""

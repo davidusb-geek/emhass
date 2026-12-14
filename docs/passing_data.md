@@ -867,7 +867,9 @@ For an intra-step replan, optionally supply these **runtime-only** parameters to
 | `first_time_step_effective_time` | ISO 8601 string with UTC offset | Expected actuation instant, strictly inside the first native step and not earlier than the request clock. |
 | `first_time_step_elapsed_import` | non-negative finite number, W | Average positive grid import from the first native step start to the effective instant; required with a positive capacity charge. |
 
-Set `method_ts_round` to `first` to retain the active native step. The original timestamp
+Set `method_ts_round` to `first` to retain the active native step: with the default
+`nearest`, a request in the second half of a step starts the grid at the next boundary and is
+refused. The original timestamp
 grid, forecast length and power limits are unchanged. The first step ends at its original
 boundary; all subsequent steps retain their configured duration. Omitting both parameters
 preserves the ordinary calculation. This is not a saved configuration setting.
@@ -883,14 +885,24 @@ do not include the elapsed fraction a second time. The caller must provide corre
 aligned history, including the correct phase of each measurement interval.
 
 The caller supplies forecasts for the remaining fraction (physical average power
-in W and applicable prices), projects `soc_init` to the effective instant, and supplies
+in W and applicable prices; EMHASS does not derive them from a full-step forecast), projects `soc_init` to the effective instant, and supplies
 remaining deferrable energy requirements in equivalent nominal-power hours. Forecast
 arrays and windows keep the native grid indices. The horizon covers
 `prediction_horizon * optimization_time_step` minus the elapsed prefix.
 The caller is responsible for credible projections, clock alignment, verifying a
 successful plan before the effective instant, and applying it at that instant.
 An optimization finishing after the requested instant is refused; retry with a
-new valid effective instant rather than treating a stale plan as current.
+new valid effective instant rather than treating a stale plan as current. Leave enough
+time for the solve: a shortened run builds a fresh optimizer every time, and its partial
+step can make a semi-continuous load slower to solve than on an ordinary run.
+
+A run that does not succeed never becomes the current plan:
+
+* A refused request, late ones included, returns HTTP 400 and leaves the previous results
+  and plan in place; `publish-data` still publishes that previous plan. `/api/v1/last-run`
+  does not record the refusal, so check the response status.
+* An `Infeasible` solve replaces the results file: `publish-data` then publishes nothing and
+  Home Assistant keeps the last values.
 
 A requirement or window counted in steps still means full native steps of energy:
 `operating_timesteps_of_each_deferrable_load: [2]` on a 5 minute grid asks for 10
@@ -899,15 +911,15 @@ window gives an `Infeasible` plan, which is not published; the relaxed retry of 
 runs is not used.
 
 The initial scope is the CVXPY single-battery/single-inverter model (or no battery),
-standard continuous and semi-continuous deferrables, and native single- or
-multi-component capacity charges. Thermal and sequence loads, coordinated solvers,
-multiple batteries/inverters, out-of-band SOC recovery, intermediate SOC targets,
-SOC floors, battery/deferrable availability, minimum deferrable power, battery-first
-priority, dynamic/stress and advanced deferrable operating constraints are not
-qualified and are refused when detected. Unlike an ordinary run, an initial SOC
-outside the configured minimum and maximum is therefore refused. A shortened request
-is also refused with `entity_save`, `publish_prefix`, or `continual_publish` (saved or
-runtime). A fresh optimizer is
-used for each shortened solve. See [plan output](plan_output_schema.md) for the
+standard continuous and semi-continuous deferrables with or without a minimum power, and
+native single- or multi-component capacity charges. An initial SOC outside the configured
+limits recovers as in an ordinary run, over the shortened horizon. Thermal and sequence
+loads, coordinated solvers, multiple batteries/inverters, intermediate SOC targets, SOC
+floors, battery/deferrable availability, battery-first priority, dynamic/stress and
+advanced deferrable operating constraints are not qualified and are refused when detected.
+A shortened request is also refused with `entity_save`, `publish_prefix`, or
+`continual_publish` (saved or runtime). Omitting the option does not impose these
+restrictions on ordinary MPC.
+See [plan output](plan_output_schema.md) for the
 optional metadata and [publishing](publish_data.md) for timing. Omitting the option
 does not impose these restrictions on ordinary MPC.

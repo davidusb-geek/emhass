@@ -314,6 +314,11 @@ def validate_first_step_effective_time(value, start, freq, now):
             or not start < effective < start + freq
             or not start <= now <= effective
         ):
+            if effective.tzinfo is not None and now < start:
+                message += (
+                    "; the first step has not started yet, set method_ts_round to 'first' "
+                    "so that it is the running one"
+                )
             raise ValueError(message)
     except (TypeError, ValueError, OverflowError) as exc:
         raise RuntimeParamError(message) from exc

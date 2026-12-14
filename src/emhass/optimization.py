@@ -2647,21 +2647,22 @@ class Optimization:
         by the stored energy the PV forecast can provide in each step.
         """
         avail = np.asarray(avail_k[:n_steps], dtype=float)
-        chg_dt = float(batt_conf["charge_power_max"][k]) * self.time_step
+        hours = np.broadcast_to(self._step_hours(), (self.num_timesteps,))[:n_steps]
+        chg_dt = float(batt_conf["charge_power_max"][k]) * hours
         eff = float(batt_conf["eff_chg"][k])
         if solar_power is None:
             step_gain = chg_dt * np.minimum(avail, eff)
         else:
             pv = np.maximum(np.asarray(solar_power[:n_steps], dtype=float), 0.0)
-            step_gain = np.minimum(chg_dt * np.minimum(avail, eff), pv * eff * self.time_step)
+            step_gain = np.minimum(chg_dt * np.minimum(avail, eff), pv * eff * hours)
         derating = batt_conf["charge_derating"][k]
         if not derating:
             return float(start_wh) + float(np.sum(step_gain))
         cap = float(batt_conf["cap"][k])
-        step_drop = float(batt_conf["discharge_power_max"][k]) * self.time_step * avail
+        step_drop = float(batt_conf["discharge_power_max"][k]) * hours * avail
         low = reach = float(start_wh)
         floor_wh = min(low, float(batt_conf["soc_min"][k]) * cap)
-        for gain_max, drop_max in zip(step_gain, step_drop, strict=True):
+        for gain_max, drop_max, power_dt in zip(step_gain, step_drop, chg_dt, strict=True):
             best = reach
             fraction = 1.0
             # Rows ascend by SoC (utils.check_batt_charge_derating).
@@ -2670,9 +2671,9 @@ class Optimization:
                 if threshold_wh > reach:
                     break
                 if threshold_wh > low:
-                    best = max(best, threshold_wh + min(gain_max, chg_dt * fraction))
+                    best = max(best, threshold_wh + min(gain_max, power_dt * fraction))
                 fraction = power_max
-            reach = max(best, reach + min(gain_max, chg_dt * fraction))
+            reach = max(best, reach + min(gain_max, power_dt * fraction))
             low = max(low - drop_max, floor_wh)
         return reach
 
@@ -11374,13 +11375,6 @@ class Optimization:
                         soc_final_list[k] = soc_init_list[k]
                     else:
                         soc_final_list[k] = target_list[k]
-            if self._shortened_hours is not None and any(
-                not batt_conf["soc_min"][k] <= soc_init_list[k] <= batt_conf["soc_max"][k]
-                for k in range(self.n_batt)
-            ):
-                raise utils.RuntimeParamError(
-                    "Shortened first timestep does not support out-of-band initial SOC recovery"
-                )
             self.logger.debug(
                 f"Battery usage enabled. Initial SOC: {soc_init_list}, Final SOC: {soc_final_list}"
             )
@@ -11628,10 +11622,6 @@ class Optimization:
         min_power_of_deferrable_loads = pad_list(
             min_power_of_deferrable_loads, num_deferrable_loads
         )
-        if self._shortened_hours is not None and any(min_power_of_deferrable_loads):
-            raise utils.RuntimeParamError(
-                "Shortened first timestep does not support minimum deferrable power"
-            )
         # The per-call values the constraints are built with (read by
         # _warn_capped_level_below_min_power).
         self._min_power_of_deferrable_loads = list(min_power_of_deferrable_loads)
@@ -11847,9 +11837,11 @@ class Optimization:
                         )
                         - start_wh
                     )
-                    dis_reach = float(np.sum(self.param_batt_discharge_ceiling[k].value))
+                    dis_reach = float(
+                        np.sum(self.param_batt_discharge_ceiling[k].value * self._step_hours())
+                    )
                     dis_reach = min(
-                        dis_reach * self.time_step,
+                        dis_reach,
                         float(self.param_batt_discharge_energy_max[k].value),
                     )
                     if low_gap_wh > chg_reach + 1e-6:
@@ -11936,13 +11928,15 @@ class Optimization:
                     def_end_timestep,
                     def_avail_list,
                 )
-                if scalar_load_requirements is None:
+                # The joint estimate assumes equal steps: leave a shortened plan's floors to
+                # the main solver, which relaxes them only if they prove infeasible.
+                if scalar_load_requirements is None or self._shortened_hours is not None:
                     soc_low_unverified_batteries.extend(individually_reachable)
                     for k in individually_reachable:
                         self.logger.warning(
-                            f"Battery {k}: a load has constraints not represented by the PV "
-                            "recovery estimate; the "
-                            "main optimizer will check recovery feasibility."
+                            f"Battery {k}: the PV recovery estimate does not represent this "
+                            "run's loads or step durations; the main optimizer will check "
+                            "recovery feasibility."
                         )
                 else:
                     shortfalls = (
