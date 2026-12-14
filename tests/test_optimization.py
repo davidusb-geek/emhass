@@ -3847,6 +3847,25 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
             opt.vars["battery_self_discharge_min_shortfall"][0].value, [50.0, 100.0]
         )
 
+    def test_battery_self_discharge_stops_when_stored_energy_is_empty(self):
+        """Unserved standby draw must not push the physical SOC below zero."""
+        result, opt = self.run_battery_self_discharge_case(
+            [0.0] * 4,
+            [0.2] * 4,
+            battery_conf={"battery_self_discharge_power": 200},
+            soc_init=0.3,
+            soc_final=0.0,
+            set_nocharge_from_grid=True,
+        )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        np.testing.assert_allclose(result["SOC_opt"].to_numpy(), [0.2, 0.1, 0.0, 0.0], atol=1e-5)
+        np.testing.assert_allclose(
+            opt.vars["battery_self_discharge_unserved"][0].value,
+            [0.0, 0.0, 0.0, 100.0],
+            atol=1e-5,
+        )
+
     def test_battery_self_discharge_keeps_low_soc_recovery_feasible(self):
         """A run starting below soc_min retains the existing one-time recovery path."""
         result, opt = self.run_battery_self_discharge_case(

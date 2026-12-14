@@ -6701,10 +6701,27 @@ class Optimization:
             # does not make the problem infeasible.
             self_discharge_power = float(batt_conf["self_discharge_power"][k] or 0)
             self_discharge_energy = None
+            self_discharge_unserved = None
+            self_discharge_depleted = None
             self_discharge_floor_shortfall = None
             if self_discharge_power > 0:
                 requested_drain_wh = self_discharge_power * self.time_step
                 self_discharge_energy = np.full(self.num_timesteps, requested_drain_wh)
+                self_discharge_unserved = cp.Variable(
+                    self.num_timesteps,
+                    nonneg=True,
+                    name=f"self_discharge_unserved_{k}",
+                )
+                self_discharge_depleted = cp.Variable(
+                    self.num_timesteps,
+                    boolean=True,
+                    name=f"self_discharge_depleted_{k}",
+                )
+                self.vars.setdefault("battery_self_discharge_unserved", [None] * self.n_batt)
+                self.vars["battery_self_discharge_unserved"][k] = self_discharge_unserved
+                constraints.append(
+                    self_discharge_unserved <= requested_drain_wh * self_discharge_depleted
+                )
                 self_discharge_floor_shortfall = cp.Variable(
                     self.num_timesteps,
                     nonneg=True,
@@ -6723,7 +6740,14 @@ class Optimization:
             # (Subtracting because positive flow is Discharge/Depletion)
             current_stored_energy = (soc_init_k * cap) - cumulative_energy
             if self_discharge_energy is not None:
-                current_stored_energy -= np.cumsum(self_discharge_energy)
+                current_stored_energy -= cp.cumsum(self_discharge_energy - self_discharge_unserved)
+                # If the requested draw would take stored energy below zero, the
+                # empty-battery indicator permits only the unavailable part of the
+                # draw. Otherwise the indicator is zero and the full draw applies.
+                constraints.append(
+                    current_stored_energy
+                    <= (max_energy + self.param_soc_high_gap[k]) * (1 - self_discharge_depleted)
+                )
             current_stored_energy_list.append(current_stored_energy)
 
             # SOC-dependent charge power ceiling (issue #807).
@@ -6819,7 +6843,7 @@ class Optimization:
             # battery: each battery's own target relaxes independently.
             total_energy_change = cp.sum(energy_change)
             if self_discharge_energy is not None:
-                total_energy_change += float(np.sum(self_discharge_energy))
+                total_energy_change += cp.sum(self_discharge_energy - self_discharge_unserved)
             constraints.append(
                 total_energy_change
                 == (soc_init_k - soc_final_k) * cap
@@ -10606,6 +10630,7 @@ class Optimization:
             batt_conf = self._battery_conf_as_lists()
             p_sto_pos_list = [get_val(v) for v in self.vars["p_sto_pos"]]
             p_sto_neg_list = [get_val(v) for v in self.vars["p_sto_neg"]]
+            self_discharge_unserved_vars = self.vars.get("battery_self_discharge_unserved")
             batt_stress_vars = self.vars.get("batt_stress_cost")
             soc_deficit_vars = self.vars.get("soc_deficit_cost")
             soc_surplus_vars = self.vars.get("soc_surplus_cost")
@@ -10626,7 +10651,10 @@ class Optimization:
                 energy_change_k = power_flow_k * self.time_step
                 self_discharge_power = batt_conf["self_discharge_power"][k]
                 if self_discharge_power > 0:
-                    energy_change_k += self_discharge_power * self.time_step
+                    actual_self_discharge = self_discharge_power * self.time_step
+                    if self_discharge_unserved_vars is not None:
+                        actual_self_discharge -= get_val(self_discharge_unserved_vars[k])
+                    energy_change_k += actual_self_discharge
                 cumulative_change_k = np.cumsum(energy_change_k)
                 soc_init_k = soc_init[k] if isinstance(soc_init, list) else soc_init
                 soc_opt_k = soc_init_k - (cumulative_change_k / cap_k)
