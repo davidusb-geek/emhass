@@ -436,6 +436,10 @@ class OptimizationCache:
             "def_current_off_timesteps",
             # Per-call current power in watts (issue #605); pin value is a cp.Parameter.
             "def_current_power",
+            # Per-call previous executed setpoint and its validity are soft-cost
+            # references (issue #1195), refreshed on cache hits as Parameters.
+            "def_previous_power",
+            "def_previous_power_valid",
             # Per-call completed operating timesteps today (issue #983); decrements
             # required_timesteps + target_energy via cp.Parameter (no rebuild on cache hit).
             "def_current_operating_timesteps",

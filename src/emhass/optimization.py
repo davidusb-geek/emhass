@@ -594,6 +594,12 @@ class Optimization:
             self.num_timesteps = int(self.time_delta / self.freq)
         self.logger.debug(f"CVXPY: Initialization with {self.num_timesteps} time steps.")
 
+        # Structural soft cost for changing an ordinary modulating electric
+        # load's setpoint. Eligibility is captured before the relaxed rescue
+        # can temporarily change load flags, and the weight is structural (it
+        # is covered by the generic optim_conf cache hash).
+        self._def_power_change_weights = self._normalize_def_power_change_weights()
+
         # Resolve the per-inverter topology (after the logger exists, before the
         # Parameters and variables that read it).
         if self.n_inv > 1:
@@ -1974,6 +1980,19 @@ class Optimization:
             active.value = 0.0
             self.param_def_current_power_active.append(active)
 
+        # Separate soft reference to the last executed setpoint (issue #1195).
+        # This never pins P_deferrable; validity is an objective coefficient
+        # that can be toggled safely on a cached solve.
+        self.param_def_previous_power = []
+        self.param_def_previous_power_valid = []
+        for k in range(num_def_loads):
+            previous = cp.Parameter(nonneg=True, name=f"def_previous_power_{k}")
+            previous.value = 0.0
+            self.param_def_previous_power.append(previous)
+            valid = cp.Parameter(nonneg=True, name=f"def_previous_power_valid_{k}")
+            valid.value = 0.0
+            self.param_def_previous_power_valid.append(valid)
+
         # Completed operating-timesteps parameters (issue #983).
         # param_current_operating_timesteps[k]: how many operating timesteps load k has
         # already run today. Used to decrement required_timesteps and target_energy in the
@@ -2339,6 +2358,126 @@ class Optimization:
             elapsed = self._coerce_nonneg_timesteps(val, k, "def_current_off_timesteps")
             if k < len(self.param_current_off_timesteps):
                 self.param_current_off_timesteps[k].value = float(elapsed)
+
+    def _normalize_def_power_change_weights(self) -> tuple[float, ...]:
+        """Validate and freeze the eligible per-load setpoint-change weights."""
+        count = int(self.optim_conf.get("number_of_deferrable_loads", 0) or 0)
+        raw = self.optim_conf.get("deferrable_power_change_cost")
+        if raw is None:
+            values = [0.0] * count
+        elif isinstance(raw, list | tuple | np.ndarray):
+            values = list(np.asarray(raw, dtype=object).ravel())
+        else:
+            values = [raw] * count
+        values = values[:count] + [0.0] * max(0, count - len(values))
+
+        configured = []
+        for k, value in enumerate(values):
+            if value is None:
+                value = 0.0
+            if isinstance(value, bool):
+                raise ValueError(
+                    f"deferrable_power_change_cost[{k}] must be a finite non-negative number"
+                )
+            try:
+                weight = float(value)
+            except (TypeError, ValueError, OverflowError) as err:
+                raise ValueError(
+                    f"deferrable_power_change_cost[{k}] must be a finite non-negative number"
+                ) from err
+            if not np.isfinite(weight) or weight < 0 or weight > utils.MAX_LOAD_NUMBER:
+                raise ValueError(
+                    f"deferrable_power_change_cost[{k}]={weight!r} must be finite and between "
+                    f"0 and {utils.MAX_LOAD_NUMBER:g}"
+                )
+            configured.append(weight)
+
+        semi_cont = self.optim_conf.get("treat_deferrable_load_as_semi_cont")
+        single_constant = self.optim_conf.get("set_deferrable_load_single_constant")
+        nominal = self.optim_conf.get("nominal_power_of_deferrable_loads")
+        electric = self.optim_conf.get("is_electric_load")
+        load_configs = self.optim_conf.get("def_load_config")
+        semi_cont = [] if semi_cont is None else semi_cont
+        single_constant = [] if single_constant is None else single_constant
+        nominal = [] if nominal is None else nominal
+        electric = [True] * count if electric is None else electric
+        load_configs = [] if load_configs is None else load_configs
+        shared_members = self._load_shared_tank_membership()
+
+        eligible = []
+        for k, weight in enumerate(configured):
+            is_sequence = k < len(nominal) and isinstance(nominal[k], list)
+            load_config = load_configs[k] if k < len(load_configs) else {}
+            is_thermal = k in shared_members or any(
+                key in (load_config or {})
+                for key in ("thermal_config", "thermal_battery", "thermal_source")
+            )
+            is_electric = k >= len(electric) or bool(electric[k])
+            is_semi_cont = k < len(semi_cont) and bool(semi_cont[k])
+            is_single_constant = k < len(single_constant) and bool(single_constant[k])
+            if is_electric and not (
+                is_semi_cont or is_single_constant or is_sequence or is_thermal
+            ):
+                eligible.append(weight)
+            else:
+                eligible.append(0.0)
+        return tuple(eligible)
+
+    def _update_def_previous_power_params(self, num_def_loads: int) -> None:
+        """Refresh the separate, optional MPC setpoint reference (issue #1195)."""
+        power_values = self.optim_conf.get("def_previous_power")
+        valid_values = self.optim_conf.get("def_previous_power_valid")
+        power_values = [] if power_values is None else power_values
+        valid_values = [] if valid_values is None else valid_values
+        if isinstance(power_values, np.ndarray | tuple):
+            power_values = list(power_values)
+        elif not isinstance(power_values, list):
+            power_values = [power_values] * num_def_loads
+        if isinstance(valid_values, np.ndarray | tuple):
+            valid_values = list(valid_values)
+        elif not isinstance(valid_values, list):
+            valid_values = [valid_values] * num_def_loads
+        if not power_values and not valid_values:
+            power_values = [0.0] * num_def_loads
+            valid_values = [False] * num_def_loads
+        elif "def_previous_power_valid" not in self.optim_conf:
+            valid_values = [value is not None for value in power_values]
+        if len(power_values) != num_def_loads or len(valid_values) != num_def_loads:
+            self.logger.warning(
+                "def_previous_power length mismatch: num_deferrable_loads=%d, "
+                "len(def_previous_power)=%d, len(def_previous_power_valid)=%d; "
+                "missing entries are treated as unavailable",
+                num_def_loads,
+                len(power_values),
+                len(valid_values),
+            )
+
+        for k in range(min(num_def_loads, len(self.param_def_previous_power))):
+            power = power_values[k] if k < len(power_values) else 0.0
+            valid = valid_values[k] if k < len(valid_values) else False
+            if power is None:
+                power = 0.0
+                valid = False
+            if isinstance(power, bool):
+                raise ValueError(f"Invalid def_previous_power value at index {k}: {power!r}.")
+            try:
+                watts = float(power)
+            except (TypeError, ValueError, OverflowError) as err:
+                raise ValueError(
+                    f"Invalid def_previous_power value at index {k}: {power!r}."
+                ) from err
+            if not np.isfinite(watts) or watts < 0 or watts > utils.MAX_LOAD_NUMBER:
+                raise ValueError(
+                    f"def_previous_power[{k}]={watts!r} must be finite and between 0 and "
+                    f"{utils.MAX_LOAD_NUMBER:g} watts."
+                )
+            if not isinstance(valid, bool | int | float) or valid not in (False, True, 0, 1):
+                raise ValueError(
+                    f"Invalid def_previous_power_valid value at index {k}: {valid!r}. "
+                    "Expected a boolean or 0/1."
+                )
+            self.param_def_previous_power[k].value = watts
+            self.param_def_previous_power_valid[k].value = float(bool(valid))
 
     @staticmethod
     def _coerce_nonneg_power(value, k: int, param_name: str) -> float:
@@ -5151,6 +5290,32 @@ class Optimization:
         vars_dict["p_def_stop"] = p_def_stop
         vars_dict["group_activity"] = {}
 
+        # Linear epigraphs for the total-variation preference. Variables are
+        # created only for positive, eligible weights, so the default-zero
+        # model has exactly its previous decision structure. The boundary
+        # epigraph remains soft: when no previous setpoint is known its
+        # objective coefficient is zero and it cannot constrain dispatch.
+        power_change_terms = [None] * num_deferrable_loads
+        power_change_boundary = [None] * num_deferrable_loads
+        for k, weight in enumerate(self._def_power_change_weights):
+            if weight <= 0:
+                continue
+            if n > 1:
+                variation = cp.Variable(n - 1, nonneg=True, name=f"def_power_change_{k}")
+                change = p_deferrable[k][1:] - p_deferrable[k][:-1]
+                constraints.extend([variation >= change, variation >= -change])
+                power_change_terms[k] = variation
+            if n > 0:
+                boundary = cp.Variable(nonneg=True, name=f"def_power_change_boundary_{k}")
+                first_kw = p_deferrable[k][0] / 1000.0
+                previous_kw = self.param_def_previous_power[k] / 1000.0
+                constraints.extend(
+                    [boundary >= first_kw - previous_kw, boundary >= previous_kw - first_kw]
+                )
+                power_change_boundary[k] = boundary
+        vars_dict["def_power_change_terms"] = power_change_terms
+        vars_dict["def_power_change_boundary"] = power_change_boundary
+
         # Binary indicators for Grid and Battery direction
         vars_dict["D"] = cp.Variable(n, boolean=True, name="D")
 
@@ -5477,6 +5642,22 @@ class Optimization:
                     k * cp.sum(p_sto_pos[k] - p_sto_neg[k]) for k in range(len(p_sto_pos))
                 ]
                 objective_terms.append(-BATTERY_TIEBREAK_EPS * cp.sum(sum(tiebreak_terms)))
+
+        # Soft total variation for eligible modulating loads (#1195). This is
+        # a setpoint-change preference in currency/kW, so it intentionally has
+        # no energy-cost timestep multiplier.
+        for k, weight in enumerate(self._def_power_change_weights):
+            if weight <= 0:
+                continue
+            variation = self.vars["def_power_change_terms"][k]
+            boundary = self.vars["def_power_change_boundary"][k]
+            if variation is not None:
+                objective_terms.append(-weight * cp.sum(variation) / 1000.0)
+            if boundary is not None:
+                objective_terms.append(
+                    -weight
+                    * cp.multiply(self.param_def_previous_power_valid[k], boundary)
+                )
 
         # Deferrable Load Startup Penalties
         if (
@@ -10533,6 +10714,28 @@ class Optimization:
             opt_tp[f"P_deferrable{k}"] = p_def_k
             p_def_sum += p_def_k
 
+        # Report the optimization preference apart from real import/export
+        # costs. The per-slot entries are the transition ending at that slot;
+        # slot zero is included only when a previous setpoint was supplied.
+        if any(weight > 0 for weight in self._def_power_change_weights):
+            total_change_cost = np.zeros(self.num_timesteps)
+            for k, weight in enumerate(self._def_power_change_weights):
+                if weight <= 0:
+                    continue
+                powers = opt_tp[f"P_deferrable{k}"].to_numpy(dtype=float)
+                costs = np.zeros(self.num_timesteps)
+                if len(powers) and self.param_def_previous_power_valid[k].value > 0.5:
+                    costs[0] = (
+                        weight
+                        * abs(powers[0] - self.param_def_previous_power[k].value)
+                        / 1000.0
+                    )
+                if len(powers) > 1:
+                    costs[1:] = weight * np.abs(np.diff(powers)) / 1000.0
+                opt_tp[f"deferrable_power_change_cost{k}"] = costs
+                total_change_cost += costs
+            opt_tp["deferrable_power_change_cost"] = total_change_cost
+
         # Tank-to-tank transfers (modulated pump flows): one additive column per
         # flow, in W to match the other power columns - the actionable pump schedule.
         if transfer_vars is None:
@@ -10870,6 +11073,8 @@ class Optimization:
         pv_plant_inverters: list | None = None,
         battery_discharge_availability: float | list | None = None,
         soc_floor: list | None = None,
+        def_previous_power: list | None = None,
+        def_previous_power_valid: list | None = None,
     ) -> pd.DataFrame:
         r"""
         Perform the actual optimization using Convex Programming (CVXPY).
@@ -10960,6 +11165,8 @@ class Optimization:
                 pv_plant_inverters=pv_plant_inverters,
                 battery_discharge_availability=battery_discharge_availability,
                 soc_floor=soc_floor,
+                def_previous_power=def_previous_power,
+                def_previous_power_valid=def_previous_power_valid,
             )
 
     def _surplus_is_generation(self, p_pv) -> bool:
@@ -11005,8 +11212,23 @@ class Optimization:
         pv_plant_inverters: list | None = None,
         battery_discharge_availability: float | list | None = None,
         soc_floor: list | None = None,
+        def_previous_power: list | None = None,
+        def_previous_power_valid: list | None = None,
     ) -> pd.DataFrame:
         _build_start_perf = time.perf_counter() if stage_times is not None else 0.0
+        # The coordinator calls this solver with per-participant runtime lists;
+        # ordinary command-line solves already normalize these into optim_conf.
+        if def_previous_power is not None:
+            self.optim_conf["def_previous_power"] = def_previous_power
+        if def_previous_power_valid is not None:
+            self.optim_conf["def_previous_power_valid"] = def_previous_power_valid
+        elif def_previous_power is not None:
+            values = (
+                list(def_previous_power)
+                if isinstance(def_previous_power, list | tuple | np.ndarray)
+                else [def_previous_power]
+            )
+            self.optim_conf["def_previous_power_valid"] = [value is not None for value in values]
         # Opt-in coordinator backend (emhass.coordinator): the devices are planned as separate
         # participants. None means it cannot plan this configuration, so cvxpy runs below.
         backend = self.optim_conf.get("optimization_backend", "cvxpy")
@@ -11459,6 +11681,7 @@ class Optimization:
         self._update_def_current_state_params(num_deferrable_loads)
         self._update_def_current_power_params(num_deferrable_loads)
         self._update_def_current_operating_timesteps_params(num_deferrable_loads)
+        self._update_def_previous_power_params(num_deferrable_loads)
 
         # Above one inverter each inverter gets its own PV series, and the aggregate
         # the rest of this method uses is rebuilt from them (#1150).
@@ -11876,6 +12099,7 @@ class Optimization:
         # operating timesteps so the per-load loop below can decrement required_timesteps
         # and target_energy accordingly.
         self._update_def_current_operating_timesteps_params(num_deferrable_loads)
+        self._update_def_previous_power_params(num_deferrable_loads)
 
         # Shared-tank members are temperature-driven; used below to exempt them
         # from the operating-timestep deactivation in the param_load_active loop.

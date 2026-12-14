@@ -134,6 +134,8 @@ RUNTIME_LOAD_LISTS = (
     "def_end_timestep",
     "def_init_temp",
     "min_power_of_deferrable_loads",
+    "def_previous_power",
+    "def_previous_power_valid",
 )
 # Inputs a participant cannot split per device yet (perform_optimization arguments).
 RUNTIME_UNSUPPORTED = (

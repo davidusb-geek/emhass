@@ -1598,6 +1598,9 @@ def compile_heat_topology(topology: dict) -> dict:
         "operating_hours_of_each_deferrable_load": operating_hours,
         "set_deferrable_load_single_constant": [False] * num_loads,
         "set_deferrable_startup_penalty": startup_penalty,
+        "deferrable_power_change_cost": [0.0] * num_loads,
+        "def_previous_power": [0.0] * num_loads,
+        "def_previous_power_valid": [False] * num_loads,
         "deferrable_load_max_cost": [0.0] * num_loads,
         "set_deferrable_max_startups": max_startups,
         "start_timesteps_of_each_deferrable_load": [0] * num_loads,
@@ -1677,6 +1680,9 @@ _TOPOLOGY_REPLACED_KEYS = frozenset(
         "cost_forecast_per_deferrable_load",
         "set_deferrable_load_single_constant",
         "set_deferrable_startup_penalty",
+        "deferrable_power_change_cost",
+        "def_previous_power",
+        "def_previous_power_valid",
         "deferrable_load_max_cost",
         "set_deferrable_max_startups",
         "operating_hours_of_each_deferrable_load",
@@ -1784,6 +1790,9 @@ def _extend_optim_conf_with_compiled_topology(
         "operating_hours_of_each_deferrable_load": 0,
         "set_deferrable_load_single_constant": False,
         "set_deferrable_startup_penalty": 0.0,
+        "deferrable_power_change_cost": 0.0,
+        "def_previous_power": 0.0,
+        "def_previous_power_valid": False,
         "deferrable_load_max_cost": 0.0,
         "set_deferrable_max_startups": 0,
         "start_timesteps_of_each_deferrable_load": 0,
@@ -1818,6 +1827,8 @@ def _extend_optim_conf_with_compiled_topology(
         ("def_current_on_timesteps", 0),
         ("def_current_off_timesteps", 0),
         ("def_current_power", 0.0),
+        ("def_previous_power", 0.0),
+        ("def_previous_power_valid", False),
         ("def_current_operating_timesteps", 0),
     ):
         existing = optim_conf.get(key)
@@ -4554,6 +4565,74 @@ async def treat_runtimeparams(
                     final_num_def_loads,
                     logger,
                 )
+            # def_previous_power is an optional MPC reference, not the hard
+            # def_current_power pin. Keep its power and validity as per-call
+            # arrays so cache hits can update them without rebuilding the model.
+            # A missing value is unknown, never an assumed transition from zero.
+            previous_raw = runtime_source.get("def_previous_power")
+            valid_raw = runtime_source.get("def_previous_power_valid")
+
+            def _as_runtime_list(value, name):
+                if isinstance(value, str):
+                    try:
+                        value = orjson.loads(value)
+                    except Exception as err:
+                        raise RuntimeParamError(f"{name} must be a number or list") from err
+                if isinstance(value, list):
+                    return list(value)
+                if value is None:
+                    return []
+                return [value] * final_num_def_loads
+
+            previous_values = _as_runtime_list(previous_raw, "def_previous_power")
+            validity_values = _as_runtime_list(valid_raw, "def_previous_power_valid")
+            previous_power = [0.0] * final_num_def_loads
+            previous_valid = [False] * final_num_def_loads
+            if previous_raw is not None:
+                for k, value in enumerate(previous_values[:final_num_def_loads]):
+                    if value is None:
+                        continue
+                    if isinstance(value, bool):
+                        raise RuntimeParamError(
+                            f"def_previous_power must contain watts from 0 to {MAX_LOAD_NUMBER:g}"
+                        )
+                    try:
+                        watts = float(value)
+                    except (TypeError, ValueError, OverflowError) as err:
+                        raise RuntimeParamError(
+                            f"def_previous_power must contain watts from 0 to {MAX_LOAD_NUMBER:g}"
+                        ) from err
+                    if not np.isfinite(watts) or watts < 0 or watts > MAX_LOAD_NUMBER:
+                        raise RuntimeParamError(
+                            f"def_previous_power must contain watts from 0 to {MAX_LOAD_NUMBER:g}"
+                        )
+                    previous_power[k] = watts
+                    previous_valid[k] = True
+            if valid_raw is not None:
+                for k, value in enumerate(validity_values[:final_num_def_loads]):
+                    if value is None:
+                        valid = False
+                    elif isinstance(value, bool):
+                        valid = value
+                    elif isinstance(value, int | float) and value in (0, 1):
+                        valid = bool(value)
+                    elif isinstance(value, str) and value.strip().lower() in {
+                        "true",
+                        "false",
+                    }:
+                        valid = value.strip().lower() == "true"
+                    else:
+                        raise RuntimeParamError(
+                            "def_previous_power_valid must contain true or false"
+                        )
+                    if valid and (k >= len(previous_values) or previous_values[k] is None):
+                        raise RuntimeParamError(
+                            "def_previous_power_valid cannot be true without a corresponding "
+                            "def_previous_power value"
+                        )
+                    previous_valid[k] = valid
+            optim_conf["def_previous_power"] = previous_power
+            optim_conf["def_previous_power_valid"] = previous_valid
             params["optim_conf"] = optim_conf
             # The minimum on and off times of every load, now each has its entry
             _check_run_min_time_terms(
@@ -8820,6 +8899,7 @@ DEF_LOAD_ARRAY_PARAMS: dict[str, bool | int | float] = {
     "set_deferrable_load_single_constant": False,
     "treat_deferrable_load_as_semi_cont": True,
     "set_deferrable_startup_penalty": 0.0,
+    "deferrable_power_change_cost": 0.0,
     "deferrable_load_max_cost": 0.0,
     "set_deferrable_max_startups": 0,
     "operating_hours_of_each_deferrable_load": 0,
@@ -8837,6 +8917,7 @@ DEF_LOAD_ARRAY_LEGACY_NAMES: dict[str, str] = {
     "set_deferrable_load_single_constant": "set_def_constant",
     "treat_deferrable_load_as_semi_cont": "treat_def_as_semi_cont",
     "set_deferrable_startup_penalty": "def_start_penalty",
+    "deferrable_power_change_cost": "deferrable_power_change_cost",
     "deferrable_load_max_cost": "deferrable_load_max_cost",
     "set_deferrable_max_startups": "set_deferrable_max_startups",
     "operating_hours_of_each_deferrable_load": "def_total_hours",
@@ -10474,6 +10555,7 @@ _DEF_LOAD_NUMBER_ARRAYS: dict[str, tuple[bool, float]] = {
     "nominal_power_of_deferrable_loads": (False, 0),
     "minimum_power_of_deferrable_loads": (False, 0),
     "set_deferrable_startup_penalty": (False, -MAX_LOAD_NUMBER),
+    "deferrable_power_change_cost": (False, 0),
     "deferrable_load_max_cost": (False, -MAX_LOAD_NUMBER),
     "set_deferrable_max_startups": (True, -MAX_LOAD_NUMBER),
 }
@@ -10613,6 +10695,21 @@ def read_request_load_numbers(
         ):
             continue
         values = optim_conf.get(name)
+        # The new soft preference has a natural zero default. Treat a
+        # stringified null like an omitted value, matching the resilience
+        # contract for nullable per-load runtime arrays.
+        if name == "deferrable_power_change_cost" and isinstance(values, str):
+            if values.strip().lower() == "null":
+                optim_conf[name] = 0.0
+                continue
+        if name == "deferrable_power_change_cost" and isinstance(values, list):
+            values = [
+                None
+                if isinstance(value, str) and value.strip().lower() == "null"
+                else value
+                for value in values
+            ]
+            optim_conf[name] = values
         if values is None or (
             not isinstance(values, list) and name != "minimum_power_of_deferrable_loads"
         ):

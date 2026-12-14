@@ -19557,6 +19557,156 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
             res["predicted_temp_heater2"], res["predicted_temp_heater0"], atol=1e-6
         )
 
+    def _run_power_change_scenario(self, weights, prices, n=4, load_overrides=None, **runtime):
+        """Small, flat-load MILP for the optional total-variation preference."""
+        optim_conf = copy.deepcopy(self.optim_conf)
+        optim_conf.update(
+            {
+                "costfun": "cost",
+                "number_of_deferrable_loads": 1,
+                "nominal_power_of_deferrable_loads": [3000.0],
+                "minimum_power_of_deferrable_loads": [0.0],
+                "operating_hours_of_each_deferrable_load": [1.0],
+                "treat_deferrable_load_as_semi_cont": [False],
+                "set_deferrable_load_single_constant": [False],
+                "set_deferrable_startup_penalty": [0.0],
+                "deferrable_power_change_cost": weights,
+                "deferrable_load_max_cost": [0.0],
+                "set_deferrable_max_startups": [0],
+                "start_timesteps_of_each_deferrable_load": [0],
+                "end_timesteps_of_each_deferrable_load": [0],
+                "def_load_config": [{}],
+                "deferrable_load_groups": [],
+                "is_electric_load": [True],
+                "set_use_battery": False,
+                "set_use_pv": False,
+            }
+        )
+        if weights is None:
+            optim_conf.pop("deferrable_power_change_cost")
+        if load_overrides:
+            optim_conf.update(load_overrides)
+        df = self._make_current_power_scenario(n=n, prices=prices, nominal=3000.0)
+        opt = self.create_optimization(costfun="cost", optim_conf=optim_conf)
+        result = opt.perform_optimization(
+            df,
+            np.zeros(n),
+            np.zeros(n),
+            np.asarray(prices, dtype=float),
+            np.zeros(n),
+            **runtime,
+        )
+        return opt, result
+
+    def test_deferrable_power_change_penalty_smooths_flat_tariff(self):
+        """A positive weight spreads fixed energy over flat-price slots and reports it separately."""
+        prices = [0.2] * 4
+        baseline_opt, baseline = self._run_power_change_scenario([0.0], prices)
+        smooth_opt, smooth = self._run_power_change_scenario([0.05], prices)
+        self.assertIn(baseline_opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertIn(smooth_opt.optim_status, VALID_OPTIMAL_STATUSES)
+
+        baseline_power = baseline["P_deferrable0"].to_numpy(dtype=float)
+        smooth_power = smooth["P_deferrable0"].to_numpy(dtype=float)
+        baseline_variation = np.abs(np.diff(baseline_power)).sum() / 1000.0
+        smooth_variation = np.abs(np.diff(smooth_power)).sum() / 1000.0
+        self.assertLess(smooth_variation, baseline_variation - 1e-3)
+        self.assertAlmostEqual(smooth_power.sum() * smooth_opt.time_step / 1000.0, 3.0, places=5)
+        self.assertNotIn("deferrable_power_change_cost", baseline.columns)
+        self.assertIn("deferrable_power_change_cost0", smooth.columns)
+        self.assertIn("deferrable_power_change_cost", smooth.columns)
+        self.assertAlmostEqual(
+            smooth["deferrable_power_change_cost0"].sum(), 0.05 * smooth_variation, places=6
+        )
+        self.assertAlmostEqual(
+            smooth["deferrable_power_change_cost"].sum(),
+            smooth["deferrable_power_change_cost0"].sum(),
+            places=8,
+        )
+
+    def test_deferrable_power_change_zero_default_is_structural_noop(self):
+        """Absent and explicit-zero weights build the same model and return the same plan."""
+        prices = [0.2] * 4
+        absent_opt, absent = self._run_power_change_scenario(None, prices)
+        zero_opt, zero = self._run_power_change_scenario([0.0], prices)
+        self.assertEqual(len(absent_opt.prob.variables()), len(zero_opt.prob.variables()))
+        self.assertEqual(len(absent_opt.prob.constraints), len(zero_opt.prob.constraints))
+        np.testing.assert_allclose(
+            absent["P_deferrable0"], zero["P_deferrable0"], atol=1e-6
+        )
+        self.assertNotIn("deferrable_power_change_cost", absent.columns)
+        self.assertNotIn("deferrable_power_change_cost", zero.columns)
+
+    def test_deferrable_power_change_one_slot_has_no_internal_change_cost(self):
+        """A one-slot run adds no fictitious terminal transition to zero."""
+        opt, result = self._run_power_change_scenario(
+            [0.5], [0.2], n=1, load_overrides={"operating_hours_of_each_deferrable_load": [0.5]}
+        )
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertAlmostEqual(result["P_deferrable0"].iloc[0], 3000.0, delta=1.0)
+        self.assertAlmostEqual(result["deferrable_power_change_cost"].sum(), 0.0, places=8)
+
+    def test_deferrable_power_change_penalty_yields_to_strong_price_spread(self):
+        """A tariff advantage can still outweigh the setpoint-change preference."""
+        prices = [0.01, 10.0, 0.01, 10.0]
+        opt, result = self._run_power_change_scenario([0.05], prices)
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        power = result["P_deferrable0"].to_numpy(dtype=float)
+        cheap_energy = power[[0, 2]].sum() * opt.time_step
+        expensive_energy = power[[1, 3]].sum() * opt.time_step
+        self.assertGreater(cheap_energy, expensive_energy + 1e-3)
+        self.assertAlmostEqual(power.sum() * opt.time_step / 1000.0, 3.0, places=5)
+
+    def test_deferrable_power_change_previous_reference_is_soft_and_cache_safe(self):
+        """A known previous setpoint adds only a cost; changing it reuses the same problem."""
+        prices = [0.2] * 4
+        opt, _ = self._run_power_change_scenario(
+            [0.5], prices, def_previous_power=[0.0], def_previous_power_valid=[False]
+        )
+        problem = opt.prob
+        opt.optim_conf["def_previous_power"] = [1500.0]
+        opt.optim_conf["def_previous_power_valid"] = [True]
+        df = self._make_current_power_scenario(n=4, prices=prices, nominal=3000.0)
+        result = opt.perform_optimization(
+            df, np.zeros(4), np.zeros(4), np.asarray(prices), np.zeros(4)
+        )
+        self.assertIs(opt.prob, problem)
+        power = result["P_deferrable0"].to_numpy(dtype=float)
+        expected = 0.5 * (abs(power[0] - 1500.0) + np.abs(np.diff(power)).sum()) / 1000.0
+        self.assertAlmostEqual(result["deferrable_power_change_cost"].sum(), expected, places=6)
+        self.assertAlmostEqual(opt.param_def_previous_power[0].value, 1500.0)
+        self.assertEqual(opt.param_def_previous_power_valid[0].value, 1.0)
+        self.assertEqual(opt.param_def_current_power_active[0].value, 0.0)
+
+    def test_deferrable_power_change_cost_is_reported_after_relaxed_rescue(self):
+        """The relaxed rebuild keeps the objective term and its separate result cost."""
+        prices = [0.2] * 4
+        opt, _ = self._run_power_change_scenario([0.05], prices)
+        opt._refine_cop_with_dp = lambda *args, **kwargs: None
+        opt._needs_relaxed_retry = lambda *args, **kwargs: True
+        df = self._make_current_power_scenario(n=4, prices=prices, nominal=3000.0)
+        result = opt.perform_optimization(
+            df,
+            np.zeros(4),
+            np.zeros(4),
+            np.asarray(prices, dtype=float),
+            np.zeros(4),
+            def_previous_power=[1000.0],
+            def_previous_power_valid=[True],
+        )
+        self.assertEqual(opt.optim_status, "Optimal (Relaxed)")
+        power = result["P_deferrable0"].to_numpy(dtype=float)
+        expected = 0.05 * (abs(power[0] - 1000.0) + np.abs(np.diff(power)).sum()) / 1000.0
+        self.assertAlmostEqual(result["deferrable_power_change_cost"].sum(), expected, places=6)
+
+    def test_deferrable_power_change_penalty_excludes_unsupported_loads(self):
+        """Semi-continuous loads retain their existing objective even with a weight configured."""
+        opt, result = self._run_power_change_scenario(
+            [0.5], [0.2] * 4, load_overrides={"treat_deferrable_load_as_semi_cont": [True]}
+        )
+        self.assertEqual(opt._def_power_change_weights, (0.0,))
+        self.assertNotIn("deferrable_power_change_cost", result.columns)
+
 
 if __name__ == "__main__":
     unittest.main()
