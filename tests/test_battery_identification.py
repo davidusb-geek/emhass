@@ -537,6 +537,172 @@ class TestIdentifyBatteryOrchestrator(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(rh2.published, {})
 
+    def _assert_fitted_estimate(self, entry):
+        """The record holds a real fit of the 10 kWh, 0.90 round-trip history."""
+        self.assertEqual(entry["schema_version"], bi_module.SCHEMA_VERSION)
+        self.assertEqual(entry["status"], "ok")
+        self.assertNotIn("last_attempt", entry)
+        datetime.fromisoformat(entry["fitted_at"])
+        cap, rte = entry["capacity_kwh"], entry["round_trip_efficiency"]
+        for number in (
+            cap["value"],
+            cap["ci_low"],
+            cap["ci_high"],
+            rte["value"],
+            rte["ci_low"],
+            rte["ci_high"],
+            entry["eta_charge_symmetric"],
+        ):
+            self.assertIsInstance(number, float)
+            self.assertTrue(np.isfinite(number), number)
+        self.assertAlmostEqual(cap["value"], 10.0, delta=0.5)
+        self.assertAlmostEqual(rte["value"], 0.90, delta=0.03)
+        self.assertAlmostEqual(entry["eta_charge_symmetric"], np.sqrt(rte["value"]), delta=0.001)
+        self.assertEqual(entry["eta_discharge_symmetric"], entry["eta_charge_symmetric"])
+
+    async def _seed_malformed_cache(self, count, field, value, hold=False):
+        """Fit for real, then damage one container of battery 0's stored record."""
+        self.setUp()
+        df = self.df_good
+        if count == 2:
+            self._set_n2_config(["p0", "p1"], ["s0", "s1"])
+            df = _make_multi_battery_df(
+                [("p0", "s0", 10000.0, 0.90), ("p1", "s1", 10000.0, 0.90)], n_cycles=6
+            )
+        await self._run({"battery_identification_trust_tier": "observe"}, df=df)
+        cache = json.loads(self._json_path().read_text())
+        entry = cache if count == 1 else cache["batteries"]["0"]
+        entry[field] = value
+        if hold:
+            entry["eta_charge_symmetric"] = 0.994
+            entry["last_attempt"] = {
+                "status": "low_confidence",
+                "attempted_at": datetime.now(UTC).isoformat(),
+                "agreement_hold": True,
+                "sensors": entry.get("sensors"),
+            }
+        self._json_path().write_text(json.dumps(cache))
+        return df, cache
+
+    async def test_non_object_estimate_container_is_refitted(self):
+        for count in (1, 2):
+            for field in ("capacity_kwh", "round_trip_efficiency"):
+                for value in ("x", 7, [1], None):
+                    with self.subTest(count=count, field=field, value=value):
+                        df, _ = await self._seed_malformed_cache(count, field, value)
+                        with self.assertLogs("test_identify_battery", level="INFO") as cm:
+                            rh = await self._run(
+                                {"battery_identification_trust_tier": "suggest"}, df=df
+                            )
+                        self.assertFalse(any("failed unexpectedly" in m for m in cm.output))
+                        self.assertIsNotNone(self.last_retrieve_sensor_config)
+                        if count == 2:
+                            self.assertEqual(self.last_retrieve_sensor_config, (["p0"], ["s0"]))
+                        self.assertEqual(len(rh.published), 2 * count)
+                        cache = json.loads(self._json_path().read_text())
+                        entry = cache if count == 1 else cache["batteries"]["0"]
+                        self._assert_fitted_estimate(entry)
+                        suffix = "" if count == 1 else "_battery0"
+                        for entity, key in (
+                            ("sensor.battery_identified_capacity", "capacity_kwh"),
+                            (
+                                "sensor.battery_identified_round_trip_efficiency",
+                                "round_trip_efficiency",
+                            ),
+                        ):
+                            self.assertEqual(
+                                rh.published[entity + suffix]["state"], entry[key]["value"]
+                            )
+
+    async def test_non_object_estimate_container_failed_refit_backs_off(self):
+        shallow = {"n_cycles": 1, "soc_low": 50.0, "soc_high": 54.0}
+        for count in (1, 2):
+            for field in ("capacity_kwh", "round_trip_efficiency"):
+                with self.subTest(count=count, field=field):
+                    _, seeded = await self._seed_malformed_cache(count, field, "x")
+                    if count == 1:
+                        df = _make_history(10000.0, 0.90, **shallow)
+                    else:
+                        df = _make_multi_battery_df([("p0", "s0", 10000.0, 0.90)], **shallow)
+                    for run in range(2):
+                        with self.assertLogs("test_identify_battery", level="INFO") as cm:
+                            rh = await self._run(
+                                {"battery_identification_trust_tier": "suggest"}, df=df
+                            )
+                        self.assertFalse(any("failed unexpectedly" in m for m in cm.output))
+                        # Fit once, then back off.
+                        self.assertEqual(self.last_retrieve_sensor_config is None, run == 1)
+                        cache = json.loads(self._json_path().read_text())
+                        entry = cache if count == 1 else cache["batteries"]["0"]
+                        self.assertEqual(entry["status"], "ok")
+                        self.assertEqual(entry[field], "x")
+                        self.assertEqual(entry["last_attempt"]["status"], "insufficient_data")
+                        if count == 1:
+                            self.assertEqual(rh.published, {})
+                        else:
+                            self.assertEqual(cache["batteries"]["1"], seeded["batteries"]["1"])
+                            self.assertEqual(len(rh.published), 2)
+                            self.assertTrue(all(k.endswith("_battery1") for k in rh.published))
+
+    async def test_non_object_estimate_container_keeps_agreement_hold(self):
+        for count in (1, 2):
+            with self.subTest(count=count):
+                df, seeded = await self._seed_malformed_cache(count, "capacity_kwh", "x", hold=True)
+                with self.assertLogs("test_identify_battery", level="INFO") as cm:
+                    rh = await self._run({"battery_identification_trust_tier": "suggest"}, df=df)
+                self.assertFalse(any("failed unexpectedly" in m for m in cm.output))
+                self.assertIsNone(self.last_retrieve_sensor_config)
+                self.assertEqual(json.loads(self._json_path().read_text()), seeded)
+                self.assertEqual(len(rh.published), 2 * (count - 1))
+
+    async def test_unreadable_cache_refit_recovers_and_warns_once(self):
+        for count in (1, 2):
+            for successful in (True, False):
+                with self.subTest(count=count, successful=successful):
+                    self._json_path().write_text("[" * 500_000 + "0" + "]" * 500_000)
+                    df = _make_history(
+                        10000.0,
+                        0.90,
+                        n_cycles=6 if successful else 1,
+                        soc_low=20.0 if successful else 50.0,
+                        soc_high=80.0 if successful else 54.0,
+                    )
+                    if count == 2:
+                        self._set_n2_config(["p0", "p1"], ["s0", "s1"])
+                        df = pd.concat(
+                            [
+                                df.rename(
+                                    columns={
+                                        "sensor_power_battery": "p0",
+                                        "sensor_battery_state_of_charge": "s0",
+                                    }
+                                ),
+                                df.rename(
+                                    columns={
+                                        "sensor_power_battery": "p1",
+                                        "sensor_battery_state_of_charge": "s1",
+                                    }
+                                ),
+                            ],
+                            axis=1,
+                        )
+                    with self.assertLogs("test_identify_battery", level="INFO") as cm:
+                        await self._run(self._conf(24), df=df)
+                    self.assertEqual(
+                        sum("result unreadable (RecursionError)" in m for m in cm.output), 1
+                    )
+                    self.assertFalse(any("failed unexpectedly" in m for m in cm.output))
+                    payload = json.loads(self._json_path().read_text())
+                    entries = [payload] if count == 1 else list(payload["batteries"].values())
+                    self.assertEqual(len(entries), count)
+                    self.assertIsNotNone(self.last_retrieve_sensor_config)
+                    for entry in entries:
+                        if successful:
+                            self._assert_fitted_estimate(entry)
+                        else:
+                            self.assertNotIn("status", entry)
+                            self.assertEqual(entry["last_attempt"]["status"], "insufficient_data")
+
     async def test_n1_backoff_expires_and_refits(self):
         """After the failure-only payload's mtime is aged past max_age (the
         mechanism the backoff rides on, since N=1 freshness is mtime-only via

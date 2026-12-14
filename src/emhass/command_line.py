@@ -1222,7 +1222,9 @@ _BATTERY_ID_SCHEMA_VERSION_V2 = 2
 # construction.
 
 
-def _load_battery_identification_container(json_path: pathlib.Path, logger: logging.Logger) -> dict:
+def _load_battery_identification_container(
+    json_path: pathlib.Path, logger: logging.Logger, *, warn_unreadable: bool = True
+) -> dict:
     """
     Read the persisted battery-identification JSON as a v2 per-battery container.
 
@@ -1238,10 +1240,11 @@ def _load_battery_identification_container(json_path: pathlib.Path, logger: logg
         return empty
     try:
         payload = json.loads(_read_battery_identification_bytes(json_path))
-    except (KeyError, ValueError, OSError) as e:
-        logger.warning(
-            f"Battery identification result unreadable ({type(e).__name__}); will re-fit."
-        )
+    except (KeyError, ValueError, OSError, RecursionError) as e:
+        if warn_unreadable:
+            logger.warning(
+                f"Battery identification result unreadable ({type(e).__name__}); will re-fit."
+            )
         return empty
     if not isinstance(payload, dict) or not isinstance(payload.get("batteries"), dict):
         return empty
@@ -1286,7 +1289,7 @@ def _read_raw_battery_identification_json(json_path: pathlib.Path):
     """
     try:
         return json.loads(_read_battery_identification_bytes(json_path))
-    except (KeyError, ValueError, OSError):
+    except (KeyError, ValueError, OSError, RecursionError):
         return None
 
 
@@ -1306,7 +1309,9 @@ def _write_battery_identification_container(
     atomic (tmp + os.replace), so a crash mid-write can never corrupt the file
     or lose any OTHER battery's already-persisted entry.
     """
-    container = _load_battery_identification_container(json_path, logger)
+    # The initial read already reports an unreadable file; do not repeat it
+    # during the per-battery merge.
+    container = _load_battery_identification_container(json_path, logger, warn_unreadable=False)
     container["batteries"][str(k)] = entry
     _atomic_json_write(json_path, container)
 
@@ -1327,6 +1332,18 @@ def _battery_id_sensors_match(sensors, current_power: str, current_soc: str) -> 
         isinstance(sensors, dict)
         and sensors.get("power") == current_power
         and sensors.get("soc") == current_soc
+    )
+
+
+def _battery_id_estimate_is_readable(entry: dict) -> bool:
+    """
+    False when a stored record holds ``capacity_kwh`` or
+    ``round_trip_efficiency`` as something other than an object. Such a record
+    cannot be logged or published, so it is not served: it is re-fitted, subject
+    to the same recorded-attempt backoff as any other record.
+    """
+    return all(
+        isinstance(entry.get(key, {}), dict) for key in ("capacity_kwh", "round_trip_efficiency")
     )
 
 
@@ -1549,8 +1566,10 @@ def _battery_fit_is_stale(
 
     max_age = timedelta(hours=max_age_hours)
 
-    if entry.get("status") == "ok" and _battery_id_sensors_match(
-        entry.get("sensors"), current_power, current_soc
+    if (
+        entry.get("status") == "ok"
+        and _battery_id_estimate_is_readable(entry)
+        and _battery_id_sensors_match(entry.get("sensors"), current_power, current_soc)
     ):
         age = _age_of(entry.get("fitted_at"))
         if age is not None and age <= max_age:
@@ -1607,6 +1626,16 @@ def _battery_id_safe_log_value(value: object) -> str:
     return json.dumps(raw, ensure_ascii=True)[1:-1].replace("\x7f", r"\u007f")
 
 
+def _battery_id_log_number(value: object) -> float:
+    """A persisted numeric value for %f logging, or NaN for malformed data."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return float("nan")
+    try:
+        return float(value)
+    except OverflowError:
+        return float("nan")
+
+
 def _log_battery_identification_summary(
     logger: logging.Logger, payload: dict, plant_conf: dict, k: int | None = None
 ) -> None:
@@ -1632,12 +1661,12 @@ def _log_battery_identification_summary(
         "Battery%s identification: capacity %.2f kWh (CI [%s, %s]) vs configured %.2f kWh; "
         "round-trip efficiency %.3f (one-way %.3f) vs configured one-way %.3f.",
         battery_tag,
-        cap.get("value") or float("nan"),
+        _battery_id_log_number(cap.get("value") or float("nan")),
         _battery_id_safe_log_value(cap.get("ci_low")),
         _battery_id_safe_log_value(cap.get("ci_high")),
         configured_cap_kwh,
-        rte.get("value") or float("nan"),
-        payload.get("eta_charge_symmetric") or float("nan"),
+        _battery_id_log_number(rte.get("value") or float("nan")),
+        _battery_id_log_number(payload.get("eta_charge_symmetric") or float("nan")),
         configured_eta,
     )
 
@@ -1668,7 +1697,7 @@ def _log_battery_identification_recommendation(
         "(symmetric sqrt of the identified round-trip efficiency).",
         battery_tag,
         configured_cap_kwh,
-        identified_cap_kwh if identified_cap_kwh is not None else float("nan"),
+        _battery_id_log_number(identified_cap_kwh),
         _battery_id_safe_log_value(configured_eta),
         _battery_id_safe_log_value(identified_eta),
     )
@@ -1842,12 +1871,12 @@ async def _identify_battery_impl(
                 payload = json.loads(
                     await asyncio.to_thread(_read_battery_identification_bytes, json_path)
                 )
-            except (KeyError, ValueError, OSError) as e:
+            except (KeyError, ValueError, OSError, RecursionError) as e:
                 logger.warning(
                     f"Battery identification result unreadable ({type(e).__name__}); will re-fit."
                 )
                 payload = None
-            if payload is not None and payload.get("status") == "ok":
+            if isinstance(payload, dict) and payload.get("status") == "ok":
                 if _battery_id_agreement_hold(payload):
                     logger.info(
                         "Battery identification: stored estimate (one-way efficiency %s) is "
@@ -1859,11 +1888,12 @@ async def _identify_battery_impl(
                         - battery_identification.AGREEMENT_EDGE_MARGIN,
                     )
                     return
-                _log_battery_identification_summary(logger, payload, plant_conf)
-                if tier == "suggest":
-                    _log_battery_identification_recommendation(logger, payload, plant_conf)
-                    await _publish_battery_identification(rh, payload, logger)
-                return
+                if _battery_id_estimate_is_readable(payload):
+                    _log_battery_identification_summary(logger, payload, plant_conf)
+                    if tier == "suggest":
+                        _log_battery_identification_recommendation(logger, payload, plant_conf)
+                        await _publish_battery_identification(rh, payload, logger)
+                    return
             attempt = _battery_identification_last_attempt(payload)
             if attempt is not None:
                 # A fresh, well-formed recorded failure: back off (retry at
@@ -2104,6 +2134,7 @@ async def _identify_battery_impl(
                 isinstance(entry, dict)
                 and entry.get("status") == "ok"
                 and entry_matches_current_pair
+                and _battery_id_estimate_is_readable(entry)
             ):
                 if _battery_id_agreement_hold(entry):
                     logger.info(
@@ -2198,9 +2229,9 @@ async def _identify_battery_impl(
                     "layout; not recording the attempt, will retry next run."
                 )
                 continue
-            prior = _load_battery_identification_container(json_path, logger)["batteries"].get(
-                str(k)
-            )
+            prior = _load_battery_identification_container(
+                json_path, logger, warn_unreadable=False
+            )["batteries"].get(str(k))
             failed_entry = _record_battery_identification_failed_attempt(
                 prior,
                 result.status,

@@ -31,7 +31,15 @@ from werkzeug.exceptions import HTTPException
 from yaml.composer import ComposerError
 from yaml.events import AliasEvent
 
-from emhass import api_auth, browser_guard, last_run, plan_store, state_files, utils
+from emhass import (
+    api_auth,
+    browser_guard,
+    last_run,
+    plan_store,
+    server_pins,
+    state_files,
+    utils,
+)
 from emhass.command_line import (
     EMHASS_SCHEMA_VERSION,
     continual_publish,
@@ -523,9 +531,9 @@ CONFIG_SAVE_LOCK_WAIT_S = 5.0
 
 def _config_save_slot() -> Path:
     """The lock file that lets one configuration save at a time write config.json and
-    params.json, across all Gunicorn workers. Placed and named like the dry run's."""
-    key = hashlib.sha256(str(Path(emhass_conf["data_path"]).resolve()).encode()).hexdigest()
-    return private_temp_dir(emhass_conf["data_path"]) / f"emhass-config-save-{key[:16]}.lock"
+    params.json (and server_pins.json), across all Gunicorn workers. Placed and named like
+    the dry run's (server_pins.config_save_slot, which the start-up code shares)."""
+    return server_pins.config_save_slot(emhass_conf)
 
 
 async def _write_config_json(path: Path, content: str) -> None:
@@ -590,6 +598,28 @@ async def _open_lock_slot(path: Path):
         yield slot
     finally:
         await asyncio.to_thread(slot.close)
+
+
+@asynccontextmanager
+async def _config_save_lock_taken():
+    """The configuration save lock, waited for as a save waits: yields True when it was
+    taken, False when another save holds it or its file cannot be opened."""
+    try:
+        opened = _open_lock_slot(_config_save_slot())
+        slot = await opened.__aenter__()
+    except OSError:
+        yield False
+        return
+    try:
+        if not await _wait_for_lock(slot, CONFIG_SAVE_LOCK_WAIT_S):
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            unlock_file(slot)
+    finally:
+        await opened.__aexit__(None, None, None)
 
 
 def _take_live_optim_slot():
@@ -1262,7 +1292,10 @@ DB_SERVER_CHANGE_REFUSED = (
     "certificate checks off, or a different CA file) can only be changed in config.json "
     "followed by a restart, or by an administrator in the EMHASS web UI opened from the "
     "Home Assistant sidebar. Turning SSL or certificate checks on is allowed; turning them "
-    "off again needs one of those two. Nothing was saved"
+    "off again needs one of those two. A new server gets the stored login only once that "
+    "administrator confirms it in the same web UI, or, outside the add-on, after "
+    "server_pins.json in the DATA_PATH folder is deleted and EMHASS restarted. Nothing was "
+    "saved"
 )
 # The settings that may hold the path of a CA bundle in a hand-written config.json
 _DB_CA_PATH_KEYS = ("influxdb_verify_ssl", "victoriametrics_verify_ssl")
@@ -1740,6 +1773,75 @@ async def parameter_set():
 
     app.logger.info("Saved parameters from webserver")
     return await make_response({}, 200)
+
+
+SERVER_CHANGES_UNREADABLE = (
+    "The saved settings cannot be read; restart EMHASS, which rebuilds them, then reload the page"
+)
+
+
+async def _saved_params_for_pins() -> dict | None:
+    """The saved params (params.json), or None when they cannot be read."""
+    try:
+        return await state_files.read_params(emhass_conf)
+    except (state_files.StateFileUnreadable, OSError):
+        return None
+
+
+@app.route("/get-config/server-changes", methods=["GET"])
+async def server_changes_get():
+    """The stored database logins and remote solver tokens held because their server in
+    config.json is not the confirmed one (server_pins), for the configuration page.
+    Servers, ports, element ids and labels only, never a login or a token."""
+    params = await _saved_params_for_pins()
+    if params is None:
+        return await make_response([SERVER_CHANGES_UNREADABLE], 500)
+    result = await asyncio.to_thread(server_pins.pending, emhass_conf, params_secrets, params)
+    result["may_confirm"] = _ingress_administrator_may_move_db()
+    return await make_response(result, 200)
+
+
+@app.route("/set-config/confirm-server", methods=["POST"])
+async def server_change_confirm():
+    """Confirm the server config.json names for one held login or token ({"key",
+    "change"}), or rebuild a server_pins.json that cannot be read ({"key": "rebuild"}).
+    Only a Home Assistant administrator on ingress, and only the change the page showed:
+    a save never confirms one."""
+    if not _ingress_administrator_may_move_db():
+        app.logger.warning("Refused a server confirmation: not an administrator on ingress")
+        return await make_response([server_pins.CONFIRM_REFUSED], 403)
+    not_json = await _non_json_body_response()
+    if not_json is not None:
+        return not_json
+    try:
+        body = await request.get_json()
+    except (RecursionError, UnicodeDecodeError):
+        body = None
+    if not isinstance(body, dict):
+        return await make_response([server_pins.CONFIRM_UNKNOWN], 400)
+    async with _config_save_lock_taken() as taken:
+        if not taken:
+            response = await make_response(
+                ["Another configuration save is running. Nothing was changed, retry shortly"],
+                409,
+            )
+            response.headers["Retry-After"] = "1"
+            return response
+        params = await _saved_params_for_pins()
+        if params is None:
+            return await make_response([SERVER_CHANGES_UNREADABLE], 400)
+        status, text = await asyncio.to_thread(
+            server_pins.confirm,
+            emhass_conf,
+            params_secrets,
+            params,
+            body.get("key"),
+            body.get("change"),
+            app.logger,
+        )
+    if text is None:
+        return await make_response({}, status)
+    return await make_response([text], status)
 
 
 def _runtime_params_for_log(runtimeparams: dict) -> str:
@@ -2906,6 +3008,17 @@ class PrivateFolderUnusable(OSError):
     """The private folder (DATA_PATH) is missing and cannot be made."""
 
 
+async def _settle_server_pins(params: dict) -> None:
+    """server_pins.settle with the configuration save lock held, off the event loop."""
+    async with _config_save_lock_taken() as taken:
+        if not taken:
+            app.logger.error(
+                server_pins.PINS_NOT_WRITTEN.format(reason=server_pins.LOCK_BUSY_REASON)
+            )
+            return
+        await asyncio.to_thread(server_pins.settle, emhass_conf, params_secrets, params, app.logger)
+
+
 def _settle_layout_now() -> None:
     """settle_layout on the server's conf, never raising: a conf it cannot settle is
     refused by _refuse_while_unsettled instead."""
@@ -3228,6 +3341,9 @@ async def initialize(args: dict | None = None):
     normalized_log_level = early_log_level.upper()
     log_level = getattr(logging, normalized_log_level, logging.INFO)
     app.logger.setLevel(log_level)
+    # A web server: from here on a stored login or token without a confirmed server is
+    # held, whatever fails later in this start (server_pins)
+    server_pins.mark_pin_aware()
     # Setup paths
     (
         config_path,
@@ -3262,6 +3378,8 @@ async def initialize(args: dict | None = None):
     injection_dict = await _load_injection_dict()
     # Build and Save Params
     params = await _build_and_save_params(config, costfun, logging_level, config_path)
+    # The servers of logins and tokens seen for the first time, and which ones are held
+    await _settle_server_pins(params)
     # Configure Logging
     await _configure_logging(logging_level)
     # What this version will refuse, said once at start rather than at the first failed run
