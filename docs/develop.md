@@ -425,7 +425,7 @@ The `SonarQube PR` workflow analyses pull requests from forks, and from Dependab
 | A ready pull request is opened, reopened or updated | It is analysed when its `CodeCov` run finishes. If that run saved no coverage (for example the tests failed), the result is `unavailable`. |
 | A draft is marked ready | It is analysed with the coverage its `CodeCov` run already measured; the tests do not run again. If that run has not finished, the request is queued until it does. |
 | A draft is opened or updated | Nothing. |
-| The author, or an owner, member or collaborator, comments `/sonar review` (nothing else, apart from surrounding whitespace) | It is analysed, drafts included, and the workflow replies with the state of the request. A verdict is reused until a new `CodeCov` run (a new push, not a re-run of the same run) exists for that commit. |
+| The author, or an owner, member or collaborator, comments `/sonar review` (nothing else, apart from trailing whitespace) | It is analysed, drafts included, and the workflow replies with the state of the request. A verdict is reused until a new `CodeCov` run (a new push, not a re-run of the same run) exists for that commit. |
 | A maintainer runs `SonarQube PR` from `master` with a pull request number | It is analysed again, for example after the quality gate settings changed. |
 
 The verdict is the `sonar/pr-<number>` status on the head commit, together with one reply comment that is edited in place when someone has asked for the analysis. `success` is the only pass; `failure` is a failed gate; `error` means no verdict (`unavailable` or `superseded`). SonarQube Cloud should also add its own check and summary comment with the findings, but that has not been confirmed for fork pull requests.
