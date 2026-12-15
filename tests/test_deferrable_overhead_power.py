@@ -275,11 +275,12 @@ class TestDeferrableOverheadAccounting(unittest.TestCase):
 
     def test_completed_operating_timesteps_decrement(self):
         # Two full steps already run today delivered 2 x (nominal - overhead) x dt.
+        # The rest runs under a cap, so it takes more, smaller steps.
         opt = build(
             overhead_power_of_deferrable_loads=[OVERHEAD],
             def_current_operating_timesteps=[2],
         )
-        res = run(opt)
+        res = run(opt, def_availability=[0.25] * N)
         self.assert_useful_target(res, USEFUL_WH - 2 * (NOMINAL - OVERHEAD) * DT)
 
     def test_max_cost_load(self):
@@ -287,9 +288,9 @@ class TestDeferrableOverheadAccounting(unittest.TestCase):
         opt = build(overhead_power_of_deferrable_loads=[OVERHEAD], deferrable_load_max_cost=[0.01])
         res = run(opt)
         self.assertAlmostEqual(metered_wh(res), 0.0, delta=1e-6)
-        # Affordable: delivered like a must-run load.
+        # Affordable: delivered like a must-run load, here under a cap.
         opt = build(overhead_power_of_deferrable_loads=[OVERHEAD], deferrable_load_max_cost=[100.0])
-        res = run(opt)
+        res = run(opt, def_availability=[0.25] * N)
         self.assert_useful_target(res)
 
 
@@ -340,7 +341,7 @@ class TestDeferrableOverheadEdgeBehaviours(unittest.TestCase):
 
     def test_capped_load_can_need_more_steps(self):
         # Capped at a quarter of nominal and given exactly the 16 steps the target
-        # needs without the overhead: it no longer fits, and one more step does.
+        # needs without the overhead: it no longer fits, and two more steps do.
         cap = [0.25] * N
         for overhead, end, fits in ((0.0, 16, True), (OVERHEAD, 16, False), (OVERHEAD, 18, True)):
             with self.subTest(overhead=overhead, end=end):
