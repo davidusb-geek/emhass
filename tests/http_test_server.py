@@ -10,21 +10,25 @@ throwaway ``trustme`` CA, so the client verifies them as in production.
             ...
         assert [r.url for r in server.requests] == ["https://api.example.org/data"]
 
-Only GET is served. Isolation: only the modules passed to :meth:`HttpTestServer.intercept`
+GET and POST are served; each request's headers are kept in ``server.headers``, in the order
+of ``server.requests``. Isolation: only the modules passed to :meth:`HttpTestServer.intercept`
 are touched, and only inside that block; the real ``aiohttp`` package is never patched.
 Within a patched module only the declared host names are reachable: any other host (an IP
 literal too), a request whose scheme differs from the host's declaration or that uses a
 proxy, a session whose connector is not the module's own ``aiohttp.TCPConnector`` or
 ``aiohttp.request`` raises :class:`NetworkBlocked`, and so does leaving the
 ``async with`` block afterwards. A module can be intercepted by one block at a time. A request
-no declared response matches (any non-GET too) is answered by dropping the connection and
+no declared response matches (its method included) is answered by dropping the connection and
 fails the block on exit. Code that imports ``ClientSession`` directly is not intercepted.
+Create and close a session inside ``intercept``: one made before it reaches the real
+network, and one kept past the server's block can no longer connect.
 
 Test infrastructure only; nothing under ``src/`` imports it.
 """
 
 import asyncio
 import contextlib
+import functools
 import ipaddress
 import re
 import socket
@@ -65,6 +69,7 @@ class Recorded(NamedTuple):
 
 @dataclass
 class _Route:
+    method: str
     pattern: str | re.Pattern
     status: int
     payload: object
@@ -72,8 +77,8 @@ class _Route:
     repeat: bool
     used: bool = False
 
-    def matches(self, url: str) -> bool:
-        if self.used and not self.repeat:
+    def matches(self, method: str, url: str) -> bool:
+        if method != self.method or (self.used and not self.repeat):
             return False
         if isinstance(self.pattern, re.Pattern):
             return self.pattern.match(url) is not None
@@ -103,17 +108,21 @@ class HttpTestServer:
         self._listeners: dict[bool, TestServer] = {}
         self._client_ssl: ssl.SSLContext | None = None
         self.requests: list[Recorded] = []
+        self.headers: list = []  # case-insensitive, one per entry in ``requests``
         self.unmatched: list[str] = []
         self.blocked: list[str] = []
 
-    def get(self, pattern, *, status=200, payload=None, delay=0.0, repeat=False):
-        """Declare a response to GET a full URL (``str`` exact, or ``re.Pattern``).
+    def _declare(self, method, pattern, *, status=200, payload=None, delay=0.0, repeat=False):
+        """Declare a response to a full URL (``str`` exact, or ``re.Pattern``).
 
         Each response is used once, in declaration order, unless ``repeat``. ``payload`` is
         sent as JSON; ``delay`` waits before answering (longer than the client timeout, it
         never answers).
         """
-        self._routes.append(_Route(pattern, status, payload, delay, repeat))
+        self._routes.append(_Route(method, pattern, status, payload, delay, repeat))
+
+    get = functools.partialmethod(_declare, "GET")
+    post = functools.partialmethod(_declare, "POST")
 
     async def __aenter__(self):
         server_ssl = None
@@ -152,7 +161,8 @@ class HttpTestServer:
     async def _handle(self, request: web.Request) -> web.Response:
         url = f"{request.scheme}://{request.host}{request.path_qs}"
         self.requests.append(Recorded(request.method, url))
-        route = next((r for r in self._routes if request.method == "GET" and r.matches(url)), None)
+        self.headers.append(request.headers)
+        route = next((r for r in self._routes if r.matches(request.method, url)), None)
         if route is None:
             self.unmatched.append(f"{request.method} {url}")
             # No answer: aiohttp repeats an idempotent request once after a dropped connection.
