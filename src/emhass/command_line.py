@@ -3616,7 +3616,10 @@ async def naive_mpc_optim(
                 **first_step_kwargs,
             )
     if first_time_step_effective_time is not None:
-        if pd.Timestamp(utils._get_now()) > pd.Timestamp(first_time_step_effective_time):
+        # Same parser as validate_first_step_effective_time, so no accepted value fails here.
+        if pd.Timestamp(utils._get_now()) > pd.Timestamp(
+            datetime.fromisoformat(first_time_step_effective_time)
+        ):
             raise utils.RuntimeParamError(
                 "Shortened first timestep effective time passed before optimization completed"
             )

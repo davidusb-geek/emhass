@@ -4819,6 +4819,22 @@ def _fig_to_html(fig: go.Figure, *, include_plotlyjs: bool = False) -> str:
     )
 
 
+def _step_hours_weights(df: pd.DataFrame, ui_meta: dict | None = None) -> float | pd.Series:
+    """Hours per row: the per-row durations of a shortened plan, else one inferred scalar."""
+    if "step_duration_seconds" in df.columns:
+        seconds = pd.to_numeric(df["step_duration_seconds"], errors="coerce")
+        if seconds.notna().all() and (seconds > 0).all():
+            return seconds / 3600.0
+    return _infer_timestep_hours(df.index, ui_meta)
+
+
+def _weighted_kwh(series: pd.Series, dt_h: float | pd.Series) -> float:
+    """Sum W over steps of dt_h hours, in kWh."""
+    if isinstance(dt_h, pd.Series):
+        return float((series.fillna(0.0) * dt_h).sum() / W_TO_KW)
+    return float(series.sum() * dt_h / W_TO_KW)
+
+
 def _infer_timestep_hours(index: pd.Index, ui_meta: dict | None = None) -> float:
     """Infer timestep length in hours from index diffs, index freq, or UI metadata (default 0.5h)."""
     if len(index) >= 2:
@@ -5246,10 +5262,10 @@ def _build_battery_sources_figure(df: pd.DataFrame, ui_meta: dict | None = None)
         # Any residual above grid_export_w (e.g. inverter/conversion losses) stays with loads
         discharge_to_loads = (discharge_w - discharge_to_grid).clip(lower=0.0)
 
-    dt_h = _infer_timestep_hours(df.index, ui_meta)
+    dt_h = _step_hours_weights(df, ui_meta)
 
     def _kwh(series: pd.Series) -> float:
-        return float(series.sum() * dt_h / W_TO_KW)
+        return _weighted_kwh(series, dt_h)
 
     fig = go.Figure()
     fig.add_trace(
@@ -5306,17 +5322,17 @@ def _build_battery_sources_figure(df: pd.DataFrame, ui_meta: dict | None = None)
 
 
 def _append_positive_kwh(
-    labels: list[str], values: list[float], label: str, series: pd.Series, dt_h: float
+    labels: list[str], values: list[float], label: str, series: pd.Series, dt_h: float | pd.Series
 ) -> None:
     """Append rounded positive kWh energy total to label/value lists if > 1e-4 kWh."""
-    kwh = float(series.fillna(0.0).sum() * dt_h / W_TO_KW)
+    kwh = _weighted_kwh(series.fillna(0.0), dt_h)
     if kwh > 1e-4:
         labels.append(label)
         values.append(round(kwh, 3))
 
 
 def _collect_energy_supply_and_demand(
-    df: pd.DataFrame, dt_h: float, ui_meta: dict | None
+    df: pd.DataFrame, dt_h: float | pd.Series, ui_meta: dict | None
 ) -> tuple[list[str], list[float], list[str], list[float]]:
     """Aggregate energy supply and allocation kWh buckets from an optimization result DataFrame."""
     supply_labels: list[str] = []
@@ -5370,7 +5386,7 @@ def _collect_energy_supply_and_demand(
 
 def _build_energy_pie_figure(df: pd.DataFrame, ui_meta: dict | None = None) -> str | None:
     """Build side-by-side kWh supply vs demand donut charts."""
-    dt_h = _infer_timestep_hours(df.index, ui_meta)
+    dt_h = _step_hours_weights(df, ui_meta)
     present_core = [c for c in ("P_PV", "P_Load", "P_grid") if c in df.columns]
     if len(present_core) < 2:
         return None

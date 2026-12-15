@@ -4846,7 +4846,15 @@ class Optimization:
             # These features depend on equal-length steps or have not yet been
             # qualified. Do not silently weaken their constraints.
             unsupported = []
-            if self.n_batt > 1 or self.n_inv > 1:
+            use_battery = bool(self.optim_conf.get("set_use_battery"))
+            battery_keys = {
+                "set_battery_dynamic",
+                "set_battery_first_priority",
+                "battery_stress_cost",
+                "battery_soc_deficit_cost",
+                "battery_soc_surplus_cost",
+            }
+            if (use_battery and self.n_batt > 1) or self.n_inv > 1:
                 unsupported.append("multiple batteries/inverters")
             if self.optim_conf.get("optimization_backend") not in (None, "cvxpy"):
                 unsupported.append("coordinated backend")
@@ -4876,6 +4884,8 @@ class Optimization:
                 "def_current_on_timesteps",
                 "set_deferrable_max_startups",
             ):
+                if key in battery_keys and not use_battery:
+                    continue  # inactive without a battery
                 value = self.optim_conf.get(key, self.plant_conf.get(key))
                 if any(bool(v) for v in (value if isinstance(value, list) else [value])):
                     unsupported.append(key)
@@ -11837,9 +11847,12 @@ class Optimization:
                         )
                         - start_wh
                     )
-                    dis_reach = float(
-                        np.sum(self.param_batt_discharge_ceiling[k].value * self._step_hours())
-                    )
+                    dis_reach = float(np.sum(self.param_batt_discharge_ceiling[k].value))
+                    dis_reach *= self.time_step
+                    if self._shortened_hours is not None:
+                        dis_reach = float(
+                            np.sum(self.param_batt_discharge_ceiling[k].value * self._step_hours())
+                        )
                     dis_reach = min(
                         dis_reach,
                         float(self.param_batt_discharge_energy_max[k].value),
@@ -11933,11 +11946,17 @@ class Optimization:
                 if scalar_load_requirements is None or self._shortened_hours is not None:
                     soc_low_unverified_batteries.extend(individually_reachable)
                     for k in individually_reachable:
-                        self.logger.warning(
-                            f"Battery {k}: the PV recovery estimate does not represent this "
-                            "run's loads or step durations; the main optimizer will check "
-                            "recovery feasibility."
-                        )
+                        if self._shortened_hours is not None:
+                            self.logger.warning(
+                                f"Battery {k}: the PV recovery estimate assumes equal step "
+                                "durations; the main optimizer will check recovery feasibility."
+                            )
+                        else:
+                            self.logger.warning(
+                                f"Battery {k}: a load has constraints not represented by the PV "
+                                "recovery estimate; the "
+                                "main optimizer will check recovery feasibility."
+                            )
                 else:
                     shortfalls = (
                         self._joint_pv_recovery_shortfalls(

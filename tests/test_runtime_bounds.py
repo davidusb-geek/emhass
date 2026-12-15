@@ -3011,7 +3011,11 @@ def test_shortened_step_across_spring_forward_and_rounding(zone):
             _treat({**payload, "method_ts_round": "nearest"}, "naive-mpc-optim")
 
 
-def test_shortened_step_runtime_solve(tmp_path):
+@pytest.mark.parametrize(
+    "effective",
+    ["2026-02-01T12:01:00Z", "2026-W05-7T12:01:00Z"],  # ISO week date: same instant
+)
+def test_shortened_step_runtime_solve(tmp_path, effective):
     import shutil
 
     import time_machine
@@ -3026,7 +3030,7 @@ def test_shortened_step_runtime_solve(tmp_path):
         "time_zone": "UTC",
         "optimization_time_step": 30,
         "prediction_horizon": 10,
-        "first_time_step_effective_time": "2026-02-01T12:01:00Z",
+        "first_time_step_effective_time": effective,
         "pv_power_forecast": [0.0] * 10,
         "load_power_forecast": [500.0] * 10,
         "load_cost_forecast": [0.2] * 10,

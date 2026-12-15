@@ -915,11 +915,14 @@ standard continuous and semi-continuous deferrables with or without a minimum po
 native single- or multi-component capacity charges. An initial SOC outside the configured
 limits recovers as in an ordinary run, over the shortened horizon. Thermal and sequence
 loads, coordinated solvers, multiple batteries/inverters, intermediate SOC targets, SOC
-floors, battery/deferrable availability, battery-first priority, dynamic/stress and
-advanced deferrable operating constraints are not qualified and are refused when detected.
-A shortened request is also refused with `entity_save`, `publish_prefix`, or
-`continual_publish` (saved or runtime). Omitting the option does not impose these
-restrictions on ordinary MPC.
-See [plan output](plan_output_schema.md) for the
-optional metadata and [publishing](publish_data.md) for timing. Omitting the option
-does not impose these restrictions on ordinary MPC.
+floors, battery/deferrable availability, and advanced deferrable operating constraints
+are not qualified and are refused when detected. So are battery-first priority,
+dynamic battery limits and non-zero battery stress, SOC deficit or SOC surplus costs
+(only while the battery is enabled) and a non-zero inverter stress cost; these are
+refused when configured, whether or not they would change this plan. A shortened
+request is also refused with `entity_save`, `publish_prefix`, or `continual_publish`
+(saved or runtime). Omitting the option does not impose these restrictions on ordinary
+MPC.
+See [plan output](plan_output_schema.md) for the optional metadata and
+[publishing](publish_data.md) for timing. The web UI energy totals weight each row by
+its `step_duration_seconds` when that column is present.

@@ -108,7 +108,7 @@ def test_invalid_timestamp(first_step):
 
 
 def test_unsupported_feature(first_step):
-    opt = build_optimization({"set_battery_dynamic": True})
+    opt = build_optimization({"set_use_battery": True, "set_battery_dynamic": True})
     with pytest.raises(utils.RuntimeParamError, match="set_battery_dynamic"):
         solve(opt, first_step)
 
@@ -193,8 +193,13 @@ def test_running_semi_cont_load_keeps_its_level(first_step, hours, expected):
     [
         ({}, {}, {"soc_floor": [0.1] * 6}, "soc_floor"),
         ({"optimization_backend": "coordinate"}, {}, {}, "coordinated backend"),
-        ({"set_battery_first_priority": True}, {}, {}, "set_battery_first_priority"),
-        ({}, {"battery_stress_cost": 0.1}, {}, "battery_stress_cost"),
+        (
+            {"set_use_battery": True, "set_battery_first_priority": True},
+            {},
+            {},
+            "set_battery_first_priority",
+        ),
+        ({"set_use_battery": True}, {"battery_stress_cost": 0.1}, {}, "battery_stress_cost"),
         ({"capacity_cost_per_kw": 2.0}, {}, {}, "first_time_step_elapsed_import is required"),
         (
             {"capacity_cost_per_kw": 2.0},
@@ -323,3 +328,108 @@ def test_minimum_power_is_a_power_limit(first_step, semi, hours):
     on = power[power > 1e-6]
     # A semi-continuous remainder step may average below the minimum.
     assert np.sum(on < 2000 - 1e-6) <= (1 if semi else 0)
+
+
+ONE_LOAD = {
+    "number_of_deferrable_loads": 1,
+    "nominal_power_of_deferrable_loads": [3000],
+    "treat_deferrable_load_as_semi_cont": [False],
+    "set_deferrable_load_single_constant": [False],
+    "set_deferrable_startup_penalty": [0],
+    "operating_hours_of_each_deferrable_load": [1 / 12],
+    "start_timesteps_of_each_deferrable_load": [0],
+    "end_timesteps_of_each_deferrable_load": [0],
+}
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("set_battery_dynamic", True),
+        ("set_battery_first_priority", True),
+        ("battery_stress_cost", 0.1),
+        ("battery_soc_deficit_cost", 0.1),
+        ("battery_soc_surplus_cost", 0.1),
+        ("inverter_stress_cost", 0.1),
+        ("set_deferrable_load_single_constant", [True]),
+        ("def_minimum_on_time", [2]),
+        ("def_minimum_off_time", [2]),
+        ("set_deferrable_startup_penalty", [1]),
+        ("deferrable_load_groups", [{"loads": [0]}]),
+        ("def_current_operating_timesteps", [1]),
+        ("def_current_on_timesteps", [1]),
+        ("set_deferrable_max_startups", [1]),
+    ],
+)
+def test_every_configured_restriction_is_refused(first_step, key, value):
+    opt = build_optimization({**ONE_LOAD, "set_use_battery": True, key: value})
+    with pytest.raises(utils.RuntimeParamError, match=key):
+        solve(opt, first_step, load=[0] * 6)
+
+
+@pytest.mark.parametrize(
+    "kwargs,match",
+    [
+        ({"soc_target": 0.5}, "soc_target"),
+        ({"def_availability": [[1] * 6]}, "def_availability"),
+        ({"battery_availability": [1] * 6}, "battery_availability"),
+        ({"battery_discharge_availability": [1] * 6}, "battery_discharge_availability"),
+    ],
+)
+def test_every_runtime_restriction_is_refused(first_step, kwargs, match):
+    opt = build_optimization({**ONE_LOAD, "set_use_battery": True})
+    with pytest.raises(utils.RuntimeParamError, match=match):
+        solve(opt, first_step, load=[0] * 6, **kwargs)
+
+
+def test_structural_restrictions_are_refused(first_step):
+    with pytest.raises(utils.RuntimeParamError, match="multiple batteries"):
+        solve(
+            build_optimization({"set_use_battery": True}, {"number_of_batteries": 2}),
+            first_step,
+        )
+    with pytest.raises(utils.RuntimeParamError, match="sequence loads"):
+        solve(
+            build_optimization({**ONE_LOAD, "nominal_power_of_deferrable_loads": [[1000, 2000]]}),
+            first_step,
+        )
+    with pytest.raises(utils.RuntimeParamError, match="thermal loads"):
+        solve(
+            build_optimization({**ONE_LOAD, "def_load_config": [{"thermal_config": {}}]}),
+            first_step,
+        )
+
+
+def test_battery_restrictions_do_not_apply_without_a_battery(first_step):
+    opt = build_optimization(
+        {**ONE_LOAD, "set_battery_first_priority": True, "battery_stress_cost": 0.1}
+    )
+    assert solve(opt, first_step, load=[0] * 6)["optim_status"].iloc[0] == "Optimal"
+
+
+def test_infeasible_shortened_plan_is_not_retried(first_step, caplog):
+    # 5 minutes of a 3 kW load cannot fit the 4 minutes left in a one-step window.
+    opt = build_optimization({**ONE_LOAD, "end_timesteps_of_each_deferrable_load": [1]})
+    with caplog.at_level("DEBUG"):
+        res = solve(opt, first_step, load=[0] * 6)
+    assert res["optim_status"].iloc[0] == "Infeasible"
+    assert "Retrying with the on/off constraints relaxed" not in caplog.text
+    assert "Retrying" not in caplog.text
+
+
+def test_energy_analytics_weight_each_row_by_its_duration():
+    idx = pd.date_range("2026-02-01", periods=3, freq="5min", tz="UTC")
+    df = pd.DataFrame({"P_grid": [6000.0, 6000.0, 6000.0]}, index=idx)
+    ordinary = utils._step_hours_weights(df)
+    assert ordinary == pytest.approx(5 / 60)
+    assert utils._weighted_kwh(df["P_grid"], ordinary) == pytest.approx(1.5)
+    df["step_duration_seconds"] = [240.0, 300.0, 300.0]
+    weights = utils._step_hours_weights(df)
+    assert isinstance(weights, pd.Series)
+    assert utils._weighted_kwh(df["P_grid"], weights) == pytest.approx(1.4)
+    df["P_PV"] = 0.0
+    df["P_Load"] = 6000.0
+    labels, values, _, _ = utils._collect_energy_supply_and_demand(df, weights, None)
+    assert values[labels.index("Grid Import")] == pytest.approx(1.4)
+    df.loc[idx[0], "step_duration_seconds"] = float("nan")
+    assert utils._step_hours_weights(df) == pytest.approx(5 / 60)
