@@ -3004,7 +3004,8 @@ class TestStalenessFillEndToEnd(unittest.IsolatedAsyncioTestCase):
     @staticmethod
     async def _retrieve(series, days, logger):
         """The real battery_id retrieval over HA-shaped history of ``series``."""
-        from tests.aioresponses_compat import aioresponses
+        from emhass import retrieve_hass
+        from tests.http_test_server import HttpTestServer
 
         retrieve_hass_conf = {
             "optimization_time_step": _STEP,
@@ -3018,20 +3019,21 @@ class TestStalenessFillEndToEnd(unittest.IsolatedAsyncioTestCase):
         }
         retrieve_hass_conf["historic_days_to_retrieve"] = len(days)
         rh = command_line.RetrieveHass(_E2E_URL, "token", _STEP, "UTC", None, {}, logger)
-        with (
-            aioresponses() as mocked,
-            unittest.mock.patch.object(command_line.utils, "get_days_list", return_value=days),
-        ):
+        async with HttpTestServer(http=("test.local",)) as server:
             for day in days:
                 for entity_id, rows in series.items():
                     url = (
                         f"{_E2E_URL}api/history/period/{day.strftime('%Y-%m-%dT%H:%M:%SZ')}"
                         f"?filter_entity_id={entity_id}&no_attributes"
                     )
-                    mocked.get(url, payload=[_ha_history_rows(rows, day, entity_id)], status=200)
-            success, df, _ = await command_line.retrieve_home_assistant_data(
-                "battery_id", False, retrieve_hass_conf, {}, rh, {}, "", logger
-            )
+                    server.get(url, payload=[_ha_history_rows(rows, day, entity_id)])
+            with (
+                server.intercept(retrieve_hass),
+                unittest.mock.patch.object(command_line.utils, "get_days_list", return_value=days),
+            ):
+                success, df, _ = await command_line.retrieve_home_assistant_data(
+                    "battery_id", False, retrieve_hass_conf, {}, rh, {}, "", logger
+                )
         assert success
         return rh, df
 
