@@ -780,10 +780,12 @@ class Optimization:
         # (key, repr(value)) pairs already warned about by _get_stress_segments.
         self._stress_segments_warned: set[tuple[str, str]] = set()
         # On-state overhead of each deferrable load (#1254): the values this call
-        # applies (_resolve_deferrable_overheads), the values the cached problem was
-        # built with, and the (load, reason) pairs already warned about.
+        # applies (_resolve_deferrable_overheads), the key the cached problem was
+        # built with (overhead and minimum power per load), and the (load, reason
+        # code) pairs already warned about.
         self._deferrable_overhead: list[float] = []
-        self._deferrable_overhead_built: tuple[float, ...] | None = None
+        self._deferrable_overhead_key: tuple = ()
+        self._deferrable_overhead_built: tuple | None = None
         self._overhead_warned: set[tuple[int, str]] = set()
 
     def _init_pv_inverter_params(self) -> None:
@@ -9500,60 +9502,69 @@ class Optimization:
         raw = self.optim_conf.get("overhead_power_of_deferrable_loads")
         if raw is None:
             return overheads
-        if not isinstance(raw, list):
+        not_a_list = not isinstance(raw, list)
+        if not_a_list:
             raw = [raw]
-            reason_all = "overhead_power_of_deferrable_loads must be a list with one entry per load"
-        else:
-            reason_all = None
         nominals = self.optim_conf["nominal_power_of_deferrable_loads"]
         semi_cont = self.optim_conf.get("treat_deferrable_load_as_semi_cont") or []
         single_const = self.optim_conf.get("set_deferrable_load_single_constant") or []
         electric = self.optim_conf.get("is_electric_load") or []
         configs = self.optim_conf.get("def_load_config") or []
         shared_tank_membership = self._load_shared_tank_membership()
+
+        def as_number(value):
+            # A JSON true/false is not a power, even though float(True) is 1.0
+            if isinstance(value, bool):
+                return float("nan")
+            try:
+                return float(value)
+            except (TypeError, ValueError, OverflowError):
+                return float("nan")
+
         for k in range(min(num_deferrable_loads, len(raw))):
             entry = raw[k]
-            try:
-                overhead = None if isinstance(entry, bool) else float(entry)
-            except (TypeError, ValueError, OverflowError):
-                overhead = None
+            overhead = as_number(entry)
             if entry is None or overhead == 0.0:
                 continue
             load_config = configs[k] if k < len(configs) and configs[k] else {}
-            min_power = float(min_powers[k] or 0.0) if k < len(min_powers) else 0.0
-            if reason_all is not None:
-                reason = reason_all
-            elif overhead is None or not isfinite(overhead) or overhead < 0:
-                reason = f"{entry!r} is not a power of 0 W or more"
-            elif k >= len(nominals) or isinstance(nominals[k], list):
-                reason = "it is a sequence load"
+            nominal = nominals[k] if k < len(nominals) else None
+            min_power = as_number(min_powers[k] or 0.0) if k < len(min_powers) else 0.0
+            # (code, text): warned once per load and code, so a minimum power that
+            # changes from call to call does not log again every time
+            if not_a_list:
+                reason = ("list", "it must be a list with one entry per load")
+            elif not (isfinite(overhead) and overhead > 0):
+                reason = ("value", f"{entry!r} is not a power above 0 W")
+            elif isinstance(nominal, list):
+                reason = ("sequence", "it is a sequence load")
             elif (
                 "thermal_config" in load_config
                 or "thermal_battery" in load_config
                 or k in shared_tank_membership
             ):
-                reason = "it is a thermal load"
+                reason = ("thermal", "it is a thermal load")
             elif k < len(semi_cont) and semi_cont[k]:
-                reason = "it is semi-continuous"
+                reason = ("semi_cont", "it is semi-continuous")
             elif k < len(single_const) and single_const[k]:
-                reason = "it is set as single constant"
+                reason = ("single_constant", "it is set as single constant")
             elif k < len(electric) and not electric[k]:
-                reason = "it is not an electric load"
-            elif overhead >= float(nominals[k]):
-                reason = f"it is not below the nominal power ({float(nominals[k]):g} W)"
-            elif min_power <= overhead:
+                reason = ("electric", "it is not an electric load")
+            elif not overhead < as_number(nominal):
+                reason = ("nominal", f"it is not below the nominal power ({nominal} W)")
+            elif not min_power > overhead:
                 reason = (
+                    "min_power",
                     f"the minimum power of this load ({min_power:g} W) is not above it, "
-                    "see minimum_power_of_deferrable_loads"
+                    "see minimum_power_of_deferrable_loads",
                 )
             else:
                 overheads[k] = overhead
                 continue
-            if (k, reason) not in self._overhead_warned:
-                self._overhead_warned.add((k, reason))
+            if (k, reason[0]) not in self._overhead_warned:
+                self._overhead_warned.add((k, reason[0]))
                 self.logger.warning(
                     f"Deferrable load {k}: overhead_power_of_deferrable_loads is ignored "
-                    f"because {reason}."
+                    f"because {reason[1]}."
                 )
         return overheads
 
@@ -11526,15 +11537,21 @@ class Optimization:
         self._min_power_of_deferrable_loads = list(min_power_of_deferrable_loads)
         # The on-state overhead each load's energy target leaves out (#1254). It
         # depends on this call's minimum powers, and the energy rows bake it in, so a
-        # cached problem built with other values is rebuilt.
+        # cached problem built with other values is rebuilt. For a load with an
+        # overhead the minimum power is part of the key too: its min-power row is a
+        # build-time constant, and it is what keeps every ON step above the overhead.
         self._deferrable_overhead = self._resolve_deferrable_overheads(
             num_deferrable_loads, self._min_power_of_deferrable_loads
+        )
+        self._deferrable_overhead_key = tuple(
+            (overhead, float(self._min_power_of_deferrable_loads[k])) if overhead > 0 else 0.0
+            for k, overhead in enumerate(self._deferrable_overhead)
         )
         built_overhead = self._deferrable_overhead_built
         if built_overhead is None:
             # A problem not built here yet has no overhead in it
             built_overhead = (0.0,) * num_deferrable_loads
-        if tuple(self._deferrable_overhead) != built_overhead:
+        if self._deferrable_overhead_key != built_overhead:
             self.prob = None
         def_total_hours = pad_list(def_total_hours, num_deferrable_loads)
         def_start_timestep = pad_list(def_start_timestep, num_deferrable_loads)
@@ -12605,7 +12622,7 @@ class Optimization:
             self._batt_stress_conf = batt_stress_conf
             self._inv_stress_conf = inv_stress_conf
             self._soc_floor_built = soc_floor_present
-            self._deferrable_overhead_built = tuple(self._deferrable_overhead)
+            self._deferrable_overhead_built = self._deferrable_overhead_key
 
         # A max_thermal_power cap below the load's minimum power forces that step
         # off, so a forced run pinned there would make the model infeasible -
