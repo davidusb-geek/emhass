@@ -279,52 +279,60 @@ def _refuse_example(token: str | None, where: str) -> None:
         )
 
 
+_MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
+def _count_key(node: yaml.MappingNode, name: str, memo: dict[int, int], active: set[int]) -> int:
+    """Times ``name`` is a key of ``node``, counting the keys ``<<`` brings in.
+
+    A merge that leads back to a mapping still being counted is a cycle and is
+    refused, so a cached count never depends on the path that reached it.
+    """
+    ident = id(node)
+    if ident in active:
+        raise ApiTokenError("merge keys in the secrets file refer back to themselves")
+    if ident in memo:
+        return memo[ident]
+    active.add(ident)
+    total = 0
+    for key, value in node.value:
+        if not isinstance(key, yaml.ScalarNode):
+            continue
+        if key.tag == _MERGE_TAG:
+            if isinstance(value, yaml.MappingNode):
+                merged = [value]
+            elif isinstance(value, yaml.SequenceNode):
+                merged = [v for v in value.value if isinstance(v, yaml.MappingNode)]
+            else:
+                merged = []
+            for item in merged:
+                total += _count_key(item, name, memo, active)
+        elif key.value == name:
+            total += 1
+    active.discard(ident)
+    memo[ident] = total
+    return total
+
+
 def _top_level_key_count(content: str, name: str) -> int:
     """How many times ``name`` is a key of the top-level YAML mapping in
     ``content``, counting the keys that ``<<`` merge keys bring in.
 
-    Counted by walking the node graph, not with ``SafeLoader.flatten_mapping``: newer PyYAML
-    releases (6.0.4 and later) de-duplicate merged keys there, so two merged copies of the
-    token key could count once and hide a second, empty setting. Each node is counted once and
-    reused, so an alias that is merged many times stays cheap, and a cycle counts as zero.
-    A chain of merges too deep to walk raises ``ApiTokenError``, so the server fails closed.
+    Counted from the node graph, not ``flatten_mapping()``, whose de-duplication
+    changed in PyYAML 6.0.5. A cyclic or absurdly deep merge raises
+    ``ApiTokenError``, so the server fails closed.
     """
     loader = yaml.SafeLoader(content)
     try:
-        root = loader.get_single_node()
+        node = loader.get_single_node()
+        if not isinstance(node, yaml.MappingNode):
+            return 0
+        try:
+            return _count_key(node, name, {}, set())
+        except RecursionError:
+            raise ApiTokenError("merge keys in the secrets file are nested too deeply") from None
     finally:
         loader.dispose()
-    if not isinstance(root, yaml.MappingNode):
-        return 0
-    memo: dict[int, int] = {}
-    active: set[int] = set()
-
-    def count(mapping: yaml.MappingNode) -> int:
-        key = id(mapping)
-        if key in memo:
-            return memo[key]
-        if key in active:
-            return 0
-        active.add(key)
-        total = 0
-        for key_node, value_node in mapping.value:
-            if key_node.tag == "tag:yaml.org,2002:merge":
-                if isinstance(value_node, yaml.SequenceNode):
-                    sources = value_node.value
-                else:
-                    sources = [value_node]
-                total += sum(count(src) for src in sources if isinstance(src, yaml.MappingNode))
-            elif isinstance(key_node, yaml.ScalarNode) and key_node.value == name:
-                total += 1
-        active.discard(key)
-        memo[key] = total
-        return total
-
-    try:
-        return count(root)
-    except RecursionError:
-        raise ApiTokenError("secrets file nests merge keys too deeply") from None
-
 
 def read_api_token(
     secrets_path: pathlib.Path | str | None,
