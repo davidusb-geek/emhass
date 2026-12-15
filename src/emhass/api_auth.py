@@ -287,6 +287,7 @@ def _top_level_key_count(content: str, name: str) -> int:
     releases (6.0.4 and later) de-duplicate merged keys there, so two merged copies of the
     token key could count once and hide a second, empty setting. Each node is counted once and
     reused, so an alias that is merged many times stays cheap, and a cycle counts as zero.
+    A chain of merges too deep to walk raises ``ApiTokenError``, so the server fails closed.
     """
     loader = yaml.SafeLoader(content)
     try:
@@ -319,7 +320,10 @@ def _top_level_key_count(content: str, name: str) -> int:
         memo[key] = total
         return total
 
-    return count(root)
+    try:
+        return count(root)
+    except RecursionError:
+        raise ApiTokenError("secrets file nests merge keys too deeply") from None
 
 
 def read_api_token(
