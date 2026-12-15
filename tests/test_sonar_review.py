@@ -568,6 +568,7 @@ def test_the_script_and_the_workflow_agree_on_outputs_and_environment(workflow):
     assert set(re.findall(r"needs\.resolve\.outputs\.(\w+)", text)) <= set(result)
     assert "steps.prepare.outputs.base" in text
     commands = {"prepare": review.prepare, "report": review.report}
+    checked = set()
     for job in jobs.values():
         for step in job["steps"]:
             match = re.search(r"sonar_review\.py (\w+)$", step.get("run", ""))
@@ -576,6 +577,8 @@ def test_the_script_and_the_workflow_agree_on_outputs_and_environment(workflow):
                 read = set(re.findall(r"env(?:\[|\.get\()[\"'](\w+)[\"']", source))
                 supplied = set(step["env"]) | {n for n in read if n.startswith("GITHUB_")}
                 assert read <= supplied, read - supplied
+                checked.add(match.group(1))
+    assert checked == set(commands)
 
 
 def test_scanner_metadata_stays_outside_the_pull_request_sources(workflow):

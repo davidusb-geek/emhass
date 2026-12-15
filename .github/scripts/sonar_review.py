@@ -264,8 +264,10 @@ def git(directory, *args):
 def checkout_merge(directory, remote, pr, head, tested_at):
     """Check out the merge of ``head`` into the ``master`` of the test run, and return that base.
 
-    CodeCov measured coverage on such a merge. The base is the last commit on master when GitHub
-    created the run: nothing the pull request writes can choose it.
+    CodeCov measured coverage on such a merge. The base is inferred, not recorded: the last
+    first-parent commit on master dated before the run was created, so nothing the pull request
+    writes can choose it. It can differ from the base the tests used (for example a commit made
+    before the run but pushed to master after it).
     """
     stamp = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
     if not re.fullmatch(r"[0-9a-f]{40}", head) or not re.fullmatch(stamp, tested_at):
