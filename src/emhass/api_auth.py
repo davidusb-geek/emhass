@@ -281,16 +281,45 @@ def _refuse_example(token: str | None, where: str) -> None:
 
 def _top_level_key_count(content: str, name: str) -> int:
     """How many times ``name`` is a key of the top-level YAML mapping in
-    ``content``, counting the keys that ``<<`` merge keys bring in."""
+    ``content``, counting the keys that ``<<`` merge keys bring in.
+
+    Counted by walking the node graph, not with ``SafeLoader.flatten_mapping``: newer PyYAML
+    releases (6.0.4 and later) de-duplicate merged keys there, so two merged copies of the
+    token key could count once and hide a second, empty setting. Each node is counted once and
+    reused, so an alias that is merged many times stays cheap, and a cycle counts as zero.
+    """
     loader = yaml.SafeLoader(content)
     try:
-        node = loader.get_single_node()
-        if not isinstance(node, yaml.MappingNode):
-            return 0
-        loader.flatten_mapping(node)
+        root = loader.get_single_node()
     finally:
         loader.dispose()
-    return sum(1 for key, _ in node.value if isinstance(key, yaml.ScalarNode) and key.value == name)
+    if not isinstance(root, yaml.MappingNode):
+        return 0
+    memo: dict[int, int] = {}
+    active: set[int] = set()
+
+    def count(mapping: yaml.MappingNode) -> int:
+        key = id(mapping)
+        if key in memo:
+            return memo[key]
+        if key in active:
+            return 0
+        active.add(key)
+        total = 0
+        for key_node, value_node in mapping.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                if isinstance(value_node, yaml.SequenceNode):
+                    sources = value_node.value
+                else:
+                    sources = [value_node]
+                total += sum(count(src) for src in sources if isinstance(src, yaml.MappingNode))
+            elif isinstance(key_node, yaml.ScalarNode) and key_node.value == name:
+                total += 1
+        active.discard(key)
+        memo[key] = total
+        return total
+
+    return count(root)
 
 
 def read_api_token(
