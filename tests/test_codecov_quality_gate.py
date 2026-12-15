@@ -48,9 +48,13 @@ def test_upload_and_scan_are_skipped_only_for_fork_pull_requests(job, action):
 
 def test_coverage_is_kept_for_pull_requests_without_secrets(job):
     step = job["steps"][_step_index(job, "actions/upload-artifact")]
-    assert "head.repo.fork" in step["if"]
+    assert "(github.event.pull_request.head.repo.fork ||" in step["if"]
+    assert "== false" not in step["if"]
     assert "github.event.pull_request.user.login == 'dependabot[bot]'" in step["if"]
     assert step["with"]["path"] == "coverage.xml"
+    assert step["with"]["name"] == "sonar-coverage"  # read back by sonar_review.py
+    assert step["with"]["overwrite"] is True
+    assert _step_index(job, "actions/upload-artifact") < _step_index(job, "codecov/codecov-action")
 
 
 def test_coverage_is_uploaded_before_the_gate_can_fail_the_job(job):

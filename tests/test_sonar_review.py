@@ -5,8 +5,10 @@ pull request decoration need the workflows on the default branch and are not exe
 """
 
 import importlib.util
+import inspect
 import io
 import os
+import re
 import subprocess
 import zipfile
 from pathlib import Path
@@ -410,6 +412,49 @@ def test_the_base_is_master_as_it_was_when_the_tests_ran(day, base, files, remot
     assert parents == [commits[base], commits["head"]]
 
 
+def test_a_symlink_in_the_pull_request_is_checked_out_as_a_plain_file(tmp_path):
+    """With symlinks enabled the scanner could be pointed at files outside the sources."""
+    repo = tmp_path / "remote"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "master")
+    commit(repo, "a.py", 1)
+    git(repo, "checkout", "-qb", "pr")
+    blob = subprocess.run(
+        ["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+        input="/etc/hostname",
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    git(repo, "update-index", "--add", "--cacheinfo", f"120000,{blob},link.py")
+    git(repo, "commit", "-qm", "symlink", day=2)
+    head = git(repo, "rev-parse", "HEAD")
+    git(repo, "update-ref", "refs/pull/7/head", head)
+    git(repo, "checkout", "-q", "master")
+    checkout = tmp_path / "checkout"
+    review.checkout_merge(checkout, str(repo), 7, head, "2026-01-06T00:00:00Z")
+    link = checkout / "link.py"
+    assert not link.is_symlink()
+    assert link.read_text(encoding="utf-8") == "/etc/hostname"
+
+
+def test_git_runs_without_hooks_symlinks_or_user_configuration(tmp_path, monkeypatch):
+    """Checks the command itself: Git on Windows never materialises symlinks anyway."""
+    seen = {}
+
+    def fake_run(command, **kwargs):
+        seen.update(command=command, env=kwargs["env"])
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(review.subprocess, "run", fake_run)
+    review.git(tmp_path, "status")
+    assert "core.symlinks=false" in seen["command"]
+    assert "core.hooksPath=" + os.devnull in seen["command"]
+    assert seen["env"]["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert seen["env"]["GIT_CONFIG_GLOBAL"] == os.devnull
+    assert seen["env"]["GIT_TERMINAL_PROMPT"] == "0"
+
+
 @pytest.mark.parametrize(
     "head, tested",
     [
@@ -512,3 +557,30 @@ def test_events_cancellation_and_the_secretless_ready_trigger(workflow):
     assert ready["permissions"] == {}
     assert "secrets." not in str(ready) and "uses" not in str(ready["jobs"])
     assert "if" not in ready["jobs"]["ready"], "a skipped job reads as a failed check"
+
+
+def test_the_script_and_the_workflow_agree_on_outputs_and_environment(workflow):
+    """The workflow cannot run before it is merged, so check the interface statically."""
+    result = resolve(FakeGitHub())
+    jobs = workflow["jobs"]
+    assert set(jobs["resolve"]["outputs"]) == set(result)
+    text = (WORKFLOWS / "sonar-pr.yaml").read_text(encoding="utf-8")
+    assert set(re.findall(r"needs\.resolve\.outputs\.(\w+)", text)) <= set(result)
+    assert "steps.prepare.outputs.base" in text
+    commands = {"prepare": review.prepare, "report": review.report}
+    for job in jobs.values():
+        for step in job["steps"]:
+            match = re.search(r"sonar_review\.py (\w+)$", step.get("run", ""))
+            if match and match.group(1) in commands:
+                source = inspect.getsource(commands[match.group(1)])
+                read = set(re.findall(r"env(?:\[|\.get\()[\"'](\w+)[\"']", source))
+                supplied = set(step["env"]) | {n for n in read if n.startswith("GITHUB_")}
+                assert read <= supplied, read - supplied
+
+
+def test_scanner_metadata_stays_outside_the_pull_request_sources(workflow):
+    steps = workflow["jobs"]["scan"]["steps"]
+    args = steps[2]["with"]["args"]
+    assert "-Dsonar.scanner.metadataFilePath=${{ runner.temp }}/report-task.txt" in args
+    assert "-Dsonar.working.directory=${{ runner.temp }}/scannerwork" in args
+    assert steps[3]["with"]["scanMetadataReportFile"] == "${{ runner.temp }}/report-task.txt"

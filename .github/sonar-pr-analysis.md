@@ -3,8 +3,8 @@
 User guidance is in `docs/develop.md`.
 
 `CodeCov` (unprivileged) keeps `coverage.xml`. `sonar-pr.yaml`, running from
-`master`, has three jobs: `resolve` (authorise, deduplicate, answer), `scan` (read-only token; the
-only job with `SONAR_TOKEN`; Sonar's scan and quality-gate actions) and `report` (status and reply).
+`master`, has three jobs: `resolve` (authorise, deduplicate, answer), `scan` (read-only `GITHUB_TOKEN`; the
+only job with `SONAR_TOKEN`, which the scanner holds while parsing untrusted files, so scope it narrowly; Sonar's scan and quality-gate actions) and `report` (status and reply).
 The only stored state is the `sonar/pr-<number>` commit status written by `github-actions[bot]`.
 Trusted analysis of this repository's own branches and of `master` is unchanged.
 
@@ -17,7 +17,8 @@ Constraints to keep:
   saw: one committed before the run but pushed to `master` after it, or one missing from GitHub's
   merge because `master` moved just before the run. Coverage lines of files changed there can be off.
 - Authorisation of `/sonar review` uses `author_association`. That matches write access while the
-  repository belongs to a personal account; under an organisation `MEMBER` would be too broad.
+  repository belongs to a personal account; under an organisation `MEMBER` and `COLLABORATOR` (outside
+  collaborators with read or triage roles) would be too broad.
 - SonarQube Cloud documents analysis of the PR branch head. This analyses the merge of head and base,
   as the existing `CodeCov` job does, because that is what coverage was measured on.
 - `pull_request_target` is not used; `sonar-pr-ready.yaml` carries the draft-to-ready event.

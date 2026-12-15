@@ -396,7 +396,7 @@ Once ready, submit a pull request with your fork to the [davidusb-geek/emhass@ma
 
 The `CodeCov` workflow generates `coverage.xml`, uploads it to Codecov and runs the SonarQube Cloud scan. The scan waits up to 300 seconds for the quality gate, and the job fails if the gate fails.
 
-GitHub does not give repository secrets such as `SONAR_TOKEN` to workflows triggered by pull requests from forks, so for those pull requests the upload and scan steps are skipped. The [`SonarQube PR` workflow](#analysis-of-fork-pull-requests) analyses them separately. **A green `CodeCov` check therefore does not mean that Sonar analysed the change.** Check the steps in the job log:
+GitHub does not give repository secrets such as `SONAR_TOKEN` to workflows triggered by pull requests from forks, so for those pull requests the upload and scan steps are skipped. The [`SonarQube PR` workflow](analysis-of-fork-pull-requests) analyses them separately. **A green `CodeCov` check therefore does not mean that Sonar analysed the change.** Check the steps in the job log:
 
 | Result | What you see |
 | --- | --- |
@@ -413,6 +413,7 @@ Only "Passed" counts as a pass. For a failed gate, follow the dashboard link in 
 
 The check is not required for every pull request, because fork pull requests cannot produce it.
 
+(analysis-of-fork-pull-requests)=
 #### Analysis of fork pull requests
 
 The `SonarQube PR` workflow analyses pull requests from forks, and from Dependabot, without giving their code any secret. Branches of this repository are analysed by `CodeCov` as described above.
@@ -424,16 +425,18 @@ The `SonarQube PR` workflow analyses pull requests from forks, and from Dependab
 | A ready pull request is opened, reopened or updated | It is analysed after the tests in its `CodeCov` run pass. |
 | A draft is marked ready | It is analysed with the coverage already measured; the tests do not run again. |
 | A draft is opened or updated | Nothing. |
-| The author, or an owner, member or collaborator, comments exactly `/sonar review` | It is analysed, drafts included, and the workflow replies with the state of the request. A verdict is reused until `CodeCov` runs again for that commit. |
+| The author, or an owner, member or collaborator, comments exactly `/sonar review` | It is analysed, drafts included, and the workflow replies with the state of the request. A verdict is reused until a new `CodeCov` run (a new push, not a re-run of the same run) exists for that commit. |
 | A maintainer runs `SonarQube PR` from `master` with a pull request number | It is analysed again, for example after the quality gate settings changed. |
 
-The verdict is the `sonar/pr-<number>` status on the head commit, together with one reply comment that is edited in place when someone has asked for the analysis. `success` is the only pass; `failure` is a failed gate; `error` means no verdict (`unavailable` or `superseded`). SonarQube Cloud adds its own check and summary comment with the findings.
+The verdict is the `sonar/pr-<number>` status on the head commit, together with one reply comment that is edited in place when someone has asked for the analysis. `success` is the only pass; `failure` is a failed gate; `error` means no verdict (`unavailable` or `superseded`). SonarQube Cloud should also add its own check and summary comment with the findings, but that has not been confirmed for fork pull requests.
 
 - **Check the number in the status name.** Another pull request can be opened on the same commit, and its `sonar/pr-<number>` status is listed on the commit too.
 - **Coverage is advisory.** It is measured by the pull request's own test run, and a contributor can write any numbers into it. Judge the coverage condition of the gate accordingly.
-- **The status names the `master` commit analysed** (`base`): the latest one when the tests started. A verdict stays on the pull request when `master` moves on. Later changes to `master` do not re-analyse open pull requests; update the branch to analyse against current `master`.
+- **The status names the `master` commit analysed** (`base`). It is inferred, not recorded: the last first-parent `master` commit dated before the `CodeCov` run was created. It can differ from the base the tests used (for example a commit made before the run but pushed to `master` after it), so coverage of files changed there can be off. A verdict stays on the pull request when `master` moves on. Later changes to `master` do not re-analyse open pull requests; update the branch to analyse against current `master`.
 - **Pull requests last tested before this workflow existed** have no saved coverage: update the branch, or close and reopen the pull request. A first-time contributor's run also needs a maintainer's approval.
-- After three `unavailable` attempts on the same coverage, only a maintainer can start another.
+- After three `unavailable` attempts on the same coverage, only a maintainer can start another. Re-running the same `CodeCov` run does not count as new coverage; push, or dispatch the workflow.
+- `/sonar review` is authorised by `author_association`, which equals write access only while the repository belongs to a personal account. Under an organisation, `MEMBER` and `COLLABORATOR` would be too broad (outside collaborators with read or triage roles); see `.github/sonar-pr-analysis.md`.
+- The scan runs with `SONAR_TOKEN` while the SonarQube Cloud scanner parses the contributor's files. The `GITHUB_TOKEN` of that job is read-only; keep `SONAR_TOKEN` as narrowly scoped as SonarQube Cloud allows.
 - The pull request's `sonar-project.properties` is replaced by the one on `master`, and dependency analysis is off for these scans.
 
 When changing `sonar-pr.yaml` or `sonar_review.py`, never run contributor code in that workflow and never put event text into a `run:` script.
