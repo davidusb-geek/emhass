@@ -334,6 +334,7 @@ def _top_level_key_count(content: str, name: str) -> int:
     finally:
         loader.dispose()
 
+
 def read_api_token(
     secrets_path: pathlib.Path | str | None,
     options_path: pathlib.Path | str | None,
