@@ -9490,10 +9490,11 @@ class Optimization:
 
         ``overhead_power_of_deferrable_loads`` is the power a load draws whenever it is
         ON that does not count toward its energy target (an EV charger's electronics).
-        It applies only to a plain continuous electric load with an energy target whose
-        minimum power of this call is above the overhead: that load already has an ON
-        binary, and every ON step still delivers at least ``min_power - overhead``. Any
-        other load gets 0, with a warning the first time a reason applies to it. Read
+        It applies only to a plain continuous electric load whose minimum power of this
+        call is above the overhead: that load already has an ON binary, and every ON
+        step still delivers at least ``min_power - overhead``. It only changes the plan
+        while the load has an energy target (hours or timesteps). Any other load gets
+        0, with a warning the first time a reason applies to it. Read
         once per call from the configuration as given, so the relaxed retry, which
         switches semi-continuous and single-constant loads off, cannot revive an
         overhead that was ignored.
@@ -9550,7 +9551,10 @@ class Optimization:
             elif k < len(electric) and not electric[k]:
                 reason = ("electric", "it is not an electric load")
             elif not overhead < as_number(nominal):
-                reason = ("nominal", f"it is not below the nominal power ({nominal} W)")
+                reason = (
+                    "nominal",
+                    f"it is not below the nominal power ({as_number(nominal):g} W)",
+                )
             elif not min_power > overhead:
                 reason = (
                     "min_power",
@@ -9872,7 +9876,7 @@ class Optimization:
                 # An on-state overhead (#1254) is metered but does not count toward
                 # the target. It is only set for a load whose minimum power is above
                 # it, so p_def_bin2 is that load's ON binary (p > 0 exactly when ON).
-                overheads = getattr(self, "_deferrable_overhead", [])
+                overheads = self._deferrable_overhead
                 if k < len(overheads) and overheads[k] > 0:
                     total_energy_expr = (
                         cp.sum(p_deferrable[k]) - overheads[k] * cp.sum(p_def_bin2[k])

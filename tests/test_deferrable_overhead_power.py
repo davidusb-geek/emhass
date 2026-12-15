@@ -105,18 +105,36 @@ def scenario(load_cost=None, prod_price=None, pv=None):
     return p_pv, p_load, df
 
 
-def run(opt, sc=None, hours=HOURS, **kwargs):
+def run(opt, sc=None, hours=HOURS, timesteps=None, end=0, loads=1, **kwargs):
+    """Solve over the scenario with the same hours (or timesteps) and end step for
+    every load."""
     p_pv, p_load, df = sc if sc is not None else scenario()
     return opt.perform_naive_mpc_optim(
         df,
         p_pv,
         p_load,
         N,
-        def_total_hours=[hours],
-        def_total_timestep=None,
-        def_start_timestep=[0],
-        def_end_timestep=[0],
+        def_total_hours=[0 if timesteps else hours] * loads,
+        def_total_timestep=[timesteps] * loads if timesteps else None,
+        def_start_timestep=[0] * loads,
+        def_end_timestep=[end] * loads,
         **kwargs,
+    )
+
+
+def two_loads(overhead):
+    """Load 0 is a plain 3 kW load, load 1 the issue's charger."""
+    return build(
+        number_of_deferrable_loads=2,
+        nominal_power_of_deferrable_loads=[3000.0, NOMINAL],
+        minimum_power_of_deferrable_loads=[0.0, MIN_POWER],
+        treat_deferrable_load_as_semi_cont=[False, False],
+        set_deferrable_load_single_constant=[False, False],
+        set_deferrable_startup_penalty=[0.0, 0.0],
+        operating_hours_of_each_deferrable_load=[HOURS, HOURS],
+        start_timesteps_of_each_deferrable_load=[0, 0],
+        end_timesteps_of_each_deferrable_load=[0, 0],
+        overhead_power_of_deferrable_loads=overhead,
     )
 
 
@@ -146,24 +164,24 @@ class TestDeferrableOverheadNoOp(unittest.TestCase):
         return opt, res
 
     def test_absent_zero_and_ignored_give_the_same_problem(self):
-        base_opt, base = self._solve()
+        _, base = self._solve()
         # Without the key the load meters nominal x hours, as before #1254.
         self.assertAlmostEqual(metered_wh(base), NOMINAL * HOURS, places=3)
-        for label, over in (
-            ("zero", {"overhead_power_of_deferrable_loads": [0.0]}),
-            ("null entry", {"overhead_power_of_deferrable_loads": [None]}),
+        no_min = {"minimum_power_of_deferrable_loads": [0.0]}
+        for label, over, base_over in (
+            ("zero", {"overhead_power_of_deferrable_loads": [0.0]}, {}),
+            ("null entry", {"overhead_power_of_deferrable_loads": [None]}, {}),
+            ("empty list", {"overhead_power_of_deferrable_loads": []}, {}),
             (
                 "ignored, min power not above it",
-                {
-                    "overhead_power_of_deferrable_loads": [OVERHEAD],
-                    "minimum_power_of_deferrable_loads": [0.0],
-                },
+                {**no_min, "overhead_power_of_deferrable_loads": [OVERHEAD]},
+                no_min,
             ),
         ):
             with self.subTest(label):
+                base_opt, base = self._solve(**base_over)
                 opt, res = self._solve(**over)
-                if label.startswith("ignored"):
-                    base_opt, base = self._solve(minimum_power_of_deferrable_loads=[0.0])
+                self.assertEqual(opt._deferrable_overhead, [0.0])
                 self.assertEqual(opt.optim_status, base_opt.optim_status)
                 self.assertEqual(constraint_count(opt), constraint_count(base_opt))
                 self.assertEqual(len(opt.prob.variables()), len(base_opt.prob.variables()))
@@ -175,6 +193,7 @@ class TestDeferrableOverheadNoOp(unittest.TestCase):
     def test_active_overhead_adds_no_rows_or_variables(self):
         base_opt, _ = self._solve()
         opt, _ = self._solve(overhead_power_of_deferrable_loads=[OVERHEAD])
+        self.assertEqual(opt._deferrable_overhead, [OVERHEAD])
         self.assertEqual(constraint_count(opt), constraint_count(base_opt))
         self.assertEqual(len(opt.prob.variables()), len(base_opt.prob.variables()))
         bools = [v for v in opt.prob.variables() if v.attributes.get("boolean")]
@@ -237,29 +256,8 @@ class TestDeferrableOverheadAccounting(unittest.TestCase):
         self.assertGreater(int(on_steps(res).sum()), 16)
 
     def test_two_loads_only_the_second_has_an_overhead(self):
-        opt = build(
-            number_of_deferrable_loads=2,
-            nominal_power_of_deferrable_loads=[3000.0, NOMINAL],
-            minimum_power_of_deferrable_loads=[0.0, MIN_POWER],
-            treat_deferrable_load_as_semi_cont=[False, False],
-            set_deferrable_load_single_constant=[False, False],
-            set_deferrable_startup_penalty=[0.0, 0.0],
-            operating_hours_of_each_deferrable_load=[HOURS, HOURS],
-            start_timesteps_of_each_deferrable_load=[0, 0],
-            end_timesteps_of_each_deferrable_load=[0, 0],
-            overhead_power_of_deferrable_loads=[0, OVERHEAD],
-        )
-        p_pv, p_load, df = scenario()
-        res = opt.perform_naive_mpc_optim(
-            df,
-            p_pv,
-            p_load,
-            N,
-            def_total_hours=[HOURS, HOURS],
-            def_total_timestep=None,
-            def_start_timestep=[0, 0],
-            def_end_timestep=[0, 0],
-        )
+        opt = two_loads([0, OVERHEAD])
+        res = run(opt, loads=2)
         self.assertEqual(opt._deferrable_overhead, [0.0, OVERHEAD])
         self.assertAlmostEqual(float(res["P_deferrable0"].sum()) * DT, 3000.0 * HOURS, delta=1e-3)
         p1 = res["P_deferrable1"].to_numpy()
@@ -269,17 +267,7 @@ class TestDeferrableOverheadAccounting(unittest.TestCase):
 
     def test_timesteps_target_and_fractional_hours(self):
         opt = build(overhead_power_of_deferrable_loads=[OVERHEAD])
-        p_pv, p_load, df = scenario()
-        res = opt.perform_naive_mpc_optim(
-            df,
-            p_pv,
-            p_load,
-            N,
-            def_total_hours=[0],
-            def_total_timestep=[3],
-            def_start_timestep=[0],
-            def_end_timestep=[0],
-        )
+        res = run(opt, timesteps=3)
         self.assert_useful_target(res, (NOMINAL - OVERHEAD) * 3 * DT)
         opt = build(overhead_power_of_deferrable_loads=[OVERHEAD])
         res = run(opt, hours=1.75)
@@ -354,51 +342,65 @@ class TestDeferrableOverheadEdgeBehaviours(unittest.TestCase):
         # Capped at a quarter of nominal and given exactly the 16 steps the target
         # needs without the overhead: it no longer fits, and one more step does.
         cap = [0.25] * N
-        p_pv, p_load, df = scenario()
         for overhead, end, fits in ((0.0, 16, True), (OVERHEAD, 16, False), (OVERHEAD, 18, True)):
             with self.subTest(overhead=overhead, end=end):
                 opt = build(overhead_power_of_deferrable_loads=[overhead])
-                res = opt.perform_naive_mpc_optim(
-                    df,
-                    p_pv,
-                    p_load,
-                    N,
-                    def_total_hours=[HOURS],
-                    def_total_timestep=None,
-                    def_start_timestep=[0],
-                    def_end_timestep=[end],
-                    def_availability=cap,
-                )
+                res = run(opt, end=end, def_availability=cap)
                 if fits:
                     self.assertEqual(opt.optim_status, "Optimal")
                     self.assertAlmostEqual(
                         useful_wh(res, overhead), (NOMINAL - overhead) * HOURS, delta=1e-3
                     )
                 else:
-                    self.assertNotEqual(opt.optim_status, "Optimal")
+                    self.assertEqual(opt.optim_status, "Infeasible")
 
 
 class TestDeferrableOverheadIgnored(unittest.TestCase):
     """Every load the overhead does not apply to logs once and plans as with 0."""
 
+    # (case, settings, the reason the warning must give)
     CASES = (
-        ("min power at or below it", {"minimum_power_of_deferrable_loads": [OVERHEAD]}),
-        ("semi-continuous", {"treat_deferrable_load_as_semi_cont": [True]}),
-        ("single constant", {"set_deferrable_load_single_constant": [True]}),
+        (
+            "min power at or below it",
+            {"minimum_power_of_deferrable_loads": [OVERHEAD]},
+            "minimum power of this load (300 W) is not above it",
+        ),
+        (
+            "min power not a number",
+            {"minimum_power_of_deferrable_loads": [float("nan")]},
+            "minimum power of this load (nan W) is not above it",
+        ),
+        ("semi-continuous", {"treat_deferrable_load_as_semi_cont": [True]}, "semi-continuous"),
+        (
+            "single constant",
+            {"set_deferrable_load_single_constant": [True]},
+            "set as single constant",
+        ),
         (
             "sequence load",
             {"nominal_power_of_deferrable_loads": [[NOMINAL, NOMINAL, NOMINAL, NOMINAL]]},
+            "sequence load",
         ),
-        ("not electric", {"is_electric_load": [False]}),
-        ("not below nominal", {"overhead_power_of_deferrable_loads": [NOMINAL]}),
-        ("negative", {"overhead_power_of_deferrable_loads": [-OVERHEAD]}),
-        ("not a number", {"overhead_power_of_deferrable_loads": ["abc"]}),
-        ("not a list", {"overhead_power_of_deferrable_loads": OVERHEAD}),
-        ("min power not a number", {"minimum_power_of_deferrable_loads": [float("nan")]}),
+        ("not electric", {"is_electric_load": [False]}, "not an electric load"),
+        (
+            "not below nominal",
+            {"overhead_power_of_deferrable_loads": [NOMINAL]},
+            "not below the nominal power",
+        ),
+        ("negative", {"overhead_power_of_deferrable_loads": [-OVERHEAD]}, "not a power above 0 W"),
+        ("not a number", {"overhead_power_of_deferrable_loads": ["abc"]}, "not a power above 0 W"),
+        ("boolean", {"overhead_power_of_deferrable_loads": [True]}, "not a power above 0 W"),
+        (
+            "infinite",
+            {"overhead_power_of_deferrable_loads": [float("inf")]},
+            "not a power above 0 W",
+        ),
+        ("nan", {"overhead_power_of_deferrable_loads": [float("nan")]}, "not a power above 0 W"),
+        ("not a list", {"overhead_power_of_deferrable_loads": OVERHEAD}, "must be a list"),
     )
 
     def test_each_ignored_case_logs_and_matches_zero(self):
-        for label, over in self.CASES:
+        for label, over, reason in self.CASES:
             with self.subTest(label):
                 conf = {"overhead_power_of_deferrable_loads": [OVERHEAD], **over}
                 base_conf = {**conf, "overhead_power_of_deferrable_loads": [0.0]}
@@ -408,7 +410,8 @@ class TestDeferrableOverheadIgnored(unittest.TestCase):
                 with self.assertLogs(opt.logger, level="WARNING") as logs:
                     res = run(opt)
                 self.assertTrue(
-                    any(IGNORED in line for line in logs.output), msg=f"{label}: {logs.output}"
+                    any(IGNORED in line and reason in line for line in logs.output),
+                    msg=f"{label}: {logs.output}",
                 )
                 self.assertEqual(opt._deferrable_overhead, [0.0])
                 self.assertEqual(opt.optim_status, base.optim_status)
@@ -438,6 +441,20 @@ class TestDeferrableOverheadIgnored(unittest.TestCase):
                 run(opt)
         self.assertEqual(len(opt._overhead_warned), 1)
 
+    def test_list_length_and_numeric_text(self):
+        # A short list leaves the other loads at 0, extra entries are not read, and
+        # a numeric text is read as its number. None of these warns.
+        for overhead, expected in (
+            ([0], [0.0, 0.0]),
+            ([0, OVERHEAD, OVERHEAD], [0.0, OVERHEAD]),
+            ([0, str(OVERHEAD)], [0.0, OVERHEAD]),
+        ):
+            with self.subTest(overhead=overhead):
+                opt = two_loads(overhead)
+                with self.assertNoLogs(opt.logger, level="WARNING"):
+                    run(opt, loads=2)
+                self.assertEqual(opt._deferrable_overhead, expected)
+
     def test_no_warning_for_the_default(self):
         opt = build(minimum_power_of_deferrable_loads=[0.0])
         with self.assertNoLogs(opt.logger, level="WARNING"):
@@ -458,6 +475,7 @@ class TestDeferrableOverheadIgnored(unittest.TestCase):
             results[overhead] = (opt, run(opt))
         opt0, res0 = results[0.0]
         opt1, res1 = results[OVERHEAD]
+        self.assertEqual(opt1._deferrable_overhead, [0.0])
         self.assertEqual(opt1.optim_status, opt0.optim_status)
         self.assertIn("Relaxed", opt1.optim_status)
         np.testing.assert_allclose(
@@ -523,14 +541,45 @@ class TestDeferrableOverheadCachedProblem(unittest.TestCase):
             run(opt)
             self.assertIs(opt.prob, built)
 
+    def test_overhead_is_a_structural_cache_key(self):
+        # A new overhead misses the problem cache; a new minimum power (runtime-safe)
+        # does not, and the rebuild guard above handles it instead.
+        from emhass.command_line import OptimizationCache
+
+        opt = build(overhead_power_of_deferrable_loads=[OVERHEAD])
+
+        def key(**over):
+            conf = {**copy.deepcopy(opt.optim_conf), **over}
+            return OptimizationCache._compute_cache_key(
+                conf, opt.plant_conf, "profit", opt.retrieve_hass_conf, num_timesteps=N
+            )
+
+        self.assertNotEqual(key(), key(overhead_power_of_deferrable_loads=[0.0]))
+        self.assertEqual(key(), key(minimum_power_of_deferrable_loads=[2000.0]))
+
 
 class TestDeferrableOverheadCoordinator(unittest.TestCase):
     def test_overhead_is_cut_to_each_participants_loads(self):
-        # The dantzig_wolfe backend solves each participant's loads on their own,
-        # cutting every per-load list to them. The overhead must follow its load.
-        from emhass.coordinator.backend import _per_load_keys
+        # The dantzig_wolfe backend gives each load its own participant and cuts
+        # every per-load list to that participant's loads: the overhead must follow
+        # its load, not stay at index 0.
+        from emhass.coordinator.backend import EmhassParticipant
+        from emhass.utils import DEF_LOAD_ARRAY_PARAMS
 
-        self.assertIn("overhead_power_of_deferrable_loads", _per_load_keys())
+        opt = two_loads([0, OVERHEAD])
+        # A real configuration has every per-load list padded (utils.build_params)
+        for name, default in DEF_LOAD_ARRAY_PARAMS.items():
+            opt.optim_conf.setdefault(name, [default, default])
+        _, _, df = scenario()
+        buy = df["unit_load_cost"].to_numpy()
+        for load, expected in ((0, [0]), (1, [OVERHEAD])):
+            with self.subTest(load=load):
+                part = EmhassParticipant(
+                    opt, f"deferrable{load}", False, [load], df, None, None, {}, buy
+                )
+                self.assertEqual(
+                    part.opt.optim_conf["overhead_power_of_deferrable_loads"], expected
+                )
 
 
 if __name__ == "__main__":
