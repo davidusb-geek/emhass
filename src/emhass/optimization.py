@@ -11555,8 +11555,10 @@ class Optimization:
         if built_overhead is None:
             # A problem not built here yet has no overhead in it
             built_overhead = (0.0,) * num_deferrable_loads
-        if self._deferrable_overhead_key != built_overhead:
-            self.prob = None
+        # Dropped just before the build, not here, so the rest of this call's
+        # cache-hit refresh (thermal start temperatures, inertia state) still runs
+        # on the Parameters the rebuild reuses.
+        overhead_rebuild = self._deferrable_overhead_key != built_overhead
         def_total_hours = pad_list(def_total_hours, num_deferrable_loads)
         def_start_timestep = pad_list(def_start_timestep, num_deferrable_loads)
         def_end_timestep = pad_list(def_end_timestep, num_deferrable_loads)
@@ -12511,6 +12513,10 @@ class Optimization:
         # Per-step deferrable_load_groups budgets (#1366): checked against this
         # run's horizon and refreshed before the build, also on a cached problem.
         self._update_deferrable_group_params(len(data_opt))
+
+        # The deferrable overheads or their minimum powers changed (#1254)
+        if overhead_rebuild:
+            self.prob = None
 
         # Build Problem (Lazy Construction)
         if self.prob is None:

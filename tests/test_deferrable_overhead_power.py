@@ -531,6 +531,43 @@ class TestDeferrableOverheadCachedProblem(unittest.TestCase):
         self.assertTrue((p[on_steps(res)] >= 2000.0 - 1e-6).all())
         self.assertAlmostEqual(useful_wh(res), USEFUL_WH, delta=1e-3)
 
+    def test_rebuild_keeps_the_thermal_refresh(self):
+        # A rebuild for a new minimum power still takes this call's thermal start
+        # temperature, as a plain cache hit does, without def_init_temp.
+        thermal = {
+            "heating_rate": 0.25,
+            "cooling_constant": 0.01,
+            "start_temperature": 20.0,
+            "min_temperatures": [18.0] * N,
+            "max_temperatures": [26.0] * N,
+        }
+        opt = build(
+            number_of_deferrable_loads=2,
+            nominal_power_of_deferrable_loads=[NOMINAL, 3000.0],
+            minimum_power_of_deferrable_loads=[MIN_POWER, 0.0],
+            treat_deferrable_load_as_semi_cont=[False, False],
+            set_deferrable_load_single_constant=[False, False],
+            set_deferrable_startup_penalty=[0.0, 0.0],
+            operating_hours_of_each_deferrable_load=[HOURS, 0],
+            start_timesteps_of_each_deferrable_load=[0, 0],
+            end_timesteps_of_each_deferrable_load=[0, 0],
+            overhead_power_of_deferrable_loads=[OVERHEAD, 0],
+            def_load_config=[{}, {"thermal_config": thermal}],
+        )
+        p_pv, p_load, df = scenario()
+        df["outdoor_temperature_forecast"] = 5.0
+        sc = (p_pv, p_load, df)
+        run(opt, sc=sc, loads=2)
+        built = opt.prob
+        conf = copy.deepcopy(opt.optim_conf)
+        conf["minimum_power_of_deferrable_loads"] = [2000.0, 0.0]
+        conf["def_load_config"][1]["thermal_config"]["start_temperature"] = 25.0
+        opt.optim_conf = conf
+        res = run(opt, sc=sc, loads=2)
+        self.assertIsNot(opt.prob, built)
+        self.assertEqual(opt.param_thermal[1]["start_temp"].value, 25.0)
+        self.assertAlmostEqual(float(res["predicted_temp_heater1"].iloc[0]), 25.0, places=6)
+
     def test_default_never_rebuilds_a_cached_problem(self):
         opt = build(minimum_power_of_deferrable_loads=[0.0])
         run(opt)
