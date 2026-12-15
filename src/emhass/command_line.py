@@ -1701,8 +1701,7 @@ def _log_battery_identification_recommendation(
     try:
         # A boolean is not an efficiency; float(True) would read as 1.0.
         if not any(
-            isinstance(v, bool)
-            for v in (identified_eta, configured_eta, configured_discharge_eta)
+            isinstance(v, bool) for v in (identified_eta, configured_eta, configured_discharge_eta)
         ):
             identified_rounded = round(float(identified_eta), 4)
             eta_matches = (
