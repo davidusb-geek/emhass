@@ -1703,9 +1703,10 @@ def _log_battery_identification_recommendation(
         pass
     if cap_matches and eta_matches:
         logger.info(
-            "Battery%s identification: configured battery_nominal_energy_capacity "
-            "(%.2f kWh) and battery_charge_efficiency / battery_discharge_efficiency "
-            "(%s) already match the identified values; no change recommended.",
+            "Battery%s identification recommendation: no change needed, configured "
+            "battery_nominal_energy_capacity (%.2f kWh) and "
+            "battery_charge_efficiency / battery_discharge_efficiency (%s) "
+            "already match the identified values.",
             battery_tag,
             configured_cap_kwh,
             _battery_id_safe_log_value(configured_eta),
