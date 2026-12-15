@@ -28,7 +28,9 @@ SKIP = {
 CURATED = {
     "/get-config": {"GET"},
     "/get-config/defaults": {"GET"},
+    "/get-config/server-changes": {"GET"},
     "/set-config": {"POST"},
+    "/set-config/confirm-server": {"POST"},
     "/get-json": {"POST"},
     "/action/{action_name}": {"POST"},
     "/api/v1/last-run": {"GET"},
@@ -244,6 +246,76 @@ def build_spec(routes: set | None = None) -> dict:
                     "400": {"description": "Empty/invalid config"},
                     "409": {"description": "Another save is running; nothing was saved, retry"},
                     "500": {"description": "Save failure"},
+                },
+            }
+        },
+        "/get-config/server-changes": {
+            "get": {
+                "summary": "Stored logins and tokens held until their server is confirmed",
+                "description": (
+                    "Each stored database login or remote solver token whose server in "
+                    "config.json is not the one confirmed for it (kept in server_pins.json in "
+                    "the DATA_PATH folder): its label, the confirmed and the named server, and a "
+                    "change id. Servers, ports and element ids only, never a login or a token."
+                ),
+                "responses": {
+                    "200": {
+                        "description": "The held items",
+                        **json_ct(
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "items": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {
+                                                "key": {"type": "string"},
+                                                "label": {"type": "string"},
+                                                "confirmed": {"type": "string"},
+                                                "named": {"type": "string"},
+                                                "change": {"type": "string"},
+                                                "can_confirm": {"type": "boolean"},
+                                                "cannot": {"type": ["string", "null"]},
+                                            },
+                                        },
+                                    },
+                                    "may_confirm": {"type": "boolean"},
+                                    "record_unreadable": {"type": "boolean"},
+                                    "rebuild_change": {"type": ["string", "null"]},
+                                },
+                            }
+                        ),
+                    },
+                    "500": {"description": "The saved settings cannot be read"},
+                },
+            }
+        },
+        "/set-config/confirm-server": {
+            "post": {
+                "summary": "Confirm the server named for a held login or token",
+                "description": (
+                    "Only a Home Assistant administrator in the web UI opened from the Home "
+                    "Assistant sidebar. key is an item's key and change its change id; key "
+                    "rebuild with rebuild_change rebuilds a server_pins.json that cannot be read."
+                ),
+                "requestBody": json_ct(
+                    {
+                        "type": "object",
+                        "required": ["key", "change"],
+                        "properties": {"key": {"type": "string"}, "change": {"type": "string"}},
+                    }
+                ),
+                "responses": {
+                    "200": {"description": "Confirmed (or rebuilt)"},
+                    "400": {"description": "Nothing to confirm for this key, or not confirmable"},
+                    "403": {"description": "Not an administrator on ingress"},
+                    "409": {
+                        "description": "The configuration changed since the page was loaded, "
+                        "another save is running, or a folder or link is in the record's place"
+                    },
+                    "415": {"description": "The body is not declared as JSON"},
+                    "500": {"description": "server_pins.json could not be written"},
                 },
             }
         },
