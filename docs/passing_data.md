@@ -918,7 +918,8 @@ loads, coordinated solvers, multiple batteries/inverters, intermediate SOC targe
 floors, battery/deferrable availability, and advanced deferrable operating constraints
 are not qualified and are refused when detected. So are battery-first priority,
 dynamic battery limits and non-zero battery stress, SOC deficit or SOC surplus costs
-(only while the battery is enabled) and a non-zero inverter stress cost; these are
+(only while the battery is enabled, as is the multiple-battery refusal) and a non-zero
+inverter stress cost; these are
 refused when configured, whether or not they would change this plan. A shortened
 request is also refused with `entity_save`, `publish_prefix`, or `continual_publish`
 (saved or runtime). Omitting the option does not impose these restrictions on ordinary
