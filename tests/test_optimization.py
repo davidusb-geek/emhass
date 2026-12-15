@@ -233,6 +233,7 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         soc_final,
         set_nocharge_from_grid=False,
         omit_self_discharge=False,
+        battery_availability=None,
     ):
         """Run a short, grid-connected battery case for issue #1448 regressions."""
         horizon = len(load_power)
@@ -280,6 +281,7 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
             unit_prod_price,
             soc_init=soc_init,
             soc_final=soc_final,
+            battery_availability=battery_availability,
         )
         return result, opt
 
@@ -3878,6 +3880,57 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
         self.assertGreaterEqual(result["SOC_opt"].iloc[-1], 0.3 - 1e-5)
+
+    def test_self_discharge_can_drain_before_low_soc_recovery(self):
+        result, opt = self.run_battery_self_discharge_case(
+            [0.0] * 6,
+            [0.2] * 6,
+            battery_conf={
+                "battery_nominal_energy_capacity": 10000,
+                "battery_self_discharge_power": 100,
+            },
+            soc_init=0.2,
+            soc_final=0.3,
+            battery_availability=[0, 0, 1, 1, 1, 1],
+        )
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        np.testing.assert_allclose(
+            result["SOC_opt"].to_numpy()[:2],
+            0.2 - np.arange(1, 3) * 100 * opt.time_step / 10000,
+            atol=1e-5,
+        )
+        self.assertGreaterEqual(result["SOC_opt"].iloc[-1], 0.3 - 1e-5)
+
+    def test_self_discharge_variables_survive_relaxed_retry(self):
+        result, opt = self.run_battery_self_discharge_case(
+            [0.0] * 4,
+            [0.2] * 4,
+            battery_conf={"battery_self_discharge_power": 200},
+            soc_init=0.3,
+            soc_final=0.0,
+            set_nocharge_from_grid=True,
+        )
+        keys = ("battery_self_discharge_unserved", "battery_self_discharge_min_shortfall")
+        cached = {key: opt.vars[key][0] for key in keys}
+        data = self.prepare_forecast_data().iloc[:4].copy()
+        zeros = np.zeros(4)
+        costs = np.full(4, 0.2)
+        data["p_pv_forecast"] = zeros
+        data["p_load_forecast"] = zeros
+        data[opt.var_load_cost] = costs
+        data[opt.var_prod_price] = zeros
+
+        with self._rescued_solve_patch():
+            rescued = opt.perform_optimization(data, zeros, zeros, costs, zeros, 0.3, 0.0)
+        self.assertEqual(opt.optim_status, "Optimal (Relaxed)")
+        np.testing.assert_allclose(rescued["SOC_opt"], result["SOC_opt"], atol=1e-5)
+        for key in keys:
+            self.assertIs(opt.vars[key][0], cached[key])
+
+        clean = opt.perform_optimization(data, zeros, zeros, costs, zeros, 0.5, 0.0)
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        expected = np.maximum(0.0, 0.5 - np.arange(1, 5) * 200 * opt.time_step / 1000)
+        np.testing.assert_allclose(clean["SOC_opt"], expected, atol=1e-5)
 
     def test_battery_self_discharge_rejects_negative_power(self):
         with self.assertRaisesRegex(ValueError, "battery_self_discharge_power.*>= 0"):

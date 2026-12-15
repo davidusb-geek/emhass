@@ -6807,8 +6807,15 @@ class Optimization:
             constraints.append(soc_high_recovered_k <= self.param_soc_high_required[k])
             constraints.append(soc_low_recovered_k[-1] == self.param_soc_low_required[k])
             constraints.append(soc_high_recovered_k[-1] == self.param_soc_high_required[k])
+            # Before recovery, commanded discharge is forbidden, but standby
+            # drain can still reduce the stored energy between steps.
+            served_drain = (
+                self_discharge_energy[1:] - self_discharge_unserved[1:]
+                if self_discharge_energy is not None
+                else 0.0
+            )
             constraints.append(
-                current_stored_energy[1:]
+                current_stored_energy[1:] + served_drain
                 >= current_stored_energy[:-1]
                 - recovery_big_m_low
                 * (soc_low_recovered_k[:-1] + (1 - self.param_soc_low_required[k]))
@@ -10552,6 +10559,7 @@ class Optimization:
         q_inputs=None,
         transfer_vars=None,
         p_pv_plants=None,
+        self_discharge_unserved_vars=None,
     ):
         """Build the final results DataFrame (Vectorized extraction).
 
@@ -10630,7 +10638,8 @@ class Optimization:
             batt_conf = self._battery_conf_as_lists()
             p_sto_pos_list = [get_val(v) for v in self.vars["p_sto_pos"]]
             p_sto_neg_list = [get_val(v) for v in self.vars["p_sto_neg"]]
-            self_discharge_unserved_vars = self.vars.get("battery_self_discharge_unserved")
+            if self_discharge_unserved_vars is None:
+                self_discharge_unserved_vars = self.vars.get("battery_self_discharge_unserved")
             batt_stress_vars = self.vars.get("batt_stress_cost")
             soc_deficit_vars = self.vars.get("soc_deficit_cost")
             soc_surplus_vars = self.vars.get("soc_surplus_cost")
@@ -12973,6 +12982,7 @@ class Optimization:
         # relaxed rescue builds its own and the restore below points
         # self.transfer_vars back at the cached problem's.
         solved_transfer_vars = getattr(self, "transfer_vars", {})
+        solved_self_discharge_vars = self.vars.get("battery_self_discharge_unserved")
 
         # Check for failure or "bad" status. A 'user_limit' (time-limited) solve that
         # still carries a feasible incumbent is kept, not discarded for the
@@ -13017,6 +13027,13 @@ class Optimization:
             )
             original_hybrid_vars = {
                 key: self.vars[key] for key in hybrid_var_keys if key in self.vars
+            }
+            discharge_var_keys = (
+                "battery_self_discharge_unserved",
+                "battery_self_discharge_min_shortfall",
+            )
+            original_discharge_vars = {
+                key: self.vars[key][:] for key in discharge_var_keys if key in self.vars
             }
             original_q_input_vars = {
                 k: params["q_input_var"]
@@ -13121,6 +13138,7 @@ class Optimization:
                     # one-shot rescue, never a permanent replacement (issue #1048).
                     solved_prob = prob_relaxed
                     solved_transfer_vars = self.transfer_vars
+                    solved_self_discharge_vars = self.vars.get("battery_self_discharge_unserved")
                 except Exception as e:
                     self.logger.error(f"Relaxed optimization crashed: {e}")
 
@@ -13133,6 +13151,11 @@ class Optimization:
                 # Restore the instance-held references the rebuild replaced, so the
                 # next run reads the cached problem's own objects (issue #1048).
                 self.vars.update(original_hybrid_vars)
+                for key in discharge_var_keys:
+                    if key in original_discharge_vars:
+                        self.vars[key] = original_discharge_vars[key]
+                    else:
+                        self.vars.pop(key, None)
                 self.transfer_vars = original_transfer_vars
                 self._dp_tank_entries = original_dp_tank_entries
                 self._semi_cont_on_level = original_semi_cont_on_level
@@ -13216,6 +13239,7 @@ class Optimization:
             q_inputs=q_inputs,
             transfer_vars=solved_transfer_vars,
             p_pv_plants=p_pv_plants,
+            self_discharge_unserved_vars=solved_self_discharge_vars,
         )
         if fallback_reason:
             _with_backend(results_df, backend, fallback_reason, _remote_columns(self))
