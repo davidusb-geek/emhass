@@ -12,7 +12,6 @@ import numbers
 import os
 import pathlib
 import re
-import shutil
 import ssl
 import stat
 import tempfile
@@ -6977,7 +6976,19 @@ async def _load_thermal_calibration_frame(
     if not df_rt.empty:
         return df_rt, "runtime_payload"
 
-    if not get_data_from_file and db_flag(rh_conf, "use_influxdb"):
+    held = None
+    if (
+        not get_data_from_file
+        and db_flag(rh_conf, "use_influxdb")
+        and any(prefix == "influxdb" for _, prefix, _ in stored_db_logins(rh_conf))
+    ):
+        # A stored login goes only to a server confirmed for it (see server_pins)
+        from emhass import server_pins
+
+        held = await asyncio.to_thread(server_pins.refusal, emhass_conf, "influxdb", rh_conf)
+        if held:
+            logger.error(held)
+    if not get_data_from_file and db_flag(rh_conf, "use_influxdb") and not held:
         try:
             df_inf = await _fetch_influx_thermal_window(
                 rh_conf,
@@ -7967,6 +7978,8 @@ async def build_secrets(
     # Use local supervisor API to obtain secrets from Home Assistant if hass_url in options.json is empty and SUPERVISOR_TOKEN ENV exists (provided by Home Assistant when running the container as addon)
     options = {}
     options_read = False
+    # The add-on's config.json location case, decided by server_pins.open_start (below)
+    legacy = None
     if options_path and pathlib.Path(options_path).is_file():
         async with aiofiles.open(options_path) as data:
             content = await data.read()
@@ -8029,51 +8042,44 @@ async def build_secrets(
                         logger.error(
                             f"Invalid config_path '{config_path_value}': parent directory does not exist. Keeping default config_path."
                         )
+                        legacy = "config_option_refused"
                 except Exception as e:
                     logger.warning(
                         f"Cannot set config_path '{config_path_value}' provided via options. Keeping default. Error: {e}"
                     )
+                    legacy = "config_option_refused"
             else:
-                # No config path provided via options.json, check default and legacy paths
-                # This will move the config file to the addon_config_path if it is found in the legacy location.
+                # No config path provided via options.json: the default (/config/config.json)
+                # or the legacy path (/share/config.json). Only the case is noted here;
+                # server_pins.open_start decides at the end, once the stored logins and
+                # tokens are known, whether a legacy file is moved or read in place.
+                from emhass import server_pins
+
                 logger.info(
                     "No config_path provided via options.json, checking default (/config/config.json) and legacy path (/share/config.json)."
                 )
-                default_config_path = pathlib.Path("/config/config.json")
+                default_config_path = server_pins.ADDON_CONFIG_PATH
                 default_config_dir_exists = default_config_path.parent.exists()
-                legacy_config_path = pathlib.Path("/share/config.json")
-
+                legacy_config_path = server_pins.LEGACY_SHARE_CONFIG
                 if default_config_path.is_file():
                     logger.info("Found config.json in /config, using this path for config_path.")
-                    emhass_conf["config_path"] = default_config_path
+                    legacy = "config_present"
                 elif legacy_config_path.is_file():
-                    # found legacy config path, move the file to the default addon-mode config path and use it for config_path
-                    if default_config_dir_exists:
-                        try:
-                            shutil.move(str(legacy_config_path), str(default_config_path))
-                            logger.info(
-                                f"Moved legacy config from {legacy_config_path} to {default_config_path} and using it for config_path."
-                            )
-                            emhass_conf["config_path"] = default_config_path
-                        except Exception as e:
-                            logger.warning(
-                                f"Failed to move legacy config from {legacy_config_path} to {default_config_path}: {e}"
-                            )
-                            emhass_conf["config_path"] = legacy_config_path
-                    else:
-                        logger.warning(
-                            f"Directory {default_config_path.parent} does not exist, keeping legacy config_path: {legacy_config_path}."
-                        )
-                        emhass_conf["config_path"] = legacy_config_path
+                    legacy = (
+                        "share_with_config_dir"
+                        if default_config_dir_exists
+                        else "share_no_config_dir"
+                    )
                 elif default_config_dir_exists:
                     logger.info(
                         "No legacy config.json found in /share, using addon-mode default /config/config.json for config_path."
                     )
-                    emhass_conf["config_path"] = default_config_path
+                    legacy = "none_config_dir"
                 else:
                     logger.warning(
                         f"Directory {default_config_path.parent} does not exist, keeping current legacy default"
                     )
+                    legacy = "none_no_config_dir"
 
             if (
                 not no_response
@@ -8301,6 +8307,16 @@ async def build_secrets(
     ):
         logger.error(SUPERVISOR_TOKEN_REFUSED)
         params_secrets["long_lived_token"] = ""
+
+    # The web server (it always passes options_path): where a legacy config.json is read
+    # from, and the record of the servers stored logins may go to, made before the
+    # configuration is built (see server_pins)
+    if options_path:
+        from emhass import server_pins
+
+        await asyncio.to_thread(
+            server_pins.open_start, emhass_conf, params_secrets, legacy, logger, options_read
+        )
 
     return emhass_conf, params_secrets
 

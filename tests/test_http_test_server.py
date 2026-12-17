@@ -81,7 +81,22 @@ class TestResponses(unittest.IsolatedAsyncioTestCase):
                         await fetch(module, "http://plain.test/undeclared")
         self.assertEqual(set(server.unmatched), {"GET http://plain.test/undeclared"})
 
-    async def test_a_request_other_than_get_is_recorded_and_fails_the_block(self):
+    async def test_get_and_post_use_their_own_responses_and_keep_their_headers(self):
+        module = consumer()
+        url = "http://plain.test/state"
+        async with HttpTestServer(http=("plain.test",)) as server:
+            server.post(url, status=201, payload="posted")
+            server.get(url, payload="got")
+            with server.intercept(module):
+                async with module.aiohttp.ClientSession() as session:
+                    async with session.get(url, headers={"X-Call": "first"}) as response:
+                        self.assertEqual((response.status, await response.json()), (200, "got"))
+                    async with session.post(url, headers={"X-Call": "second"}) as response:
+                        self.assertEqual((response.status, await response.json()), (201, "posted"))
+        self.assertEqual(server.requests, [("GET", url), ("POST", url)])
+        self.assertEqual([h["x-call"] for h in server.headers], ["first", "second"])
+
+    async def test_a_request_of_an_undeclared_method_is_recorded_and_fails_the_block(self):
         module = consumer()
         with self.assertRaisesRegex(AssertionError, "no declared response matched"):
             async with HttpTestServer(http=("plain.test",)) as server:

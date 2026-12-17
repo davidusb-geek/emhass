@@ -31,7 +31,15 @@ from werkzeug.exceptions import HTTPException
 from yaml.composer import ComposerError
 from yaml.events import AliasEvent
 
-from emhass import api_auth, browser_guard, last_run, plan_store, state_files, utils
+from emhass import (
+    api_auth,
+    browser_guard,
+    last_run,
+    plan_store,
+    server_pins,
+    state_files,
+    utils,
+)
 from emhass.command_line import (
     EMHASS_SCHEMA_VERSION,
     continual_publish,
@@ -272,6 +280,19 @@ class _DryRunLog(logging.Handler):
             records.append((record.levelno, record.getMessage()))
 
 
+# The participant API's own records (its commits, its plan steps, run in their
+# own threads): on the console like any other, but never in the action log, from
+# which a local action's HTTP status is read.
+participant_logger = app.logger.getChild("participant")
+
+
+def _not_from_the_participant(record: logging.LogRecord) -> bool:
+    """Keep the participant API's records out of the action log: an error a
+    commit or a plan step logged there could fail an unrelated local action
+    running at the same time."""
+    return not record.name.startswith(participant_logger.name)
+
+
 def _not_from_a_dry_run(record: logging.LogRecord) -> bool:
     """Keep a dry run's records out of the action log.
 
@@ -510,9 +531,9 @@ CONFIG_SAVE_LOCK_WAIT_S = 5.0
 
 def _config_save_slot() -> Path:
     """The lock file that lets one configuration save at a time write config.json and
-    params.json, across all Gunicorn workers. Placed and named like the dry run's."""
-    key = hashlib.sha256(str(Path(emhass_conf["data_path"]).resolve()).encode()).hexdigest()
-    return private_temp_dir(emhass_conf["data_path"]) / f"emhass-config-save-{key[:16]}.lock"
+    params.json (and server_pins.json), across all Gunicorn workers. Placed and named like
+    the dry run's (server_pins.config_save_slot, which the start-up code shares)."""
+    return server_pins.config_save_slot(emhass_conf)
 
 
 async def _write_config_json(path: Path, content: str) -> None:
@@ -577,6 +598,28 @@ async def _open_lock_slot(path: Path):
         yield slot
     finally:
         await asyncio.to_thread(slot.close)
+
+
+@asynccontextmanager
+async def _config_save_lock_taken():
+    """The configuration save lock, waited for as a save waits: yields True when it was
+    taken, False when another save holds it or its file cannot be opened."""
+    try:
+        opened = _open_lock_slot(_config_save_slot())
+        slot = await opened.__aenter__()
+    except OSError:
+        yield False
+        return
+    try:
+        if not await _wait_for_lock(slot, CONFIG_SAVE_LOCK_WAIT_S):
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            unlock_file(slot)
+    finally:
+        await opened.__aexit__(None, None, None)
 
 
 def _take_live_optim_slot():
@@ -687,14 +730,80 @@ async def _resume_participant_steps() -> None:
 
     if _web_workers() > 1:
         return  # no participant API, so no commit to step
+    loop = asyncio.get_running_loop()
+    # a commit (in a worker thread) that leaves its resume pending: retried here
+    participant_api.resume_pending_hook = lambda: loop.call_soon_threadsafe(_ensure_resume_retry)
     try:
         params = await participant_api.read_params(emhass_conf)
-    except Exception:  # noqa: BLE001 - nothing to resume from
+    except Exception:  # noqa: BLE001 - not read now: tried again
+        if _resume_retry["task"] is None:
+            _resume_retry["task"] = asyncio.create_task(_retry_resume())
         return
     if params is not None:
-        await asyncio.to_thread(
-            participant_api.resume_steps, emhass_conf, params, app.logger, _take_live_optim_slot
+        try:
+            await asyncio.to_thread(
+                participant_api.resume_steps,
+                emhass_conf,
+                params,
+                participant_logger,
+                _take_live_optim_slot,
+            )
+        except Exception as exc:  # noqa: BLE001 - tried again below
+            participant_logger.warning(f"participant API: not resumed at start-up ({exc})")
+        if participant_api.resume_pending(emhass_conf) and _resume_retry["task"] is None:
+            # what it needed could not be read: tried again, whether or not
+            # the participant API serves (nothing else would try it then)
+            _resume_retry["task"] = asyncio.create_task(_retry_resume())
+
+
+RESUME_RETRY_S, RESUME_RETRIES = 60.0, 60  # an hour of tries, one a minute
+
+
+def _ensure_resume_retry() -> None:
+    """A resume left pending (what it needed could not be read): tried again
+    in the background, one task at a time, even if no request comes."""
+    from emhass import participant_api
+
+    if not emhass_conf.get("data_path"):
+        return  # no data folder: no committed plan to resume
+    if participant_api.resume_pending(emhass_conf) and _resume_retry["task"] is None:
+        _resume_retry["task"] = asyncio.create_task(_retry_resume())
+
+
+_resume_retry: dict[str, asyncio.Task | None] = {"task": None}
+
+
+async def _retry_resume() -> None:
+    from emhass import participant_api
+
+    try:
+        for _ in range(RESUME_RETRIES):
+            await asyncio.sleep(RESUME_RETRY_S)
+            try:
+                params = await participant_api.read_params(emhass_conf)
+            except Exception:  # noqa: BLE001 - tried again next time
+                continue
+            if params is None:
+                continue  # no params file now (being saved, say): tried again next time
+            try:
+                await asyncio.to_thread(
+                    participant_api.resume_steps,
+                    emhass_conf,
+                    params,
+                    participant_logger,
+                    _take_live_optim_slot,
+                )
+            except Exception as exc:  # noqa: BLE001 - tried again next time
+                participant_logger.warning(f"participant API: resume failed ({exc})")
+                continue
+            if not participant_api.resume_pending(emhass_conf):
+                return
+        participant_logger.warning(
+            "participant API: the committed plan could not be resumed; it is "
+            "tried again on the next participant request, or when EMHASS restarts"
         )
+    finally:
+        _resume_retry["task"] = None
 
 
 async def _participant_service_for_params():
@@ -746,15 +855,25 @@ async def _participant_service_built(params, token, built_from):
             emhass_conf,
             params,
             token,
-            app.logger,
+            participant_logger,
             begin=_take_live_optim_slot,
         )
         _participant_service = (built_from, service)
     else:
         # the same params: a quick check that the committed plan is stepped
-        await asyncio.to_thread(
-            participant_api.resume_steps, emhass_conf, params, app.logger, _take_live_optim_slot
-        )
+        try:
+            await asyncio.to_thread(
+                participant_api.resume_steps,
+                emhass_conf,
+                params,
+                participant_logger,
+                _take_live_optim_slot,
+            )
+        except Exception as exc:  # noqa: BLE001 - still pending: tried again, served meanwhile
+            participant_logger.warning(
+                f"participant API: the committed plan was not resumed ({exc})"
+            )
+    _ensure_resume_retry()  # left pending by this request: tried again in the background
     return _participant_service[1]
 
 
@@ -770,6 +889,10 @@ async def _configure_api_auth() -> None:
 @app.after_serving
 async def after_serving():
     """Clean up resources after serving."""
+    from emhass import participant_api
+
+    # its loop ends with serving: a later failed follow never schedules on it
+    participant_api.resume_pending_hook = None
     try:
         # Only close WebSocket connection if it was established
         if is_connected():
@@ -1169,7 +1292,10 @@ DB_SERVER_CHANGE_REFUSED = (
     "certificate checks off, or a different CA file) can only be changed in config.json "
     "followed by a restart, or by an administrator in the EMHASS web UI opened from the "
     "Home Assistant sidebar. Turning SSL or certificate checks on is allowed; turning them "
-    "off again needs one of those two. Nothing was saved"
+    "off again needs one of those two. A new server gets the stored login only once that "
+    "administrator confirms it in the same web UI, or, outside the add-on, after "
+    "server_pins.json in the DATA_PATH folder is deleted and EMHASS restarted. Nothing was "
+    "saved"
 )
 # The settings that may hold the path of a CA bundle in a hand-written config.json
 _DB_CA_PATH_KEYS = ("influxdb_verify_ssl", "victoriametrics_verify_ssl")
@@ -1647,6 +1773,75 @@ async def parameter_set():
 
     app.logger.info("Saved parameters from webserver")
     return await make_response({}, 200)
+
+
+SERVER_CHANGES_UNREADABLE = (
+    "The saved settings cannot be read; restart EMHASS, which rebuilds them, then reload the page"
+)
+
+
+async def _saved_params_for_pins() -> dict | None:
+    """The saved params (params.json), or None when they cannot be read."""
+    try:
+        return await state_files.read_params(emhass_conf)
+    except (state_files.StateFileUnreadable, OSError):
+        return None
+
+
+@app.route("/get-config/server-changes", methods=["GET"])
+async def server_changes_get():
+    """The stored database logins and remote solver tokens held because their server in
+    config.json is not the confirmed one (server_pins), for the configuration page.
+    Servers, ports, element ids and labels only, never a login or a token."""
+    params = await _saved_params_for_pins()
+    if params is None:
+        return await make_response([SERVER_CHANGES_UNREADABLE], 500)
+    result = await asyncio.to_thread(server_pins.pending, emhass_conf, params_secrets, params)
+    result["may_confirm"] = _ingress_administrator_may_move_db()
+    return await make_response(result, 200)
+
+
+@app.route("/set-config/confirm-server", methods=["POST"])
+async def server_change_confirm():
+    """Confirm the server config.json names for one held login or token ({"key",
+    "change"}), or rebuild a server_pins.json that cannot be read ({"key": "rebuild"}).
+    Only a Home Assistant administrator on ingress, and only the change the page showed:
+    a save never confirms one."""
+    if not _ingress_administrator_may_move_db():
+        app.logger.warning("Refused a server confirmation: not an administrator on ingress")
+        return await make_response([server_pins.CONFIRM_REFUSED], 403)
+    not_json = await _non_json_body_response()
+    if not_json is not None:
+        return not_json
+    try:
+        body = await request.get_json()
+    except (RecursionError, UnicodeDecodeError):
+        body = None
+    if not isinstance(body, dict):
+        return await make_response([server_pins.CONFIRM_UNKNOWN], 400)
+    async with _config_save_lock_taken() as taken:
+        if not taken:
+            response = await make_response(
+                ["Another configuration save is running. Nothing was changed, retry shortly"],
+                409,
+            )
+            response.headers["Retry-After"] = "1"
+            return response
+        params = await _saved_params_for_pins()
+        if params is None:
+            return await make_response([SERVER_CHANGES_UNREADABLE], 400)
+        status, text = await asyncio.to_thread(
+            server_pins.confirm,
+            emhass_conf,
+            params_secrets,
+            params,
+            body.get("key"),
+            body.get("change"),
+            app.logger,
+        )
+    if text is None:
+        return await make_response({}, status)
+    return await make_response([text], status)
 
 
 def _runtime_params_for_log(runtimeparams: dict) -> str:
@@ -2265,7 +2460,7 @@ async def participant_v1(op: str):
         service = await _participant_service_for_params()
     except Exception as exc:  # noqa: BLE001 - nothing ran: said so
         service = None
-        app.logger.warning(f"participant API: the service could not be started ({exc})")
+        participant_logger.warning(f"participant API: the service could not be started ({exc})")
     if service is None:
         return await _problem(*refused, "the participant API could not be started")
     # A chunked body has no Content-Length: the limit holds on what arrives,
@@ -2813,6 +3008,17 @@ class PrivateFolderUnusable(OSError):
     """The private folder (DATA_PATH) is missing and cannot be made."""
 
 
+async def _settle_server_pins(params: dict) -> None:
+    """server_pins.settle with the configuration save lock held, off the event loop."""
+    async with _config_save_lock_taken() as taken:
+        if not taken:
+            app.logger.error(
+                server_pins.PINS_NOT_WRITTEN.format(reason=server_pins.LOCK_BUSY_REASON)
+            )
+            return
+        await asyncio.to_thread(server_pins.settle, emhass_conf, params_secrets, params, app.logger)
+
+
 def _settle_layout_now() -> None:
     """settle_layout on the server's conf, never raising: a conf it cannot settle is
     refused by _refuse_while_unsettled instead."""
@@ -3038,6 +3244,7 @@ async def _configure_logging(logging_level: str) -> None:
     formatter = logging.Formatter("%(levelname)s - %(name)s - %(message)s")
     file_logger.setFormatter(formatter)  # add format to Handler
     file_logger.addFilter(_not_from_a_dry_run)
+    file_logger.addFilter(_not_from_the_participant)
     if logging_level == "DEBUG":
         app.logger.setLevel(logging.DEBUG)
         file_logger.setLevel(logging.DEBUG)
@@ -3134,6 +3341,9 @@ async def initialize(args: dict | None = None):
     normalized_log_level = early_log_level.upper()
     log_level = getattr(logging, normalized_log_level, logging.INFO)
     app.logger.setLevel(log_level)
+    # A web server: from here on a stored login or token without a confirmed server is
+    # held, whatever fails later in this start (server_pins)
+    server_pins.mark_pin_aware()
     # Setup paths
     (
         config_path,
@@ -3168,6 +3378,8 @@ async def initialize(args: dict | None = None):
     injection_dict = await _load_injection_dict()
     # Build and Save Params
     params = await _build_and_save_params(config, costfun, logging_level, config_path)
+    # The servers of logins and tokens seen for the first time, and which ones are held
+    await _settle_server_pins(params)
     # Configure Logging
     await _configure_logging(logging_level)
     # What this version will refuse, said once at start rather than at the first failed run
