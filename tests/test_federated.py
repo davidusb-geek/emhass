@@ -374,6 +374,38 @@ def test_a_load_group_feature_the_coordinator_cannot_plan_falls_back(group, reas
     assert any(reason in str(c) for c in warning.call_args_list)
 
 
+def test_a_remote_named_like_a_load_in_a_load_group_falls_back():
+    """A remote whose id the group check reads as a load (deferrabledeferrable1
+    as load 1, deferrable1_0 as load 10): the default solver holds that load,
+    the coordinator would hold the remote, so the plan falls back by name
+    instead of failing or checking the wrong load at its ON level."""
+    from emhass.coordinator.backend import _site as layout_of
+
+    rid = "deferrabledeferrable1"
+    group = {"names": ["deferrable0", rid], "max_power": 4000}
+    site = [{"id": rid, "parent": "grid", "solver": {"url": "https://g.lan/p"}}]
+    rh, oc, pc, data, pv, load, buy, sell = _site()
+    oc = dict(oc, deferrable_load_groups=[group], site=site)
+    reason = f"deferrable_load_groups ['deferrable0', '{rid}']: a remote member ['{rid}']"
+    _, milp = _plan(rh, oc, pc, data, pv, load, buy, sell)
+    with mock.patch.object(logger, "error") as error:
+        _, res = _plan(rh, oc, pc, data, pv, load, buy, sell, optimization_backend="dantzig_wolfe")
+    status = res.pop(f"fed_remote_status_{rid}")
+    assert status.str.startswith("declined: not asked").all()
+    _fell_back(res, milp, reason)
+    error.assert_not_called()
+
+    rid = "deferrable1_0"
+    devices = [f"deferrable{k}" for k in range(11)]
+    oc = {
+        "deferrable_load_groups": [{"names": ["deferrable0", rid], "max_power": 2500}],
+        "site": [{"id": rid, "parent": "grid", "solver": {"url": "https://g.lan/p"}}],
+    }
+    layout, why = layout_of(oc, {}, devices)
+    assert why == f"deferrable_load_groups ['deferrable0', '{rid}']: a remote member ['{rid}']"
+    assert layout.load_budgets == ()
+
+
 def test_a_one_entry_load_group_list_plans_as_the_number_does():
     """A one-entry max_power list is the same limit as the number (#1366):
     the coordinator holds it and makes the plan it makes for the number."""

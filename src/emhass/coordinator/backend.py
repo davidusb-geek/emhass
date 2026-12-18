@@ -963,12 +963,17 @@ def _site(
         keys, reason = keys_of(names, label)
         if reason:
             return empty, reason
+        # a remote whose id the group check reads as a load (deferrable1_0):
+        # the default solver holds that load, the coordinator would hold the remote
+        remotes = [nm for nm in names if nm not in devices]
+        if remotes:
+            return empty, f"{label}: a remote member {remotes}"
         limit_name = "+".join(names)
         if limit_name in group_limits and repeated is None:
             repeated = names  # the default solver holds both rows; here they share a name
         group_limits.add(limit_name)
         sets.append(SetLimit(limit_name, keys, max_import_kw=float(max_power) / 1000.0))
-        # keys_of found every name among EMHASS's devices, so each is deferrableN
+        # every name is one of EMHASS's devices and no battery, so deferrableN
         budgets.append(
             (names, tuple(int(nm[len("deferrable") :]) for nm in names), float(max_power))
         )
