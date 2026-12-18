@@ -3691,6 +3691,31 @@ class TestOptimizationCache(unittest.TestCase):
 
         self.assertNotEqual(key1, key2)
 
+    def test_power_change_weight_is_structural_but_previous_reference_is_runtime(self):
+        """Issue #1195: weights rebuild the objective; MPC references update its Parameters."""
+        base = copy.deepcopy(self.optim_conf)
+        base["deferrable_power_change_cost"] = [0.0, 0.0]
+        key = OptimizationCache._compute_cache_key(
+            base, self.plant_conf, self.costfun, self.retrieve_hass_conf
+        )
+        changed_weight = copy.deepcopy(base)
+        changed_weight["deferrable_power_change_cost"] = [0.1, 0.0]
+        self.assertNotEqual(
+            key,
+            OptimizationCache._compute_cache_key(
+                changed_weight, self.plant_conf, self.costfun, self.retrieve_hass_conf
+            ),
+        )
+        changed_reference = copy.deepcopy(base)
+        changed_reference["def_previous_power"] = [1500.0, 0.0]
+        changed_reference["def_previous_power_valid"] = [True, False]
+        self.assertEqual(
+            key,
+            OptimizationCache._compute_cache_key(
+                changed_reference, self.plant_conf, self.costfun, self.retrieve_hass_conf
+            ),
+        )
+
     def test_cache_key_different_for_capacity_charge_interval_timesteps(self):
         """Issue #540: capacity_charge_interval_timesteps is structural (it
         changes the shape of the capacity-charge epigraph matrix), so a change

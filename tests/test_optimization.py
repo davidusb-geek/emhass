@@ -223,6 +223,68 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
             kwargs.get("logger", logger),
         )
 
+    def run_battery_self_discharge_case(
+        self,
+        load_power,
+        load_cost,
+        *,
+        battery_conf,
+        soc_init,
+        soc_final,
+        set_nocharge_from_grid=False,
+        omit_self_discharge=False,
+        battery_availability=None,
+    ):
+        """Run a short, grid-connected battery case for issue #1448 regressions."""
+        horizon = len(load_power)
+        data = self.prepare_forecast_data().iloc[:horizon].copy()
+        pv = np.zeros(horizon)
+        load = np.asarray(load_power, dtype=float)
+        unit_load_cost = np.asarray(load_cost, dtype=float)
+        unit_prod_price = np.zeros(horizon)
+        data["p_pv_forecast"] = pv
+        data["p_load_forecast"] = load
+
+        optim_conf = copy.deepcopy(self.optim_conf)
+        optim_conf.update(
+            {
+                "set_use_battery": True,
+                "number_of_deferrable_loads": 0,
+                "set_battery_dynamic": False,
+                "set_nodischarge_to_grid": True,
+                "set_nocharge_from_grid": set_nocharge_from_grid,
+            }
+        )
+        plant_conf = copy.deepcopy(self.plant_conf)
+        plant_conf.update(
+            {
+                "battery_nominal_energy_capacity": 1000,
+                "battery_discharge_power_max": 1000,
+                "battery_charge_power_max": 1000,
+                "battery_minimum_state_of_charge": 0.3,
+                "battery_maximum_state_of_charge": 0.9,
+                "battery_discharge_efficiency": 1.0,
+                "battery_charge_efficiency": 1.0,
+                **battery_conf,
+            }
+        )
+        if omit_self_discharge:
+            plant_conf.pop("battery_self_discharge_power", None)
+        opt = self.create_optimization(costfun="cost", optim_conf=optim_conf, plant_conf=plant_conf)
+        data[opt.var_load_cost] = unit_load_cost
+        data[opt.var_prod_price] = unit_prod_price
+        result = opt.perform_optimization(
+            data,
+            pv,
+            load,
+            unit_load_cost,
+            unit_prod_price,
+            soc_init=soc_init,
+            soc_final=soc_final,
+            battery_availability=battery_availability,
+        )
+        return result, opt
+
     def prepare_forecast_data(self, df=None):
         """Prepare input data with load cost and production price forecasts.
 
@@ -3736,6 +3798,199 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
                     least = cp.Problem(cp.Minimize(p_grid_pos[t]), self.opt.prob.constraints)
                     least.solve(solver=cp.HIGHS)
                     self.assertAlmostEqual(floor[t], least.value, delta=0.5, msg=f"step {t}")
+
+    def test_battery_self_discharge_drains_idle_battery_by_power_times_timestep(self):
+        """Issue #1448: 100 W for 30-minute steps removes 50 Wh per step."""
+        result, opt = self.run_battery_self_discharge_case(
+            [0.0] * 4,
+            [0.2] * 4,
+            battery_conf={"battery_self_discharge_power": 100},
+            soc_init=0.5,
+            soc_final=0.3,
+        )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        np.testing.assert_allclose(
+            result["SOC_opt"].to_numpy(),
+            [0.45, 0.40, 0.35, 0.30],
+        )
+        np.testing.assert_allclose(result["P_batt"].to_numpy(), 0.0, atol=1e-5)
+
+    def test_battery_self_discharge_recharges_cheaply_to_preserve_soc_min(self):
+        """Issue #1448: cheap early energy offsets the later load and self-discharge."""
+        result, opt = self.run_battery_self_discharge_case(
+            [0.0, 0.0, 0.0, 100.0],
+            [0.05, 0.4, 0.4, 0.4],
+            battery_conf={"battery_self_discharge_power": 100},
+            soc_init=0.4,
+            soc_final=0.3,
+        )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertLess(result["P_batt"].iloc[0], -100.0)
+        self.assertGreater(result["P_batt"].iloc[-1], 50.0)
+        self.assertGreaterEqual(result["SOC_opt"].min(), 0.3 - 1e-5)
+        self.assertAlmostEqual(result["SOC_opt"].iloc[-1], 0.3, delta=1e-4)
+
+    def test_battery_self_discharge_is_bounded_when_minimum_soc_cannot_be_recharged(self):
+        """Issue #1448: unavailable self-discharge is bounded without infeasibility."""
+        result, opt = self.run_battery_self_discharge_case(
+            [0.0] * 2,
+            [0.2] * 2,
+            battery_conf={"battery_self_discharge_power": 100},
+            soc_init=0.3,
+            soc_final=0.2,
+            set_nocharge_from_grid=True,
+        )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        np.testing.assert_allclose(result["SOC_opt"].to_numpy(), [0.25, 0.2], atol=1e-5)
+        np.testing.assert_allclose(
+            opt.vars["battery_self_discharge_min_shortfall"][0].value, [50.0, 100.0]
+        )
+
+    def test_battery_self_discharge_stops_when_stored_energy_is_empty(self):
+        """Unserved standby draw must not push the physical SOC below zero."""
+        result, opt = self.run_battery_self_discharge_case(
+            [0.0] * 4,
+            [0.2] * 4,
+            battery_conf={"battery_self_discharge_power": 200},
+            soc_init=0.3,
+            soc_final=0.0,
+            set_nocharge_from_grid=True,
+        )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        np.testing.assert_allclose(result["SOC_opt"].to_numpy(), [0.2, 0.1, 0.0, 0.0], atol=1e-5)
+        np.testing.assert_allclose(
+            opt.vars["battery_self_discharge_unserved"][0].value,
+            [0.0, 0.0, 0.0, 100.0],
+            atol=1e-5,
+        )
+
+    def test_battery_self_discharge_keeps_low_soc_recovery_feasible(self):
+        """A run starting below soc_min retains the existing one-time recovery path."""
+        result, opt = self.run_battery_self_discharge_case(
+            [0.0] * 2,
+            [0.2] * 2,
+            battery_conf={"battery_self_discharge_power": 100},
+            soc_init=0.2,
+            soc_final=0.3,
+        )
+
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertGreaterEqual(result["SOC_opt"].iloc[-1], 0.3 - 1e-5)
+
+    def test_self_discharge_can_drain_before_low_soc_recovery(self):
+        result, opt = self.run_battery_self_discharge_case(
+            [0.0] * 6,
+            [0.2] * 6,
+            battery_conf={
+                "battery_nominal_energy_capacity": 10000,
+                "battery_self_discharge_power": 100,
+            },
+            soc_init=0.2,
+            soc_final=0.3,
+            battery_availability=[0, 0, 1, 1, 1, 1],
+        )
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        np.testing.assert_allclose(
+            result["SOC_opt"].to_numpy()[:2],
+            0.2 - np.arange(1, 3) * 100 * opt.time_step / 10000,
+            atol=1e-5,
+        )
+        self.assertGreaterEqual(result["SOC_opt"].iloc[-1], 0.3 - 1e-5)
+
+    def test_self_discharge_variables_survive_relaxed_retry(self):
+        result, opt = self.run_battery_self_discharge_case(
+            [0.0] * 4,
+            [0.2] * 4,
+            battery_conf={"battery_self_discharge_power": 200},
+            soc_init=0.3,
+            soc_final=0.0,
+            set_nocharge_from_grid=True,
+        )
+        keys = ("battery_self_discharge_unserved", "battery_self_discharge_min_shortfall")
+        cached = {key: opt.vars[key][0] for key in keys}
+        data = self.prepare_forecast_data().iloc[:4].copy()
+        zeros = np.zeros(4)
+        costs = np.full(4, 0.2)
+        data["p_pv_forecast"] = zeros
+        data["p_load_forecast"] = zeros
+        data[opt.var_load_cost] = costs
+        data[opt.var_prod_price] = zeros
+
+        with self._rescued_solve_patch():
+            rescued = opt.perform_optimization(data, zeros, zeros, costs, zeros, 0.3, 0.0)
+        self.assertEqual(opt.optim_status, "Optimal (Relaxed)")
+        np.testing.assert_allclose(rescued["SOC_opt"], result["SOC_opt"], atol=1e-5)
+        for key in keys:
+            self.assertIs(opt.vars[key][0], cached[key])
+
+        clean = opt.perform_optimization(data, zeros, zeros, costs, zeros, 0.5, 0.0)
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        expected = np.maximum(0.0, 0.5 - np.arange(1, 5) * 200 * opt.time_step / 1000)
+        np.testing.assert_allclose(clean["SOC_opt"], expected, atol=1e-5)
+
+    def test_battery_self_discharge_rejects_negative_power(self):
+        with self.assertRaisesRegex(ValueError, "battery_self_discharge_power.*>= 0"):
+            self.run_battery_self_discharge_case(
+                [0.0],
+                [0.2],
+                battery_conf={"battery_self_discharge_power": -1},
+                soc_init=0.5,
+                soc_final=0.5,
+            )
+
+    def test_battery_self_discharge_zero_default_matches_legacy_soc_balance(self):
+        """An absent setting and its new zero default build identical results."""
+        self.assertEqual(self.plant_conf["battery_self_discharge_power"], 0)
+        common = {
+            "battery_nominal_energy_capacity": 1000,
+            "battery_discharge_power_max": 1000,
+            "battery_charge_power_max": 1000,
+            "battery_minimum_state_of_charge": 0.0,
+            "battery_maximum_state_of_charge": 0.9,
+            "battery_discharge_efficiency": 1.0,
+            "battery_charge_efficiency": 1.0,
+        }
+        legacy, legacy_opt = self.run_battery_self_discharge_case(
+            [0.0] * 2,
+            [0.2] * 2,
+            battery_conf=common,
+            soc_init=0.5,
+            soc_final=0.5,
+            omit_self_discharge=True,
+        )
+        zero, zero_opt = self.run_battery_self_discharge_case(
+            [0.0] * 2,
+            [0.2] * 2,
+            battery_conf={**common, "battery_self_discharge_power": 0},
+            soc_init=0.5,
+            soc_final=0.5,
+        )
+        self.assertIn(legacy_opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertIn(zero_opt.optim_status, VALID_OPTIMAL_STATUSES)
+        pd.testing.assert_frame_equal(legacy, zero)
+
+    def test_battery_self_discharge_change_invalidates_optimization_cache(self):
+        """The plant-conf hash already covers this structural battery parameter."""
+        from emhass.command_line import OptimizationCache
+
+        plant_conf = copy.deepcopy(self.plant_conf)
+        zero_key = OptimizationCache._compute_cache_key(
+            self.optim_conf,
+            {**plant_conf, "battery_self_discharge_power": 0},
+            "profit",
+            self.retrieve_hass_conf,
+        )
+        drain_key = OptimizationCache._compute_cache_key(
+            self.optim_conf,
+            {**plant_conf, "battery_self_discharge_power": 100},
+            "profit",
+            self.retrieve_hass_conf,
+        )
+        self.assertNotEqual(zero_key, drain_key)
 
     def test_dayahead_forecast_optim_honours_soc_final(self):
         """Issue #1002: ``perform_dayahead_forecast_optim`` now accepts
@@ -19556,6 +19811,154 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         np.testing.assert_allclose(
             res["predicted_temp_heater2"], res["predicted_temp_heater0"], atol=1e-6
         )
+
+    def _run_power_change_scenario(self, weights, prices, n=4, load_overrides=None, **runtime):
+        """Small, flat-load MILP for the optional total-variation preference."""
+        optim_conf = copy.deepcopy(self.optim_conf)
+        optim_conf.update(
+            {
+                "costfun": "cost",
+                "number_of_deferrable_loads": 1,
+                "nominal_power_of_deferrable_loads": [3000.0],
+                "minimum_power_of_deferrable_loads": [0.0],
+                "operating_hours_of_each_deferrable_load": [1.0],
+                "treat_deferrable_load_as_semi_cont": [False],
+                "set_deferrable_load_single_constant": [False],
+                "set_deferrable_startup_penalty": [0.0],
+                "deferrable_power_change_cost": weights,
+                "deferrable_load_max_cost": [0.0],
+                "set_deferrable_max_startups": [0],
+                "start_timesteps_of_each_deferrable_load": [0],
+                "end_timesteps_of_each_deferrable_load": [0],
+                "def_load_config": [{}],
+                "deferrable_load_groups": [],
+                "is_electric_load": [True],
+                "set_use_battery": False,
+                "set_use_pv": False,
+            }
+        )
+        if weights is None:
+            optim_conf.pop("deferrable_power_change_cost")
+        if load_overrides:
+            optim_conf.update(load_overrides)
+        df = self._make_current_power_scenario(n=n, prices=prices, nominal=3000.0)
+        opt = self.create_optimization(costfun="cost", optim_conf=optim_conf)
+        result = opt.perform_optimization(
+            df,
+            np.zeros(n),
+            np.zeros(n),
+            np.asarray(prices, dtype=float),
+            np.zeros(n),
+            **runtime,
+        )
+        return opt, result
+
+    def test_deferrable_power_change_penalty_smooths_flat_tariff(self):
+        """A positive weight spreads fixed energy over flat-price slots and reports it separately."""
+        prices = [0.2] * 4
+        baseline_opt, baseline = self._run_power_change_scenario([0.0], prices)
+        smooth_opt, smooth = self._run_power_change_scenario([0.05], prices)
+        self.assertIn(baseline_opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertIn(smooth_opt.optim_status, VALID_OPTIMAL_STATUSES)
+
+        baseline_power = baseline["P_deferrable0"].to_numpy(dtype=float)
+        smooth_power = smooth["P_deferrable0"].to_numpy(dtype=float)
+        baseline_variation = np.abs(np.diff(baseline_power)).sum() / 1000.0
+        smooth_variation = np.abs(np.diff(smooth_power)).sum() / 1000.0
+        self.assertLess(smooth_variation, baseline_variation - 1e-3)
+        self.assertAlmostEqual(smooth_power.sum() * smooth_opt.time_step / 1000.0, 3.0, places=5)
+        self.assertNotIn("deferrable_power_change_cost", baseline.columns)
+        self.assertIn("deferrable_power_change_cost0", smooth.columns)
+        self.assertIn("deferrable_power_change_cost", smooth.columns)
+        self.assertAlmostEqual(
+            smooth["deferrable_power_change_cost0"].sum(), 0.05 * smooth_variation, places=6
+        )
+        self.assertAlmostEqual(
+            smooth["deferrable_power_change_cost"].sum(),
+            smooth["deferrable_power_change_cost0"].sum(),
+            places=8,
+        )
+
+    def test_deferrable_power_change_zero_default_is_structural_noop(self):
+        """Absent and explicit-zero weights build the same model and return the same plan."""
+        prices = [0.2] * 4
+        absent_opt, absent = self._run_power_change_scenario(None, prices)
+        zero_opt, zero = self._run_power_change_scenario([0.0], prices)
+        self.assertEqual(len(absent_opt.prob.variables()), len(zero_opt.prob.variables()))
+        self.assertEqual(len(absent_opt.prob.constraints), len(zero_opt.prob.constraints))
+        np.testing.assert_allclose(absent["P_deferrable0"], zero["P_deferrable0"], atol=1e-6)
+        self.assertNotIn("deferrable_power_change_cost", absent.columns)
+        self.assertNotIn("deferrable_power_change_cost", zero.columns)
+
+    def test_deferrable_power_change_one_slot_has_no_internal_change_cost(self):
+        """A one-slot run adds no fictitious terminal transition to zero."""
+        opt, result = self._run_power_change_scenario(
+            [0.5], [0.2], n=1, load_overrides={"operating_hours_of_each_deferrable_load": [0.5]}
+        )
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        self.assertAlmostEqual(result["P_deferrable0"].iloc[0], 3000.0, delta=1.0)
+        self.assertAlmostEqual(result["deferrable_power_change_cost"].sum(), 0.0, places=8)
+
+    def test_deferrable_power_change_penalty_yields_to_strong_price_spread(self):
+        """A tariff advantage can still outweigh the setpoint-change preference."""
+        prices = [0.01, 10.0, 0.01, 10.0]
+        opt, result = self._run_power_change_scenario([0.05], prices)
+        self.assertIn(opt.optim_status, VALID_OPTIMAL_STATUSES)
+        power = result["P_deferrable0"].to_numpy(dtype=float)
+        cheap_energy = power[[0, 2]].sum() * opt.time_step
+        expensive_energy = power[[1, 3]].sum() * opt.time_step
+        self.assertGreater(cheap_energy, expensive_energy + 1e-3)
+        self.assertAlmostEqual(power.sum() * opt.time_step / 1000.0, 3.0, places=5)
+
+    def test_deferrable_power_change_previous_reference_is_soft_and_cache_safe(self):
+        """A known previous setpoint adds only a cost; changing it reuses the same problem."""
+        prices = [0.2] * 4
+        opt, _ = self._run_power_change_scenario(
+            [0.5], prices, def_previous_power=[0.0], def_previous_power_valid=[False]
+        )
+        problem = opt.prob
+        opt.optim_conf["def_previous_power"] = [1500.0]
+        opt.optim_conf["def_previous_power_valid"] = [True]
+        df = self._make_current_power_scenario(n=4, prices=prices, nominal=3000.0)
+        result = opt.perform_optimization(
+            df, np.zeros(4), np.zeros(4), np.asarray(prices), np.zeros(4)
+        )
+        self.assertIs(opt.prob, problem)
+        power = result["P_deferrable0"].to_numpy(dtype=float)
+        expected = 0.5 * (abs(power[0] - 1500.0) + np.abs(np.diff(power)).sum()) / 1000.0
+        self.assertAlmostEqual(result["deferrable_power_change_cost"].sum(), expected, places=6)
+        self.assertAlmostEqual(opt.param_def_previous_power[0].value, 1500.0)
+        self.assertEqual(opt.param_def_previous_power_valid[0].value, 1.0)
+        self.assertEqual(opt.param_def_current_power_active[0].value, 0.0)
+
+    def test_deferrable_power_change_cost_is_reported_after_relaxed_rescue(self):
+        """The relaxed rebuild keeps the objective term and its separate result cost."""
+        prices = [0.2] * 4
+        opt, _ = self._run_power_change_scenario([0.05], prices)
+        opt._refine_cop_with_dp = lambda *args, **kwargs: None
+        opt._needs_relaxed_retry = lambda *args, **kwargs: True
+        df = self._make_current_power_scenario(n=4, prices=prices, nominal=3000.0)
+        result = opt.perform_optimization(
+            df,
+            np.zeros(4),
+            np.zeros(4),
+            np.asarray(prices, dtype=float),
+            np.zeros(4),
+            def_previous_power=[1000.0],
+            def_previous_power_valid=[True],
+        )
+        self.assertEqual(opt.optim_status, "Optimal (Relaxed)")
+        power = result["P_deferrable0"].to_numpy(dtype=float)
+        expected = 0.05 * (abs(power[0] - 1000.0) + np.abs(np.diff(power)).sum()) / 1000.0
+        self.assertAlmostEqual(result["deferrable_power_change_cost"].sum(), expected, places=6)
+
+    def test_deferrable_power_change_penalty_excludes_unsupported_loads(self):
+        """Semi-continuous loads retain their existing objective even with a weight configured."""
+        opt, result = self._run_power_change_scenario(
+            [0.5], [0.2] * 4, load_overrides={"treat_deferrable_load_as_semi_cont": [True]}
+        )
+        self.assertEqual(opt._def_power_change_weights, (0.0,))
+        self.assertNotIn("deferrable_power_change_cost", result.columns)
 
 
 if __name__ == "__main__":
