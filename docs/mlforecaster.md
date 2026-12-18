@@ -272,9 +272,9 @@ When the model is used inside an optimization run (`load_forecast_method: mlfore
 This machine learning forecast class is based on the `skforecast` module. 
 We use the recursive autoregressive forecaster with added features. 
 
-I will borrow this image from the `skforecast` [documentation](https://skforecast.org/0.11.0/user_guides/autoregresive-forecaster) that helps us understand the working principles of this type of model. 
+I will borrow this image from the `skforecast` [documentation](https://skforecast.org/latest/user_guides/autoregressive-forecaster.html) that helps us understand the working principles of this type of model. 
 
-![](https://skforecast.org/0.11.0/img/diagram-recursive-mutistep-forecasting.png)  
+![](https://raw.githubusercontent.com/skforecast/skforecast/v0.19.1/docs/img/diagram-recursive-mutistep-forecasting.png) 
 
 With this type of model what we do in EMHASS is to create new features based on the timestamps of the data retrieved from Home Assistant. We create new features based on the day, the hour of the day, the day of the week, and the month of the year, among others. 
 
