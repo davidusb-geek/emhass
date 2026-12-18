@@ -3714,6 +3714,9 @@ class Forecast:
         except state_files.UntrustedPickle as exc:
             self.logger.error("%s. Run forecast-model-fit to fit it again", exc)
             return False
+        except (ImportError, AttributeError) as exc:
+            self.logger.error(MLForecaster.OTHER_VERSION_TEXT, filename, exc)
+            return False
 
     @staticmethod
     def _mlf_window_size(mlf) -> int:

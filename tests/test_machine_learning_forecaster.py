@@ -1,12 +1,17 @@
+import asyncio
+import logging
 import pathlib
+import types
 import unittest
 
 import numpy as np
 import orjson
 import pandas as pd
+import pytest
 from sklearn.neighbors import KNeighborsRegressor
 
-from emhass import utils
+from emhass import command_line, state_files, utils
+from emhass.forecast import Forecast
 from emhass.machine_learning_forecaster import MLForecaster
 
 # The root folder
@@ -534,6 +539,67 @@ class TestMLForecasterAsync(unittest.IsolatedAsyncioTestCase):
         await mlf.fit(split_date_delta="48h", perform_backtest=False)
         df_pred_optim = await mlf.tune(debug=True, split_date_delta="48h")
         self.assertIsInstance(df_pred_optim, pd.DataFrame)
+
+
+# A saved model that the installed skforecast cannot load. A pickle names the modules of
+# its classes, so a model fitted before an upgrade of skforecast that moved them (0.14,
+# 0.23) fails to unpickle: the action logs what to do and ends, as for a missing model.
+
+OTHER_SKFORECAST_PICKLES = [
+    pytest.param(b"cskforecast.preprocessing.preprocessing\nQuantileBinner\n.", id="moved_module"),
+    pytest.param(b"cskforecast.recursive\nForecasterAutoreg\n.", id="removed_class"),
+]
+
+
+def _input_with_a_model_of_another_skforecast(tmp_path, payload: bytes) -> dict:
+    """house_mlf.pkl, signed by this EMHASS, with a pickle that names something the
+    installed skforecast does not have."""
+    conf = {"data_path": tmp_path, "private_path": tmp_path}
+    tag = state_files._tag(state_files.signing_key(conf), state_files.KIND_MLFORECASTER, payload)
+    (tmp_path / "house_mlf.pkl").write_bytes(payload + state_files._TRAILER_MAGIC + tag)
+    return {
+        "params": {"passed_data": {"model_type": "house"}},
+        "emhass_conf": conf,
+        "df_input_data": pd.DataFrame(),
+    }
+
+
+def _assert_refit_was_asked(caplog):
+    assert "house_mlf.pkl was saved with another version of skforecast" in caplog.text
+    assert "Run forecast-model-fit to fit it again" in caplog.text
+
+
+@pytest.mark.parametrize("payload", OTHER_SKFORECAST_PICKLES)
+def test_predict_with_a_model_of_another_skforecast_asks_for_a_refit(tmp_path, caplog, payload):
+    inp = _input_with_a_model_of_another_skforecast(tmp_path, payload)
+    log = logging.getLogger("mlf_other_skforecast_test")
+    with caplog.at_level(logging.ERROR):
+        assert asyncio.run(command_line.forecast_model_predict(inp, log)) is None
+    _assert_refit_was_asked(caplog)
+
+
+@pytest.mark.parametrize("payload", OTHER_SKFORECAST_PICKLES)
+def test_tune_with_a_model_of_another_skforecast_asks_for_a_refit(tmp_path, caplog, payload):
+    inp = _input_with_a_model_of_another_skforecast(tmp_path, payload)
+    log = logging.getLogger("mlf_other_skforecast_test")
+    with caplog.at_level(logging.ERROR):
+        assert asyncio.run(command_line.forecast_model_tune(inp, log)) == (None, None)
+    _assert_refit_was_asked(caplog)
+
+
+@pytest.mark.parametrize("payload", OTHER_SKFORECAST_PICKLES)
+def test_the_load_forecast_with_a_model_of_another_skforecast_asks_for_a_refit(
+    tmp_path, caplog, payload
+):
+    inp = _input_with_a_model_of_another_skforecast(tmp_path, payload)
+    fake = types.SimpleNamespace(
+        emhass_conf=inp["emhass_conf"],
+        logger=logging.getLogger("mlf_other_skforecast_test"),
+        params=inp["params"],
+    )
+    with caplog.at_level(logging.ERROR):
+        assert asyncio.run(Forecast._load_mlf_model(fake, None, False)) is False
+    _assert_refit_was_asked(caplog)
 
 
 if __name__ == "__main__":
