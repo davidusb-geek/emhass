@@ -30,6 +30,10 @@ The minimum number of `historic_days_to_retrieve` is hard coded to 9 by default.
 
 - `sklearn_model`: the `scikit-learn` model that will be used. These options are possible: `LinearRegression`, `RidgeRegression`, `LassoRegression`, `ElasticNet`, `KNeighborsRegressor`, `DecisionTreeRegressor`, `SVR`, `RandomForestRegressor`, `ExtraTreesRegressor`, `GradientBoostingRegressor`, `AdaBoostRegressor`, `MLPRegressor`.
 
+```{note}
+`LinearRegression` is a good first choice. In a day-ahead test on the year of load data that ships with EMHASS (`data/long_train_data.pkl`, 60 days of history) none of these models was more accurate, it fits in a fraction of a second and it has nothing to tune.
+```
+
 - `num_lags`: the number of auto-regression lags to consider. A good starting point is to fix this at one day. For example, if your time step is 30 minutes, then fix this to 48, if the time step is 1 hour fix this to 24 and so on.
 
 - `split_date_delta`: the delta from now to `split_date_delta` that will be used as the test period to evaluate the model.
@@ -107,7 +111,7 @@ All four metrics are also printed to the log at INFO level after the backtest co
 
 ## Adding weather covariates
 
-By default the forecaster only uses calendar features derived from the timestamps (hour, day of week, month, etc.). For loads that are weather-dependent — a heat pump being the canonical example — you can additionally feed the model selected weather columns as *exogenous* inputs. Because the weather forecast is known over the optimization horizon, these are valid "future known covariates" for the recursive model, exactly like the calendar features.
+By default the forecaster only uses calendar features derived from the timestamps (time of the day and day of the week). For loads that are weather-dependent — a heat pump being the canonical example — you can additionally feed the model selected weather columns as *exogenous* inputs. Because the weather forecast is known over the optimization horizon, these are valid "future known covariates" for the recursive model, exactly like the calendar features.
 
 This is opt-in and backward-compatible: leave `mlforecaster_weather_features` empty (the default) and the model behaves exactly as before.
 
@@ -274,7 +278,9 @@ I will borrow this image from the `skforecast` [documentation](https://skforecas
 
 ![](https://skforecast.org/0.11.0/img/diagram-recursive-mutistep-forecasting.png) 
 
-With this type of model what we do in EMHASS is to create new features based on the timestamps of the data retrieved from Home Assistant. We create new features based on the day, the hour of the day, the day of the week, and the month of the year, among others. 
+With this type of model what we do in EMHASS is to create new features based on the timestamps of the data retrieved from Home Assistant. We create the time of the day and the day of the week as sine and cosine pairs, so that 23:30 and 00:00 (or Sunday and Monday) are neighbours for the model, plus a weekend flag. For `KNeighborsRegressor`, `SVR` and `MLPRegressor` the load, its lags and these features are also standardized, because these models need all their inputs on the same scale.
+
+A model saved by an earlier version, fitted with the integer date features (year, month, day, hour...), keeps working as it is. Fit it again to get the new features.
 
 What is interesting is that these added features are based on the timestamps, they are always known in advance and useful for generating forecasts. These are the so-called future known covariates.
 
