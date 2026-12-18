@@ -159,6 +159,7 @@ def _per_load_keys() -> set[str]:
 
     return set(DEF_LOAD_ARRAY_PARAMS) | {
         "minimum_power_of_deferrable_loads",
+        "overhead_power_of_deferrable_loads",
         "cost_forecast_per_deferrable_load",
         "is_electric_load",
         "def_load_config",
