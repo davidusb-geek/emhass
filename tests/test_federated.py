@@ -454,6 +454,143 @@ def test_two_groups_on_the_same_loads_across_participants_fall_back_by_name():
     assert any(reason in str(c) for c in warning.call_args_list)
 
 
+def _one_cheap_slot(hours, nominal=(2000, 1000), **options):
+    """A day with no PV and one cheap slot (step 20), two semi-continuous loads
+    of `nominal` W for `hours`, and a 2.5 kW budget on both (#1398): the cheap
+    slot can take both loads' energy, not both at their ON level.
+    Returns (default plan, plan with `options`)."""
+    rh, oc, pc, data, pv, load, buy, sell = _site()
+    buy = np.full(len(data), 0.40)
+    buy[20] = 0.05
+    data = data.assign(unit_load_cost=buy)
+    oc = dict(
+        oc,
+        set_use_battery=False,
+        nominal_power_of_deferrable_loads=list(nominal),
+        operating_hours_of_each_deferrable_load=hours,
+        treat_deferrable_load_as_semi_cont=[True, True],
+        set_deferrable_load_single_constant=[False, False],
+        deferrable_load_groups=[{"names": ["deferrable0", "deferrable1"], "max_power": 2500}],
+    )
+    site = (rh, oc, pc, data, pv * 0, np.full(len(data), 300.0), buy, np.zeros(len(data)))
+    return _plan(*site)[1], _plan(*site, **options)[1]
+
+
+def _on_level_peak(res, nominal=(2000, 1000)):
+    """The two loads' highest total with each counted at its ON level whenever it runs (W)."""
+    on = sum(np.where(res[f"P_deferrable{k}"] > 1e-3, w, 0.0) for k, w in enumerate(nominal))
+    return float(np.max(on))
+
+
+@pytest.mark.parametrize(
+    "hours, nominal",
+    [([0.25, 0.5], (2000, 1000)), ([0.5, 0.25], (1000, 2000))],
+    ids=["remainder_on_load0", "remainder_on_load1"],
+)
+def test_a_remainder_step_counts_at_its_on_level_in_a_group_across_participants(hours, nominal):
+    """#1398: half an hour of 2 kW is a remainder step averaging 1 kW, which
+    fits the 2.5 kW budget beside the 1 kW load on average but draws 3 kW
+    while it runs. The default solver counts it at its ON level, so the
+    coordinator does too: its plan would put both in the cheap slot, so the
+    default solver plans, exactly its own plan, and the reason says why."""
+    reason = "exceeds the max_power of deferrable_load_groups ['deferrable0', 'deferrable1'] by "
+    with mock.patch.object(logger, "error") as error:
+        milp, res = _one_cheap_slot(hours, nominal, optimization_backend="dantzig_wolfe")
+    assert _on_level_peak(milp, nominal) <= 2500
+    assert _on_level_peak(res, nominal) <= 2500
+    _fell_back(res, milp, reason)
+    error.assert_not_called()
+
+
+def test_whole_steps_and_a_budget_inside_one_participant_keep_the_coordinators_plan():
+    """The same loads with whole steps (ON level = step average), or with the
+    remainder inside one participant (its own model holds the ON level): the
+    coordinator plans, within the budget at the ON level."""
+    for hours, options in (
+        ([0.5, 0.5], {}),
+        ([0.25, 0.5], {"site": LOADS}),
+    ):
+        _, res = _one_cheap_slot(hours, optimization_backend="dantzig_wolfe", **options)
+        reason = res["backend_fallback_reason"].iloc[0]
+        assert (res["backend_used"] == "dantzig_wolfe").all(), reason
+        assert _on_level_peak(res) <= 2500
+
+
+def test_the_on_level_check_counts_only_a_remainder_step_that_runs():
+    """_on_level_excess on hand-made plans: a remainder step that runs counts
+    at its ON level, down to the smallest one EMHASS plans, also on a
+    participant's second load, and 2 W over is caught; solver noise on an off
+    step, a load whose remainder is not active this run, and a relaxed solve
+    (as the default solver's relaxed retry) count at plain power, and an
+    excess at plain power (the breach check's) is not counted again."""
+    from types import SimpleNamespace
+
+    from emhass.coordinator.backend import EmhassParticipant, _on_level_excess
+
+    rh, oc, pc, data, pv, load, buy, sell = _site()
+    names = ["deferrable0", "deferrable1"]
+    n = len(data)
+
+    def participants(hours, nominal=(2000, 1000), loads=((0,), (1,))):
+        """A participant per entry of `loads` (semi-continuous loads of `nominal`
+        W for `hours`), each built and solved once."""
+        conf = dict(
+            oc,
+            set_use_battery=False,
+            nominal_power_of_deferrable_loads=list(nominal),
+            operating_hours_of_each_deferrable_load=hours,
+            treat_deferrable_load_as_semi_cont=[True, True],
+            set_deferrable_load_single_constant=[False, False],
+        )
+        opt = Optimization(
+            rh, conf, pc, "unit_load_cost", "unit_prod_price", "profit", emhass_conf, logger
+        )
+        found = [
+            EmhassParticipant(opt, f"p{i}", False, list(ks), data, None, None, {}, buy)
+            for i, ks in enumerate(loads)
+        ]
+        for p in found:
+            p.baseline()
+        return found
+
+    def plan(w0, status="Optimal"):
+        """Load 0 drawing `w0` W in step 20 and load 1 a whole step (1 kW) there."""
+        cols = {}
+        for k, w in enumerate((w0, 1000.0)):
+            p = np.zeros(n)
+            p[20] = w
+            df = pd.DataFrame({"P_deferrable0": p, "optim_status": status}, index=data.index)
+            cols[f"p{k}"] = SimpleNamespace(detail=df)
+        return cols
+
+    remainder = participants([0.25, 0.5])
+    budget = [(names, (0, 1), 2500.0)]
+    assert _on_level_excess(budget, remainder, plan(1000.0)) == (names, pytest.approx(500.0))
+    # the smallest remainder EMHASS plans (1e-5 of a step: 0.02 W average of 2 kW) runs
+    assert _on_level_excess(budget, remainder, plan(0.02)) == (names, pytest.approx(500.0))
+    # 2998 W: 2 W over at the ON level
+    over = _on_level_excess([(names, (0, 1), 2998.0)], remainder, plan(1000.0))
+    assert over == (names, pytest.approx(2.0))
+    # what a binary within 1e-6 of 0 leaves in an off step is not running
+    assert _on_level_excess(budget, remainder, plan(2000.0 * 1e-6)) is None
+    assert _on_level_excess(budget, remainder, plan(1000.0, "Optimal (Relaxed)")) is None
+    # whole steps this run: load 0's remainder is not active, nothing is promoted,
+    # and 3000 W of whole steps against 2990 W is the breach check's, not this one's
+    whole = participants([0.5, 0.5])
+    assert _on_level_excess(budget, whole, plan(1000.0)) is None
+    assert _on_level_excess([(names, (0, 1), 2990.0)], whole, plan(2000.0)) is None
+    # one participant with both loads, the remainder on its second (1 kW full step
+    # on load 0, 1 kW average of 2 kW on load 1)
+    (both,) = participants([0.5, 0.25], (1000, 2000), ((0, 1),))
+    detail = pd.DataFrame(
+        {"P_deferrable0": np.zeros(n), "P_deferrable1": np.zeros(n), "optim_status": "Optimal"},
+        index=data.index,
+    )
+    detail.loc[detail.index[20], ["P_deferrable0", "P_deferrable1"]] = 1000.0
+    shared = {"p0": SimpleNamespace(detail=detail)}
+    assert _on_level_excess(budget, [both], shared) == (names, pytest.approx(500.0))
+
+
 def test_a_battery_member_is_read_by_emhass_parser():
     """_battery_members keeps only the `batteryK` names; a name the parser
     cannot read, or one that is not a string, is left to the group validator."""
