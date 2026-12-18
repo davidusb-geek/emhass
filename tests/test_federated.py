@@ -374,11 +374,12 @@ def test_a_load_group_feature_the_coordinator_cannot_plan_falls_back(group, reas
     assert any(reason in str(c) for c in warning.call_args_list)
 
 
-def test_a_remote_named_like_a_load_in_a_load_group_falls_back():
+def test_a_remote_named_like_a_load_in_a_load_group_plans_as_before():
     """A remote whose id the group check reads as a load (deferrabledeferrable1
-    as load 1, deferrable1_0 as load 10): the default solver holds that load,
-    the coordinator would hold the remote, so the plan falls back by name
-    instead of failing or checking the wrong load at its ON level."""
+    as load 1, deferrable1_0 as load 10) in a group across participants: the
+    coordinator holds the group's max_power as a limit, as before, and gives it
+    no ON-level budget, so it neither fails on the id nor checks the wrong load.
+    A plain group next to it keeps its budget."""
     from emhass.coordinator.backend import _site as layout_of
 
     rid = "deferrabledeferrable1"
@@ -386,24 +387,30 @@ def test_a_remote_named_like_a_load_in_a_load_group_falls_back():
     site = [{"id": rid, "parent": "grid", "solver": {"url": "https://g.lan/p"}}]
     rh, oc, pc, data, pv, load, buy, sell = _site()
     oc = dict(oc, deferrable_load_groups=[group], site=site)
-    reason = f"deferrable_load_groups ['deferrable0', '{rid}']: a remote member ['{rid}']"
-    _, milp = _plan(rh, oc, pc, data, pv, load, buy, sell)
     with mock.patch.object(logger, "error") as error:
         _, res = _plan(rh, oc, pc, data, pv, load, buy, sell, optimization_backend="dantzig_wolfe")
-    status = res.pop(f"fed_remote_status_{rid}")
-    assert status.str.startswith("declined: not asked").all()
-    _fell_back(res, milp, reason)
+    assert (res["backend_used"] == "dantzig_wolfe").all(), res["backend_fallback_reason"].iloc[0]
+    assert (res["backend_fallback_reason"] == "").all()
+    assert res[f"fed_remote_status_{rid}"].str.startswith("planned without").all()
     error.assert_not_called()
+    layout, why = layout_of(oc, {}, ["battery", "deferrable0", "deferrable1"])
+    assert why is None
+    assert [(s.name, s.max_import_kw) for s in layout.set_limits] == [(f"deferrable0+{rid}", 4.0)]
+    assert layout.load_budgets == ()
 
     rid = "deferrable1_0"
     devices = [f"deferrable{k}" for k in range(11)]
     oc = {
-        "deferrable_load_groups": [{"names": ["deferrable0", rid], "max_power": 2500}],
+        "deferrable_load_groups": [
+            {"names": ["deferrable0", rid], "max_power": 2500},
+            {"names": ["deferrable0", "deferrable2"], "max_power": 2500},
+        ],
         "site": [{"id": rid, "parent": "grid", "solver": {"url": "https://g.lan/p"}}],
     }
     layout, why = layout_of(oc, {}, devices)
-    assert why == f"deferrable_load_groups ['deferrable0', '{rid}']: a remote member ['{rid}']"
-    assert layout.load_budgets == ()
+    assert why is None
+    assert [s.name for s in layout.set_limits] == [f"deferrable0+{rid}", "deferrable0+deferrable2"]
+    assert layout.load_budgets == ((["deferrable0", "deferrable2"], (0, 2), 2500.0),)
 
 
 def test_a_one_entry_load_group_list_plans_as_the_number_does():
