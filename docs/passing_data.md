@@ -924,6 +924,12 @@ refused when configured, whether or not they would change this plan. A shortened
 request is also refused with `entity_save`, `publish_prefix`, or `continual_publish`
 (saved or runtime). Omitting the option does not impose these restrictions on ordinary
 MPC.
+Battery self-discharge (`battery_self_discharge_power`) and the deferrable ON-state
+overhead (`overhead_power_of_deferrable_loads`) are accepted: each step is metered for its
+own duration, so the shortened first step drains and meters proportionally less.
+`deferrable_power_change_cost` penalises changes in power rather than energy, so the
+shortened step does not alter it.
+
 See [plan output](plan_output_schema.md) for the optional metadata and
 [publishing](publish_data.md) for timing. The web UI energy totals weight each row by
 its `step_duration_seconds` when that column is present.

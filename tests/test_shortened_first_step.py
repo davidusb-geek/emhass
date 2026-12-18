@@ -451,6 +451,9 @@ def test_self_discharge_drains_each_step_for_its_own_duration(first_step):
     unserved = opt.vars["battery_self_discharge_unserved"][0].value
     expected = 600 * res["step_duration_seconds"].to_numpy() / 3600
     np.testing.assert_allclose(unserved, expected, atol=1e-4)
+    # Nothing was served, so the reported SOC stays at zero: the reconstruction weights
+    # the requested drain by the same step durations as the model.
+    np.testing.assert_allclose(res["SOC_opt"], 0.0, atol=1e-8)
 
 
 def test_on_state_overhead_is_metered_but_not_counted_toward_the_target(first_step):
