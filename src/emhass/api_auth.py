@@ -279,18 +279,60 @@ def _refuse_example(token: str | None, where: str) -> None:
         )
 
 
+_MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
+def _count_key(node: yaml.MappingNode, name: str, memo: dict[int, int], active: set[int]) -> int:
+    """Times ``name`` is a key of ``node``, counting the keys ``<<`` brings in.
+
+    A merge that leads back to a mapping still being counted is a cycle and is
+    refused, so a cached count never depends on the path that reached it.
+    """
+    ident = id(node)
+    if ident in active:
+        raise ApiTokenError("merge keys in the secrets file refer back to themselves")
+    if ident in memo:
+        return memo[ident]
+    active.add(ident)
+    total = 0
+    for key, value in node.value:
+        if not isinstance(key, yaml.ScalarNode):
+            continue
+        if key.tag == _MERGE_TAG:
+            if isinstance(value, yaml.MappingNode):
+                merged = [value]
+            elif isinstance(value, yaml.SequenceNode):
+                merged = [v for v in value.value if isinstance(v, yaml.MappingNode)]
+            else:
+                merged = []
+            for item in merged:
+                total += _count_key(item, name, memo, active)
+        elif key.value == name:
+            total += 1
+    active.discard(ident)
+    memo[ident] = total
+    return total
+
+
 def _top_level_key_count(content: str, name: str) -> int:
     """How many times ``name`` is a key of the top-level YAML mapping in
-    ``content``, counting the keys that ``<<`` merge keys bring in."""
+    ``content``, counting the keys that ``<<`` merge keys bring in.
+
+    Counted from the node graph, not ``flatten_mapping()``, whose de-duplication
+    changed in PyYAML 6.0.5. A cyclic or absurdly deep merge raises
+    ``ApiTokenError``, so the server fails closed.
+    """
     loader = yaml.SafeLoader(content)
     try:
         node = loader.get_single_node()
         if not isinstance(node, yaml.MappingNode):
             return 0
-        loader.flatten_mapping(node)
+        try:
+            return _count_key(node, name, {}, set())
+        except RecursionError:
+            raise ApiTokenError("merge keys in the secrets file are nested too deeply") from None
     finally:
         loader.dispose()
-    return sum(1 for key, _ in node.value if isinstance(key, yaml.ScalarNode) and key.value == name)
 
 
 def read_api_token(
