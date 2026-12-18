@@ -819,6 +819,25 @@ class TestFailClosed(AuthTestBase):
         path = self.write_secrets(f'base: &base {{emhass_api_token: "{TOKEN}"}}\n<<: *base\n')
         self.assertEqual(api_auth.read_api_token(path, None, {}), TOKEN)
 
+    def test_cyclic_merge_keys_fail_closed(self):
+        for text in (
+            'r: &a\n  emhass_api_token: ""\n  <<: {<<: *a}\n<<: *a\n',
+            'r: &a\n  <<: [{<<: *a}, {emhass_api_token: ""}]\n<<: *a\n',
+            'r: &a\n  <<: [{emhass_api_token: ""}, {<<: *a}]\n<<: *a\n',
+        ):
+            with self.subTest(text=text):
+                path = self.write_secrets(text)
+                with self.assertRaises(api_auth.ApiTokenError):
+                    api_auth.read_api_token(path, None, {})
+
+    def test_merge_key_count_ignores_alias_order(self):
+        real = 'real: &real {emhass_api_token: "secret-value-0123456"}\n'
+        empty = 'empty: &empty {emhass_api_token: ""}\n'
+        for merge in ("<<: [*real, *empty]\n", "<<: [*empty, *real]\n"):
+            with self.subTest(merge=merge):
+                count = api_auth._top_level_key_count(real + empty + merge, api_auth.SETTING_NAME)
+                self.assertEqual(count, 2)
+
     def test_value_that_cannot_be_converted_is_not_quoted(self):
         for tag in ("!!bool", "!!int", "!!float"):
             with self.subTest(tag=tag):
