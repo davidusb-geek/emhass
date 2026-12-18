@@ -144,6 +144,7 @@ plant_conf,pv_plant_inverter_index,pv_plant_inverter_index
 plant_conf,num_batteries,number_of_batteries
 plant_conf,Pd_max,battery_discharge_power_max
 plant_conf,Pc_max,battery_charge_power_max
+plant_conf,,battery_self_discharge_power
 plant_conf,eta_disch,battery_discharge_efficiency
 plant_conf,eta_ch,battery_charge_efficiency
 plant_conf,Enom,battery_nominal_energy_capacity
