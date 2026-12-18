@@ -3944,6 +3944,9 @@ async def forecast_model_predict(
             except state_files.UntrustedPickle as exc:
                 logger.error("%s. Run forecast-model-fit to fit it again", exc)
                 return
+            except (ImportError, AttributeError) as exc:
+                logger.error(MLForecaster.OTHER_VERSION_TEXT, filename, exc)
+                return
             logger.debug("loaded saved model from " + str(filename_path))
         else:
             logger.error(
@@ -4042,6 +4045,9 @@ async def forecast_model_tune(
                 )
             except state_files.UntrustedPickle as exc:
                 logger.error("%s. Run forecast-model-fit to fit it again", exc)
+                return None, None
+            except (ImportError, AttributeError) as exc:
+                logger.error(MLForecaster.OTHER_VERSION_TEXT, filename, exc)
                 return None, None
             logger.debug("loaded saved model from " + str(filename_path))
         else:
