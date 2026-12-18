@@ -198,7 +198,9 @@ def _read_history(emhass_conf, rh_conf) -> bool:
             logger,
         )
         try:
-            days = pd.date_range(end=pd.Timestamp.now(tz="UTC").floor("D"), periods=1, freq="D")
+            # Use a complete day so VictoriaMetrics can query a full step at UTC midnight.
+            day = pd.Timestamp.now(tz="UTC").floor("D") - pd.Timedelta(days=1)
+            days = pd.date_range(end=day, periods=1, freq="D")
             return await rh.get_data(days, ["sensor.power_load_no_var_loads"])
         finally:
             await rh.close()
