@@ -136,6 +136,7 @@ def test_the_shipped_example_loads_are_replaced_without_a_warning(tmp_path, capl
     caplog.set_level(logging.WARNING)
     optim_conf = _optim_conf_from(_write(tmp_path, {"heat_topology": TOPOLOGY}))
     assert optim_conf["number_of_deferrable_loads"] == 1
+    assert optim_conf["deferrable_power_change_cost"] == [0.0]
     assert _replace_warnings(caplog) == []
 
 
@@ -184,9 +185,11 @@ def test_extend_mode_keeps_the_loads_without_a_warning(tmp_path, caplog):
                 "number_of_deferrable_loads": 3,
                 "nominal_power_of_deferrable_loads": [1550, 520, 2250],
                 "operating_hours_of_each_deferrable_load": [0, 2, 1],
+                "deferrable_power_change_cost": [0.2, 0.3, 0.4],
                 "heat_topology": {**TOPOLOGY, "extend_deferrable_loads": True},
             },
         )
     )
     assert optim_conf["number_of_deferrable_loads"] == 4
+    assert optim_conf["deferrable_power_change_cost"] == [0.2, 0.3, 0.4, 0.0]
     assert _replace_warnings(caplog) == []

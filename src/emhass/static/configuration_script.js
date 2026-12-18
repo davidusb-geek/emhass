@@ -56,6 +56,7 @@ const DEFERRABLE_ARRAY_PARAMS = [
   "treat_deferrable_load_as_semi_cont",
   "set_deferrable_load_single_constant",
   "set_deferrable_startup_penalty",
+  "deferrable_power_change_cost",
   "deferrable_load_max_cost",
   "set_deferrable_max_startups",
   "def_minimum_on_time",

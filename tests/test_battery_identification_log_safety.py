@@ -70,18 +70,96 @@ class TestBatteryIdentificationLogSafety(unittest.IsolatedAsyncioTestCase):
             "(one-way 0.975) vs configured one-way 0.975.\n",
         )
 
-    def test_normal_recommendation_exact_log_contract(self):
+    def test_matching_recommendation_says_no_change_needed(self):
+        command_line._log_battery_identification_recommendation(
+            self.logger, self.payload, self.plant_conf
+        )
+        self.assertEqual(
+            self.stream.getvalue(),
+            "Battery identification recommendation: no change needed, configured "
+            "battery_nominal_energy_capacity (32.24 kWh) and "
+            "battery_charge_efficiency / battery_discharge_efficiency (0.9747) "
+            "already match the identified values.\n",
+        )
+
+    def test_differing_recommendation_exact_log_contract(self):
+        self.payload["capacity_kwh"]["value"] = 30.5
+        self.payload["eta_charge_symmetric"] = 0.98
         command_line._log_battery_identification_recommendation(
             self.logger, self.payload, self.plant_conf
         )
         self.assertEqual(
             self.stream.getvalue(),
             "Battery identification recommendation: consider updating "
-            "battery_nominal_energy_capacity from 32.24 kWh to 32.24 kWh, and "
+            "battery_nominal_energy_capacity from 32.24 kWh to 30.50 kWh, and "
             "battery_charge_efficiency / battery_discharge_efficiency from "
-            "0.9747 to 0.9747 (symmetric sqrt of the identified "
+            "0.9747 to 0.98 (symmetric sqrt of the identified "
             "round-trip efficiency).\n",
         )
+
+    def test_only_efficiency_differs_recommends_efficiency_only(self):
+        self.payload["eta_charge_symmetric"] = 0.98
+        command_line._log_battery_identification_recommendation(
+            self.logger, self.payload, self.plant_conf
+        )
+        self.assertEqual(
+            self.stream.getvalue(),
+            "Battery identification recommendation: battery_nominal_energy_capacity "
+            "(32.24 kWh) already matches the identified value; consider updating "
+            "battery_charge_efficiency / battery_discharge_efficiency from 0.9747 to "
+            "0.98 (symmetric sqrt of the identified round-trip efficiency).\n",
+        )
+
+    def test_only_capacity_differs_recommends_capacity_only(self):
+        self.payload["capacity_kwh"]["value"] = 30.5
+        command_line._log_battery_identification_recommendation(
+            self.logger, self.payload, self.plant_conf
+        )
+        self.assertEqual(
+            self.stream.getvalue(),
+            "Battery identification recommendation: consider updating "
+            "battery_nominal_energy_capacity from 32.24 kWh to 30.50 kWh; "
+            "battery_charge_efficiency / battery_discharge_efficiency (0.9747) "
+            "already match the identified value.\n",
+        )
+
+    def test_discharge_efficiency_mismatch_is_not_a_match(self):
+        self.plant_conf["battery_discharge_efficiency"] = 0.90
+        command_line._log_battery_identification_recommendation(
+            self.logger, self.payload, self.plant_conf
+        )
+        self.assertEqual(
+            self.stream.getvalue(),
+            "Battery identification recommendation: battery_nominal_energy_capacity "
+            "(32.24 kWh) already matches the identified value; consider updating "
+            "battery_charge_efficiency / battery_discharge_efficiency from "
+            "0.9747 (charge) / 0.9 (discharge) to 0.9747 (symmetric sqrt of the "
+            "identified round-trip efficiency).\n",
+        )
+
+    def test_discharge_mismatch_with_capacity_differing_recommends_both(self):
+        self.plant_conf["battery_discharge_efficiency"] = 0.90
+        self.payload["capacity_kwh"]["value"] = 30.5
+        command_line._log_battery_identification_recommendation(
+            self.logger, self.payload, self.plant_conf
+        )
+        self.assertEqual(
+            self.stream.getvalue(),
+            "Battery identification recommendation: consider updating "
+            "battery_nominal_energy_capacity from 32.24 kWh to 30.50 kWh, and "
+            "battery_charge_efficiency / battery_discharge_efficiency from "
+            "0.9747 (charge) / 0.9 (discharge) to 0.9747 (symmetric sqrt of the "
+            "identified round-trip efficiency).\n",
+        )
+
+    def test_boolean_efficiency_is_not_a_match(self):
+        self.plant_conf["battery_charge_efficiency"] = 1.0
+        self.plant_conf["battery_discharge_efficiency"] = 1.0
+        self.payload["eta_charge_symmetric"] = True
+        command_line._log_battery_identification_recommendation(
+            self.logger, self.payload, self.plant_conf
+        )
+        self.assertNotIn("no change needed", self.stream.getvalue())
 
     def test_malformed_numeric_fields_do_not_break_summary_or_recommendation(self):
         for field in ("capacity_kwh", "round_trip_efficiency", "eta_charge_symmetric"):

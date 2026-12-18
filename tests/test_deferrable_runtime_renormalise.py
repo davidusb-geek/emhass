@@ -49,6 +49,7 @@ DEF_ARRAY_NAMES = [
     "set_deferrable_load_single_constant",
     "treat_deferrable_load_as_semi_cont",
     "set_deferrable_startup_penalty",
+    "deferrable_power_change_cost",
     "deferrable_load_max_cost",
     "set_deferrable_max_startups",
     "operating_hours_of_each_deferrable_load",
@@ -154,7 +155,7 @@ def test_short_set_deferrable_load_single_constant_gets_padded_to_final_count():
 
 
 def test_correctly_sized_runtime_arrays_pass_through_unchanged(caplog):
-    """All 9 arrays supplied already sized to the final count: values must be
+    """All arrays supplied already sized to the final count: values must be
     unchanged and no padding/no warning should fire."""
     base = build_params()
     runtimeparams = {
@@ -164,6 +165,7 @@ def test_correctly_sized_runtime_arrays_pass_through_unchanged(caplog):
         "set_deferrable_load_single_constant": [False, True, False],
         "treat_deferrable_load_as_semi_cont": [True, False, True],
         "set_deferrable_startup_penalty": [0.0, 0.1, 0.2],
+        "deferrable_power_change_cost": [0.0, 0.1, 0.2],
         "deferrable_load_max_cost": [0.0, 1.5, 3.0],
         "set_deferrable_max_startups": [0, 2, 4],
         "operating_hours_of_each_deferrable_load": [1, 2, 3],
@@ -553,3 +555,29 @@ def test_runtime_scalar_broadcast_via_legacy_name():
         base,
     )
     assert optim_conf.get("set_deferrable_load_single_constant") == [False, False, False]
+
+
+def test_previous_setpoint_runtime_values_keep_missing_distinct_from_zero():
+    """The previous-power reference is runtime-only and padded with invalid entries."""
+    base = build_params()
+    _, optim_conf, _ = treat_runtime(
+        {"def_previous_power": [1250.0, None], "def_previous_power_valid": [True, False]},
+        base,
+    )
+    assert optim_conf["def_previous_power"] == [1250.0, 0.0]
+    assert optim_conf["def_previous_power_valid"] == [True, False]
+
+    _, omitted, _ = treat_runtime({}, base)
+    assert omitted["def_previous_power"] == [0.0, 0.0]
+    assert omitted["def_previous_power_valid"] == [False, False]
+
+
+def test_previous_setpoint_runtime_rejects_invalid_values():
+    """A malformed prior reading must be rejected instead of becoming a false zero."""
+    base = build_params()
+    try:
+        treat_runtime({"def_previous_power": [-1.0, 0.0]}, base)
+    except utils.RuntimeParamError:
+        pass
+    else:
+        raise AssertionError("negative previous power must be rejected")
