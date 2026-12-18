@@ -433,3 +433,49 @@ def test_energy_analytics_weight_each_row_by_its_duration():
     assert values[labels.index("Grid Import")] == pytest.approx(1.4)
     df.loc[idx[0], "step_duration_seconds"] = float("nan")
     assert utils._step_hours_weights(df) == pytest.approx(5 / 60)
+
+
+def test_self_discharge_drains_each_step_for_its_own_duration(first_step):
+    opt = build_optimization(
+        {"set_use_battery": True, "set_nodischarge_to_grid": False},
+        {
+            "battery_discharge_power_max": 0,
+            "battery_charge_power_max": 0,
+            "battery_self_discharge_power": 600,
+        },
+    )
+    # An empty battery that cannot charge cannot serve any drain, so the unserved
+    # drain equals the requested drain: power times each step's own duration.
+    res = solve(opt, first_step, load=[0] * 6, soc_init=0.0, soc_final=0.0)
+    assert res["optim_status"].iloc[0] == "Optimal"
+    unserved = opt.vars["battery_self_discharge_unserved"][0].value
+    expected = 600 * res["step_duration_seconds"].to_numpy() / 3600
+    np.testing.assert_allclose(unserved, expected, atol=1e-4)
+
+
+def test_on_state_overhead_is_metered_but_not_counted_toward_the_target(first_step):
+    def run(overhead):
+        opt = build_optimization(
+            {
+                "number_of_deferrable_loads": 1,
+                "nominal_power_of_deferrable_loads": [3000],
+                "minimum_power_of_deferrable_loads": [1000],
+                "overhead_power_of_deferrable_loads": [overhead],
+                "treat_deferrable_load_as_semi_cont": [False],
+                "set_deferrable_load_single_constant": [False],
+                "set_deferrable_startup_penalty": [0],
+                "operating_hours_of_each_deferrable_load": [3 / 60],
+                "start_timesteps_of_each_deferrable_load": [0],
+                "end_timesteps_of_each_deferrable_load": [1],
+            }
+        )
+        res = solve(opt, first_step, load=[0] * 6)
+        assert res["optim_status"].iloc[0] == "Optimal"
+        hours = res["step_duration_seconds"].to_numpy() / 3600
+        power = res["P_deferrable0"].to_numpy()
+        return np.dot(power, hours), np.dot(power - overhead * (power > 1e-6), hours)
+
+    # The target is the useful energy: (nominal - overhead) for the requested time.
+    metered, useful = run(300)
+    assert useful == pytest.approx((3000 - 300) * 3 / 60, abs=1e-3)
+    assert metered == pytest.approx(useful + 300 * 4 / 60, abs=1e-3)
