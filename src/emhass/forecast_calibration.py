@@ -190,8 +190,8 @@ async def _build_ml_predict_day(
         # near the boundary still leaves enough non-NaN lags.
         last_window = history_before.iloc[-num_lags * 2 :]
         try:
-            # The fitted forecaster expects the same date-feature exog columns
-            # produced at fit time (utils.add_date_features), over the horizon.
+            # The fitted forecaster expects the same time-feature exog columns
+            # produced at fit time (MLForecaster.add_time_features), over the horizon.
             preds = mlf.forecaster.predict(
                 steps=horizon,
                 last_window=last_window,
@@ -208,8 +208,10 @@ async def _build_ml_predict_day(
 
 
 def _ml_exog(target_dates: pd.DatetimeIndex) -> pd.DataFrame:
-    """Build the date-feature exog frame the fitted forecaster expects."""
-    return utils.add_date_features(pd.DataFrame(index=target_dates))
+    """Build the time-feature exog frame the fitted forecaster expects."""
+    from emhass.machine_learning_forecaster import MLForecaster
+
+    return MLForecaster.add_time_features(pd.DataFrame(index=target_dates))
 
 
 async def compute_forecast_calibration(
