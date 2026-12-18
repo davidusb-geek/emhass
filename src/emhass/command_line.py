@@ -1693,7 +1693,69 @@ def _log_battery_identification_recommendation(
     )
     identified_eta = payload.get("eta_charge_symmetric")
     configured_eta = _batt_conf_val(plant_conf.get("battery_charge_efficiency"), k)
+    configured_discharge_eta = _batt_conf_val(plant_conf.get("battery_discharge_efficiency"), k)
     battery_tag = "" if k is None else f" {k}"
+    identified_cap_num = _battery_id_log_number(identified_cap_kwh)
+    # Compare at the precision the message prints, so "no change" agrees with what is shown.
+    cap_matches = (
+        not np.isnan(identified_cap_num)
+        and f"{configured_cap_kwh:.2f}" == f"{identified_cap_num:.2f}"
+    )
+    eta_matches = False
+    try:
+        # A boolean is not an efficiency; float(True) would read as 1.0.
+        if not any(
+            isinstance(v, bool) for v in (identified_eta, configured_eta, configured_discharge_eta)
+        ):
+            identified_rounded = round(float(identified_eta), 4)
+            eta_matches = (
+                round(float(configured_eta), 4) == identified_rounded
+                and round(float(configured_discharge_eta), 4) == identified_rounded
+            )
+    except (TypeError, ValueError, OverflowError):
+        pass
+    # Show the discharge value too when it differs from the charge value.
+    configured_eta_text = _battery_id_safe_log_value(configured_eta)
+    if configured_discharge_eta is not None:
+        discharge_text = _battery_id_safe_log_value(configured_discharge_eta)
+        if discharge_text != configured_eta_text:
+            configured_eta_text = f"{configured_eta_text} (charge) / {discharge_text} (discharge)"
+    if cap_matches and eta_matches:
+        logger.info(
+            "Battery%s identification recommendation: no change needed, configured "
+            "battery_nominal_energy_capacity (%.2f kWh) and "
+            "battery_charge_efficiency / battery_discharge_efficiency (%s) "
+            "already match the identified values.",
+            battery_tag,
+            configured_cap_kwh,
+            _battery_id_safe_log_value(configured_eta),
+        )
+        return
+    if cap_matches or eta_matches:
+        # Only recommend the setting that differs; report the other as matching.
+        if cap_matches:
+            logger.info(
+                "Battery%s identification recommendation: battery_nominal_energy_capacity "
+                "(%.2f kWh) already matches the identified value; consider updating "
+                "battery_charge_efficiency / battery_discharge_efficiency from %s to %s "
+                "(symmetric sqrt of the identified round-trip efficiency).",
+                battery_tag,
+                configured_cap_kwh,
+                configured_eta_text,
+                _battery_id_safe_log_value(identified_eta),
+            )
+        else:
+            logger.info(
+                "Battery%s identification recommendation: consider updating "
+                "battery_nominal_energy_capacity from %.2f kWh to %.2f kWh; "
+                "battery_charge_efficiency / battery_discharge_efficiency (%s) already "
+                "match the identified value.",
+                battery_tag,
+                configured_cap_kwh,
+                identified_cap_num,
+                _battery_id_safe_log_value(configured_eta),
+            )
+        return
     logger.info(
         "Battery%s identification recommendation: consider updating "
         "battery_nominal_energy_capacity from %.2f kWh to %.2f kWh, and "
@@ -1702,7 +1764,7 @@ def _log_battery_identification_recommendation(
         battery_tag,
         configured_cap_kwh,
         _battery_id_log_number(identified_cap_kwh),
-        _battery_id_safe_log_value(configured_eta),
+        configured_eta_text,
         _battery_id_safe_log_value(identified_eta),
     )
 
