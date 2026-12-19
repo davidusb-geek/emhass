@@ -696,7 +696,9 @@ def _keep_owner_and_mode(dfd: int, name: str, fd: int, keep_owner: bool) -> None
         pass
 
 
-def replace_outside_private(path, content: bytes, keep_owner: bool = True) -> None:
+def replace_outside_private(
+    path, content: bytes, keep_owner: bool = True, before_replace=None
+) -> None:
     """Replace the file ``path``, outside every private folder, with ``content``, whole.
 
     As before, a link at ``path`` is followed once (its target is the file replaced).
@@ -705,7 +707,9 @@ def replace_outside_private(path, content: bytes, keep_owner: bool = True) -> No
     (dev, ino) and those above it are compared, from the descriptor. The temporary file
     is created in that folder through the descriptor (exclusively, never through a
     link) and renamed over the file there, so a folder or link swapped in meanwhile is
-    never written through. POSIX with folder descriptors only (guards_outside_writes)."""
+    never written through. ``before_replace``, when given, is called after the temporary
+    file is written, immediately before the rename; raising from it leaves the file as
+    it was. POSIX with folder descriptors only (guards_outside_writes)."""
     target = os.path.realpath(str(path))
     check_link_target(path, target)
     folder, name = os.path.split(target)
@@ -731,6 +735,8 @@ def replace_outside_private(path, content: bytes, keep_owner: bool = True) -> No
                 _keep_owner_and_mode(dfd, name, fd, keep_owner)
             finally:
                 os.close(fd)
+            if before_replace is not None:
+                before_replace()
             os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
         except BaseException:
             try:

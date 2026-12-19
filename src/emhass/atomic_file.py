@@ -64,10 +64,8 @@ def atomic_write(
     if state_files.guards_outside_writes(path):
         buffer = io.StringIO(newline="")
         write(buffer)
-        if before_replace is not None:
-            before_replace()
         state_files.replace_outside_private(
-            path, buffer.getvalue().encode("utf-8"), keep_owner=False
+            path, buffer.getvalue().encode("utf-8"), keep_owner=False, before_replace=before_replace
         )
         return
     # Replace what a symlink points to, not the link: an in-place rewrite followed it,

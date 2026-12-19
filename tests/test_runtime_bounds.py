@@ -28,7 +28,6 @@ import pandas as pd
 import pytest
 
 from emhass import command_line, utils
-from emhass.atomic_file import atomic_write
 from emhass.pv_bias_calibration import _widen_mask
 
 TEST_ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -3183,36 +3182,43 @@ def test_shortened_plan_expiring_during_private_folder_replace_retries(tmp_path)
     assert not list(tmp_path.glob(".*.tmp"))
 
 
-def test_shortened_plan_expiring_before_outside_private_replace_keeps_previous_results(tmp_path):
-    """POSIX shared layout, outside the private folder: the results are serialised, then the
-    deadline is checked immediately before the single replace, which is not reached."""
+@pytest.mark.skipif(os.name == "nt", reason="POSIX folder descriptors")
+def test_shortened_plan_expiring_during_outside_private_temp_write_keeps_previous_results(
+    tmp_path,
+):
+    """POSIX shared layout, outside the private folder: the clock passes the deadline while the
+    temporary file is written; the check, immediately before the rename, refuses the plan."""
+    import time_machine
+
     from emhass import state_files
 
-    frame = pd.DataFrame({"P_grid": [1.0]}, index=pd.Index(["t"], name="timestamp"))
-    results = tmp_path / "opt_res_latest.csv"
+    effective = datetime(2026, 2, 1, 12, 1, 0, tzinfo=UTC)
+    private = tmp_path / "private"
+    private.mkdir()
+    share = tmp_path / "share"
+    share.mkdir()
+    results = share / "opt_res_latest.csv"
     results.write_text("previous plan")
-    events = []
+    frame = pd.DataFrame({"P_grid": [1.0]}, index=pd.Index(["t"], name="timestamp"))
+    real_write = os.write
+    with time_machine.travel(effective - pd.Timedelta(seconds=10), tick=False) as clock:
 
-    def replace_outside_private(path, content, keep_owner=True):
-        events.append("replace")
+        def slow_write(fd, data):
+            clock.shift(11)  # the clock passes the effective time while writing the file
+            return real_write(fd, data)
 
-    def expired():
-        events.append("check")
-        raise utils.RuntimeParamError("passed before optimization")
-
-    original_to_csv = pd.DataFrame.to_csv
-
-    def to_csv(self, *args, **kwargs):
-        events.append("serialise")
-        return original_to_csv(self, *args, **kwargs)
-
-    with (
-        patch.object(state_files, "writes_without_following", return_value=False),
-        patch.object(state_files, "guards_outside_writes", return_value=True),
-        patch.object(state_files, "replace_outside_private", replace_outside_private),
-        patch.object(pd.DataFrame, "to_csv", to_csv),
-        pytest.raises(utils.RuntimeParamError, match="passed before optimization"),
-    ):
-        atomic_write(results, lambda stream: frame.to_csv(stream), expired)
-    assert events == ["serialise", "check"]  # checked after staging, replace never reached
+        with (
+            patch.object(
+                state_files, "_private_folders", state_files._as_written_and_resolved(private)
+            ),
+            patch.object(state_files.os, "write", slow_write),
+            pytest.raises(utils.RuntimeParamError, match="passed before optimization"),
+        ):
+            command_line._write_results(
+                {"emhass_conf": {"data_path": share}, "params": {}},
+                frame,
+                results.name,
+                effective.isoformat(),
+            )
     assert results.read_text() == "previous plan"
+    assert not list(share.glob(".*.tmp"))
