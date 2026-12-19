@@ -160,7 +160,8 @@ window.onload = async function () {
     );
 
   //held logins and tokens whose server is not confirmed (shown only when there are some)
-  loadServerChanges();
+  //not awaited, so the rest of the start-up does not wait on it; it reports its own failures
+  void loadServerChanges();
 
   const yearEl = document.getElementById("current-year");
   if (yearEl) {
@@ -1411,6 +1412,7 @@ async function saveConfiguration(param_definitions) {
   // else, cant find box or list view
   else {
     errorAlert("There has been an error verifying box or list view");
+    return 0;
   }
 
   //finally, send built config to emhass
@@ -1428,7 +1430,7 @@ async function saveConfiguration(param_definitions) {
     showChangeStatus(response.status, saved ? [] : await readErrorLog(response));
     if (saved) {
       //a saved server change is held until it is confirmed: show it now
-      loadServerChanges();
+      await loadServerChanges();
     }
   } catch (error) {
     //a request that timed out may still have been applied by the server (older Chrome aborts with an
@@ -1508,7 +1510,7 @@ async function ToggleView(param_definitions, list_template, default_reset) {
       break;
     case "list":
       //load box
-      loadConfigurationBoxPage(config);
+      await loadConfigurationBoxPage(config);
       yaml_button.style.display = "block";
       if (filterBar) {
         filterBar.style.display = "none";
@@ -1587,14 +1589,19 @@ async function loadServerChanges() {
   if (!box) {
     return;
   }
-  let state = null;
+  let state;
   try {
     const response = await fetch(`get-config/server-changes`, {
       signal: AbortSignal.timeout?.(REQUEST_TIMEOUT_MS),
     });
-    state = response.ok ? await response.json() : null;
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    state = await response.json();
   } catch (_err) {
-    state = null;
+    //not answered is not "nothing is held": a notice already shown stays, and the box says so
+    markServerChangesUnavailable(box);
+    return;
   }
   box.textContent = "";
   const items = state && Array.isArray(state.items) ? state.items : [];
@@ -1653,6 +1660,20 @@ async function loadServerChanges() {
   box.style.display = "block";
 }
 
+//the request for the held server changes failed: what is shown stays, once, with a line that
+//it may be out of date; the next answer replaces the box
+function markServerChangesUnavailable(box) {
+  const last = box.lastChild;
+  if (!last || last.className !== "server-changes-unavailable") {
+    const note = document.createElement("p");
+    note.className = "server-changes-unavailable";
+    note.textContent =
+      "Held server changes could not be checked just now. Reload the page to check again.";
+    box.appendChild(note);
+  }
+  box.style.display = "block";
+}
+
 //confirm one held server (or rebuild server_pins.json), then show the box again
 async function confirmServer(key, change) {
   try {
@@ -1666,11 +1687,11 @@ async function confirmServer(key, change) {
   } catch (error) {
     showChangeStatus(0, [`Unable to confirm the server: ${error.message}. Reload the page to check.`]);
   }
-  loadServerChanges();
+  await loadServerChanges();
 }
 
 //simple function to write text to the alert box
-async function errorAlert(text) {
+function errorAlert(text) {
   if (
     document.getElementById("alert-text") !== null &&
     document.getElementById("alert") !== null
@@ -1689,21 +1710,26 @@ async function yamlToJson() {
   if (config_box_element == null) {
     errorAlert("Unable to obtain config box");
   } else {
-    const response = await fetch(`get-json`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: config_box_element.value,
-    });
-    let response_status = response.status; //return status
-    if (response_status == 200 || response_status == 201) {
-      showChangeStatus(response_status, {});
-      let blob = await response.blob(); //get data blob
-      config = await new Response(blob).json(); //obtain json from blob
-      config_box_element.value = JSON.stringify(config, null, 2);
-    } else {
-      showChangeStatus(response_status, await response.json());
+    try {
+      const response = await fetch(`get-json`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: config_box_element.value,
+        signal: AbortSignal.timeout?.(REQUEST_TIMEOUT_MS),
+      });
+      let response_status = response.status; //return status
+      if (response_status == 200 || response_status == 201) {
+        showChangeStatus(response_status, {});
+        let blob = await response.blob(); //get data blob
+        config = await new Response(blob).json(); //obtain json from blob
+        config_box_element.value = JSON.stringify(config, null, 2);
+      } else {
+        showChangeStatus(response_status, await readErrorLog(response));
+      }
+    } catch (error) {
+      errorAlert(`Unable to convert the YAML: ${error.message}`);
     }
   }
   return 0;
