@@ -30,7 +30,10 @@ Constraints to keep:
   `superseded` in place of a finished result. In the reproduced sequence the cancelled scan's
   run publishes `superseded`, not a pass. Status writes are not atomic and GitHub offers no
   conditional write, so other interleavings are not ruled out. Recover by commenting
-  `/sonar review` again. Such requests can also add a duplicate reply or one attempt past the cap.
+  `/sonar review` again. Such requests can also add a duplicate reply or one attempt past the cap. The restore step can itself race: an older report that saved a newer run's `running` status can write it back after that run has finished, leaving the check pending until another request. The shared reply is checked against the head read at the start of the report, so a new commit just before the write can leave a reply for the old head until the newer run reports. Both are accepted: a lock would need state outside GitHub.
+- A pull request from a deleted fork is never analysed: a run of a deleted fork has no repository, so nothing ties
+  any run to the pull request. `resolve` answers it as `unavailable` before looking for coverage or queueing, and
+  replaces a queued status. Do not infer attribution from the actor, branch or commit.
 - Writes that create something are never retried after an ambiguous failure (only after HTTP 429).
 - The head branch is never sanitised in part: it is passed on exactly or replaced by `pr-<number>`,
   because Sonar settings text is parsed and branch names are contributor-controlled.

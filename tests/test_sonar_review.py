@@ -93,7 +93,8 @@ class FakeGitHub:
         elif path.startswith("commits/"):
             return self.statuses[(page - 1) * 100 : page * 100]
         elif path.startswith("actions/workflows/"):
-            return {"workflow_runs": self.runs}
+            size = int((re.search(r"per_page=(\d+)", path) or [0, 30])[1])
+            return {"workflow_runs": self.runs[(page - 1) * size : page * size]}
         elif path.endswith("/artifacts?per_page=100"):
             return {"artifacts": self.artifacts}
         else:
@@ -259,6 +260,13 @@ def test_a_confirmed_conflict_is_refused_whether_or_not_tests_ran(coverage):
     assert resolve(api, "comment") is None
     assert api.statuses == []
     assert "conflicts" in api.comments[0]["body"]
+
+
+def test_an_automatic_event_refuses_a_confirmed_conflict_too():
+    api = FakeGitHub()
+    api.pull["mergeable"] = False
+    assert resolve(api) is None
+    assert api.statuses == []
 
 
 def test_unknown_mergeability_is_not_called_a_conflict():
@@ -651,12 +659,46 @@ def test_a_failing_comment_api_neither_blocks_the_scan_nor_hides_the_status():
     assert api.states[-1] == ("success", "passed")
 
 
-def test_a_deleted_fork_is_external_and_can_be_requested():
-    api = FakeGitHub()
+def test_a_deleted_forks_pull_request_is_refused_before_any_coverage_lookup_or_queueing():
+    api = FakeGitHub(coverage="in_progress")  # a run exists and is unfinished: nothing is queued
     api.pull["head"]["repo"] = None
-    api.runs = [api.run(head_repository=None)]
-    assert resolve(api, "comment")["start"] == "true"
+    review.post(api, REPO, HEAD, 7, "waiting", "https://example.test/run/1")  # an earlier queue
+    assert resolve(api, "comment") is None
+    assert api.states[-1] == ("error", "unavailable")
+    assert "fork" in api.comments[0]["body"] and "deleted" in api.comments[0]["body"]
+    assert resolve(api, "comment", run_id=201) is None
+    assert api.states.count(("error", "unavailable")) == 1  # a repeat adds no status
     assert review.find_pull(api, REPO, api.run(head_repository=None)) is None
+
+
+def test_a_run_of_the_same_commit_on_another_branch_is_not_this_pull_requests_run():
+    api = FakeGitHub()
+    api.runs = [api.run(101, head_branch="other-branch"), api.run(100)]  # the newest is not ours
+    assert resolve(api, "comment")["run"] == 100
+
+
+def test_the_refreshed_pull_request_must_still_have_the_triggering_head():
+    api = FakeGitHub()
+    triggering = api.run()
+    original = api.__call__
+
+    def moved(path, **kwargs):
+        found = original(path, **kwargs)
+        if path.startswith(f"repos/{REPO}/pulls?"):  # pushed between the list and the detail read
+            api.pull["head"] = {**api.pull["head"], "sha": "e" * 40}
+        return found
+
+    assert review.find_pull(moved, REPO, triggering) is None
+
+
+def test_a_test_run_beyond_the_first_pages_of_runs_is_found():
+    api = FakeGitHub()
+    others = [
+        api.run(1000 - i, head_repository={"full_name": f"other/{i}", "owner": {"login": "o"}})
+        for i in range(230)
+    ]
+    api.runs = others + [api.run(100)]  # ours is the 231st run: the third page of 100
+    assert resolve(api, "comment")["run"] == 100
 
 
 def test_coverage_that_never_arrives_corrects_a_queued_reply_without_a_new_comment():

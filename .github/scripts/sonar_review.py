@@ -63,11 +63,12 @@ def gh(path, *, fields=None, method=None, raw=False):
     raise AssertionError("unreachable")
 
 
-def pages(api, path):
+def pages(api, path, key=None):
     """Items of a paginated list, at most MAX_PAGES pages; ``complete`` says whether it ended."""
     items = []
     for page in range(1, MAX_PAGES + 1):
         chunk = api(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
+        chunk = chunk[key] if key else chunk
         items += chunk
         if len(chunk) < 100:
             return items, True
@@ -150,24 +151,34 @@ def is_external(pull, repo):
 
 def find_pull(api, repo, run):
     """The open PR whose current head is the head of a finished workflow run, or None if stale."""
-    if run["head_repository"] is None:  # the fork was deleted: `/sonar review` still works
+    if (
+        run["head_repository"] is None
+    ):  # the fork was deleted: such a pull request is never analysed
         return None
     owner = run["head_repository"]["owner"]["login"]
     query = {"state": "open", "base": "master", "head": f"{owner}:{run['head_branch']}"}
     for pull in api(f"repos/{repo}/pulls?{urllib.parse.urlencode(query)}"):
         if pull["head"]["sha"] == run["head_sha"]:
-            return pull
+            detail = api(f"repos/{repo}/pulls/{pull['number']}")  # the list has no `mergeable`
+            return detail if detail["head"]["sha"] == run["head_sha"] else None
     return None
 
 
 def coverage_run(api, repo, pull):
     """The newest unprivileged test run of the PR head, or None."""
-    runs = api(
+    runs, _ = pages(
+        api,
         f"repos/{repo}/actions/workflows/codecov.yaml/runs"
-        f"?event=pull_request&head_sha={pull['head']['sha']}&per_page=20"
-    )["workflow_runs"]
-    source = (pull["head"]["repo"] or {}).get("full_name")
-    mine = [r for r in runs if (r["head_repository"] or {}).get("full_name") == source]
+        f"?event=pull_request&head_sha={pull['head']['sha']}",
+        key="workflow_runs",
+    )
+    source = pull["head"]["repo"]["full_name"]
+    mine = [
+        r
+        for r in runs  # the same commit can be tested for other branches and forks
+        if (r["head_repository"] or {}).get("full_name") == source
+        and r["head_branch"] == pull["head"]["ref"]
+    ]
     return max(mine, key=lambda r: r["id"], default=None)
 
 
@@ -216,6 +227,15 @@ def resolve(api, event_name, payload, *, repo, run_id):
 
     past = history(api, repo, head, pr)
     word, analysed, url = past[0] if past else (None, None, None)
+    if pull["head"]["repo"] is None:  # a deleted fork has no repository to attribute a test run by
+        if word != "unavailable":  # replaces a queued status, which nothing could release
+            post(api, repo, head, pr, "unavailable", here)
+        return answer(
+            "Unavailable: the fork of this pull request was deleted, so no test run can be "
+            "attributed to it and it is not analysed here. A maintainer can use the verification "
+            "procedure in `docs/develop.md` if the contribution is still available and trusted.",
+            update=True,
+        )
     if not manual and pull["draft"] and word != "waiting":
         return None
     if word == "running":
