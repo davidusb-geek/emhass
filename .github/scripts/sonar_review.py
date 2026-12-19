@@ -157,10 +157,19 @@ def find_pull(api, repo, run):
         return None
     owner = run["head_repository"]["owner"]["login"]
     query = {"state": "open", "base": "master", "head": f"{owner}:{run['head_branch']}"}
+
+    def is_run_head(pull):  # the same repository, branch and commit as the triggering run
+        head = pull["head"]
+        return (
+            head["sha"] == run["head_sha"]
+            and head["ref"] == run["head_branch"]
+            and (head["repo"] or {}).get("full_name") == run["head_repository"]["full_name"]
+        )
+
     for pull in api(f"repos/{repo}/pulls?{urllib.parse.urlencode(query)}"):
-        if pull["head"]["sha"] == run["head_sha"]:
+        if is_run_head(pull):
             detail = api(f"repos/{repo}/pulls/{pull['number']}")  # the list has no `mergeable`
-            return detail if detail["head"]["sha"] == run["head_sha"] else None
+            return detail if is_run_head(detail) else None
     return None
 
 
@@ -245,8 +254,11 @@ def resolve(api, event_name, payload, *, repo, run_id):
     run = coverage_run(api, repo, pull)
     mergeable = pull.get("mergeable")  # None while GitHub is still working it out
     if mergeable is False:
+        if word == "waiting":  # a conflict releases no queue: replace its status
+            post(api, repo, head, pr, "unavailable", here)
         return answer(
-            "Refused: the pull request conflicts with `master`. Resolve the conflicts first."
+            "Refused: the pull request conflicts with `master`. Resolve the conflicts first.",
+            update=True,
         )
     if run is None and mergeable is None:
         return answer(
