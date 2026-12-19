@@ -38,8 +38,18 @@ jobs:
           uv run --no-sync coverage report
           uv run --no-sync coverage xml -o coverage.xml
 
+      # Forks and Dependabot get no secrets here, so `SonarQube PR` analyses them from this artifact.
+      - name: Keep coverage for Sonar analysis
+        if: github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork || github.event.pull_request.user.login == 'dependabot[bot]')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sonar-coverage
+          path: coverage.xml
+          if-no-files-found: error
+          overwrite: true
+
       - name: Upload coverage reports to Codecov
-        if: github.event.pull_request.head.repo.fork == false
+        if: github.event.pull_request.head.repo.fork == false && github.event.pull_request.user.login != 'dependabot[bot]'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -48,7 +58,7 @@ jobs:
           verbose: true
 
       - name: SonarQube Scan
-        if: github.event.pull_request.head.repo.fork == false
+        if: github.event.pull_request.head.repo.fork == false && github.event.pull_request.user.login != 'dependabot[bot]'
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
