@@ -389,8 +389,8 @@ class TestForecast(unittest.IsolatedAsyncioTestCase):
         lat = self.retrieve_hass_conf["Latitude"]
         lon = self.retrieve_hass_conf["Longitude"]
         # The default 3-day horizon is requested; the query mirrors the production request.
-        # The test server records the URL decoded, so the time zone is written unencoded here
-        # (the production request percent-encodes it).
+        # The time zone is written unencoded: yarl keeps "/" literal in a query string, so the
+        # request goes out, and is recorded by the test server, with "Europe/Paris" either way.
         get_url = (
             "https://api.open-meteo.com/v1/forecast?"
             + "latitude="
