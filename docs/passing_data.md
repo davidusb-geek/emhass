@@ -901,8 +901,9 @@ A run that does not succeed never becomes the current plan:
 * A refused request, late ones included, returns HTTP 400 and leaves the previous results
   and plan in place; `publish-data` still publishes that previous plan. `/api/v1/last-run`
   does not record the refusal, so check the response status.
-* An `Infeasible` solve replaces the results file: `publish-data` then publishes nothing and
-  Home Assistant keeps the last values.
+* An `Infeasible` solve, or a time-out without a verified feasible plan (`User_Limit`), that finishes
+  before the effective instant is a result, not a refusal: it replaces the results file with its
+  status only, `publish-data` then publishes nothing and Home Assistant keeps the last values.
 
 A requirement or window counted in steps (see [Step indices and other positional inputs](#step-indices-and-other-positional-inputs)) still means full native steps of energy:
 `operating_timesteps_of_each_deferrable_load: [2]` on a 5 minute grid asks for 10
