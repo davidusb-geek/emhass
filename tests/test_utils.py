@@ -285,8 +285,8 @@ class TestUtils(unittest.IsolatedAsyncioTestCase):
                     ),
                     return_exceptions=True,
                 )
-                if isinstance(outcome[0], dict):
-                    self.assertNotEqual(outcome[0]["optim_conf"]["number_of_deferrable_loads"], 2)
+                # it is refused, not read as 2 or any other whole number
+                self.assertIsInstance(outcome[0], TypeError)
 
     def test_get_forecast_start_rejects_unknown_method(self):
         with self.assertRaises(ValueError):
