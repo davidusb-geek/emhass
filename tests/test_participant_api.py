@@ -1344,6 +1344,9 @@ def test_the_battery_charge_is_read_in_percent(state, unit, expected):
         ("http://ha:8123/", False, "http://ha:8123/api/states/sensor.soc"),
         ("http://supervisor/core/api", False, "http://supervisor/core/api/states/sensor.soc"),
         ("https://ha.local", True, "https://ha.local/api/states/sensor.soc"),
+        # only a real true turns verification off, not text such as "false"
+        ("https://ha.local", "false", "https://ha.local/api/states/sensor.soc"),
+        ("https://ha.local", "true", "https://ha.local/api/states/sensor.soc"),
     ],
 )
 def test_the_battery_charge_is_asked_where_home_assistant_answers(base, no_verify, expected):
@@ -1371,7 +1374,7 @@ def test_the_battery_charge_is_asked_where_home_assistant_answers(base, no_verif
         assert participant_api.soc_now(conf, logger) == pytest.approx(0.55)
     assert opened.call_args.args[0].full_url == expected
     # the handler's own default context verifies; ssl_no_verify's does not
-    assert len(contexts) == 1 and (contexts[0].verify_mode == ssl.CERT_NONE) == no_verify
+    assert len(contexts) == 1 and (contexts[0].verify_mode == ssl.CERT_NONE) == (no_verify is True)
 
 
 @pytest.mark.parametrize(
