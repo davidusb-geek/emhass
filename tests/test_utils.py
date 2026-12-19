@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 
+import asyncio
 import json
 import logging
 import os
@@ -239,6 +240,53 @@ class TestUtils(unittest.IsolatedAsyncioTestCase):
                 logger,
                 emhass_conf,
             )
+
+    async def test_a_hand_written_load_count_is_the_whole_number_it_stands_for(self):
+        """ "2" or 2.0 in a config.json is the integer 2 in the prepared params and in the
+        parameters a run uses; a count that is not a whole number is not truncated to one."""
+        config = await utils.build_config(emhass_conf, logger, emhass_conf["defaults_path"])
+        _, secrets = await utils.build_secrets(emhass_conf, logger, no_response=True)
+        secrets["Altitude"] = 8000.0
+        for written in (2, 2.0, "2", "2.0"):
+            with self.subTest(written=written):
+                params = await utils.build_params(
+                    emhass_conf, secrets, {**config, "number_of_deferrable_loads": written}, logger
+                )
+                params_json = orjson.dumps(params).decode()
+                self.assertIs(type(params["optim_conf"]["number_of_deferrable_loads"]), int)
+                self.assertEqual(params["optim_conf"]["number_of_deferrable_loads"], 2)
+                self.assertEqual(len(params["optim_conf"]["nominal_power_of_deferrable_loads"]), 2)
+                parsed = utils.get_yaml_parse(params, logger)
+                _, retrieve_hass_conf, optim_conf, plant_conf = (None, *parsed)
+                run_params, *_ = await utils.treat_runtimeparams(
+                    "{}",
+                    params_json,
+                    retrieve_hass_conf,
+                    optim_conf,
+                    plant_conf,
+                    "dayahead-optim",
+                    logger,
+                    emhass_conf,
+                )
+                run = orjson.loads(run_params)
+                self.assertEqual(run["optim_conf"]["number_of_deferrable_loads"], 2)
+        # a count that is not a whole number is not made whole, whatever then happens to it
+        for fractional in (2.5, "2.5"):
+            with self.subTest(fractional=fractional):
+                self.assertEqual(
+                    utils.bounded_value_forms({"number_of_deferrable_loads": fractional}), {}
+                )
+                outcome = await asyncio.gather(
+                    utils.build_params(
+                        emhass_conf,
+                        secrets,
+                        {**config, "number_of_deferrable_loads": fractional},
+                        logger,
+                    ),
+                    return_exceptions=True,
+                )
+                if isinstance(outcome[0], dict):
+                    self.assertNotEqual(outcome[0]["optim_conf"]["number_of_deferrable_loads"], 2)
 
     def test_get_forecast_start_rejects_unknown_method(self):
         with self.assertRaises(ValueError):

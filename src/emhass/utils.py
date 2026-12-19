@@ -7694,7 +7694,7 @@ async def build_config(
     defaults_path: str,
     config_path: str | None = None,
     legacy_config_path: str | None = None,
-) -> dict:
+) -> dict | bool:
     """
     Retrieve parameters from configuration files.
     priority order (low - high) = defaults_path, config_path legacy_config_path
@@ -7757,7 +7757,7 @@ async def build_legacy_config_params(
     emhass_conf: dict[str, pathlib.Path],
     legacy_config: dict[str, str],
     logger: logging.Logger,
-) -> dict[str, str]:
+) -> dict[str, str] | bool:
     """
     Build a config dictionary with legacy config_emhass.yaml file.
     Uses the associations file to convert parameter naming conventions (to config.json/config_defaults.json).
@@ -8689,6 +8689,13 @@ async def build_params(
     # Call function to check parameter lists that require the same length as deferrable loads
     # If not, set defaults it fill in gaps
     if params["optim_conf"].get("number_of_deferrable_loads", None) is not None:
+        # "2" or 2.0, as a hand-written config.json can hold it, is the whole number 2 for
+        # the arrays below and for every run after; a value that is not one is left as it is
+        params["optim_conf"].update(
+            bounded_value_forms(
+                {"number_of_deferrable_loads": params["optim_conf"]["number_of_deferrable_loads"]}
+            )
+        )
         num_def_loads = params["optim_conf"]["number_of_deferrable_loads"]
         # Looped over DEF_LOAD_ARRAY_PARAMS (name -> default) instead of one
         # call per array (#1040) - same defaults and call signature per entry.

@@ -245,7 +245,7 @@ def _dns_names(host: str) -> set[str]:
             for encode in _ENCODERS:
                 try:
                     names.add(encode(text).decode("ascii").lower())
-                except (UnicodeError, ValueError):
+                except ValueError:  # UnicodeError is one
                     pass  # no client can use this name either
     return {name.rstrip(".") for name in names}
 

@@ -1361,7 +1361,7 @@ class RetrieveHass:
         hold_unchanged_tail: bool = False,
         record_staleness: bool = False,
         keep_websocket_gaps: bool = False,
-    ) -> None:
+    ) -> bool:
         r"""
         Retrieve the actual data from hass.
 
@@ -1517,7 +1517,7 @@ class RetrieveHass:
         var: str,
         day: pd.Timestamp,
         is_first_day: bool,
-    ) -> list | bool:
+    ) -> list | bool | None:
         """Helper to execute the HTTP request and return the raw JSON list."""
         try:
             async with session.get(
@@ -2174,7 +2174,7 @@ class RetrieveHass:
         keep_partial_days: bool = False,
         hold_unchanged_tail: bool = False,
         record_staleness: bool = False,
-    ) -> None:
+    ) -> bool:
         """Internal method to handle REST API data retrieval."""
         self.logger.info("Retrieve hass get data method initiated...")
         # The history requests go to test_url when one is given, and the live-state check

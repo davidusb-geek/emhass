@@ -2814,7 +2814,7 @@ async def _set_input_data_dict(
     get_data_from_file: bool | None,
     dry_run: bool,
     opened: list,
-) -> dict:
+) -> dict | bool:
     """set_input_data_dict's work. Each RetrieveHass it creates goes in ``opened``."""
     stage_times = {}
     logger.info("Setting up needed data")
