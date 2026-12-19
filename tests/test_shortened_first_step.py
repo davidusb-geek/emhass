@@ -1,5 +1,7 @@
 """Analytical shortened-step tests: power is unchanged, energy is time-weighted."""
 
+from unittest.mock import patch
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -433,6 +435,34 @@ def test_energy_analytics_weight_each_row_by_its_duration():
     assert values[labels.index("Grid Import")] == pytest.approx(1.4)
     df.loc[idx[0], "step_duration_seconds"] = float("nan")
     assert utils._step_hours_weights(df) == pytest.approx(5 / 60)
+
+
+def test_report_keeps_the_exact_duration_of_a_very_short_first_step():
+    # 0.1 ms of a 600 W load: rounding the duration to 3 decimals would make it 0, and
+    # the analytics would then fall back to the native step for every row.
+    idx = pd.date_range("2026-02-01 12:04:59.9999", periods=2, freq="5min", tz="UTC")
+    df = pd.DataFrame(
+        {
+            "P_PV": [0.0, 0.0],
+            "P_Load": [600.0, 600.0],
+            "P_grid": [600.0, 600.0],
+            "step_duration_seconds": [0.0001, 300.0],
+        },
+        index=idx,
+    )
+    seen = []
+    original = utils._step_hours_weights
+
+    def spy(frame, ui_meta=None):
+        seen.append(original(frame, ui_meta))
+        return seen[-1]
+
+    with patch.object(utils, "_step_hours_weights", spy):
+        utils.get_injection_dict(df)
+    assert seen
+    for weights in seen:
+        assert isinstance(weights, pd.Series)
+        assert weights.tolist() == pytest.approx([0.0001 / 3600, 300 / 3600])
 
 
 def test_self_discharge_drains_each_step_for_its_own_duration(first_step):

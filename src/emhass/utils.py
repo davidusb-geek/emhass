@@ -5934,6 +5934,9 @@ def get_injection_dict(df: pd.DataFrame, plot_size: int | None = 1366) -> dict:
     # Keep unrounded float powers for analytical figures while rounding integer Watts for main display/table.
     df_num = df.copy()
     df_num[cols_else] = df_num[cols_else].round(3)
+    if "step_duration_seconds" in df_num.columns:
+        # Energy weights need the exact duration; only the displayed table is rounded.
+        df_num["step_duration_seconds"] = df["step_duration_seconds"]
     all_power_cols = [i for i in df.columns.to_list() if "P_" in i]
     df[all_power_cols] = df[all_power_cols].round().astype("Int64")
     df[cols_else] = df[cols_else].round(3)
