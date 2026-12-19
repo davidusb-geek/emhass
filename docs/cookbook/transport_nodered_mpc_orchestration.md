@@ -191,3 +191,7 @@ The following are observed-in-production patterns from running this flow shape f
 - Prior art: long-form MPC walkthrough at `docs/study_cases/mpc.md`.
 - Patterns extracted from author's production Node-RED setup (months in service; multiple EMHASS-version iterations). Generic patterns only — no private flow JSON, sensor names, IPs, secrets, or location-specific data copied.
 - Field names verified against `src/emhass/utils.py:treat_runtimeparams` and `src/emhass/data/config_defaults.json` on 2026-05-11.
+
+## Optional shortened-step orchestration
+
+The transport remains unchanged. An orchestrator opting into [shortened first-step MPC](../passing_data.md#shortened-first-timestep-mpc) must align the clocks, project state and elapsed import, verify the successful matching plan and apply it at the specified effective instant. This is an optional contract, not a requirement to modify ordinary MPC flows.

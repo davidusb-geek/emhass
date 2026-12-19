@@ -664,9 +664,9 @@ def test_path_only_writers_go_through_the_opened_folder_outside_the_private_fold
     calls = []
     real = state_files.replace_outside_private
 
-    def spy(path, content, keep_owner=True):
+    def spy(path, content, keep_owner=True, **options):
         calls.append(pathlib.Path(path).name)
-        return real(path, content, keep_owner)
+        return real(path, content, keep_owner, **options)
 
     with patch.object(state_files, "replace_outside_private", spy):
         _run(utils.replace_file(share / "config.json", "{}"))

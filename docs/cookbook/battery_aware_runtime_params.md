@@ -138,3 +138,7 @@ The action response is not the plan. After [`publish-data`](../publish_data.md),
 - SOC fraction-vs-percent gotcha discovered while building the [plan-output schema doc](https://github.com/davidusb-geek/emhass/pull/835). See [Plan-output schema](../plan_output_schema.md) for the output side.
 - Recipe originally drawn from the author's production Node-RED setup. Generic only: no private sensor names, IPs, or stack-specific identifiers copied.
 - Field names verified against `src/emhass/utils.py:treat_runtimeparams` and `src/emhass/optimization.py` battery constraints on 2026-11-26.
+
+## Battery state for intra-step replanning
+
+If opting into [shortened first-step MPC](../passing_data.md#shortened-first-timestep-mpc), provide SOC projected to the effective instant, rather than the earlier measurement time. Check the feature-combination limitations before combining it with other runtime battery parameters.

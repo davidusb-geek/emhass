@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "EMHASS API",
-    "version": "1.1",
+    "version": "1.2",
     "description": "Machine-readable contract for the EMHASS JSON API. `default` values are sourced from param_definitions.json (the maintainer-declared source of truth); runtime currently loads config_defaults.json, which is kept aligned but not enforced in code.\n\nAuthentication: every operation except `/healthz` needs `Authorization: Bearer <token>`, where the token is `EMHASS_API_TOKEN` or `emhass_api_token` (options.json, secrets file), or the token EMHASS generated into `<data folder>/emhass_api_token` when none is configured. With no usable token the server answers 503. Home Assistant add-on users reach the web UI through ingress, which needs no token. The participant API (`/participant/v1/...`, opt-in) is the exception: it takes the `participant_token` secret as its bearer token instead (participantToken), never the API token, and is not served through ingress. See docs/api_authentication.md."
   },
   "security": [
@@ -2424,7 +2424,25 @@
               "null"
             ],
             "items": {
-              "type": "object"
+              "type": "object",
+              "properties": {
+                "step_duration_seconds": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "step_effective_start": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "dependentRequired": {
+                "step_duration_seconds": [
+                  "step_effective_start"
+                ],
+                "step_effective_start": [
+                  "step_duration_seconds"
+                ]
+              }
             },
             "description": "Per-timestep optimization records (one object per timestep; columns per docs/plan_output_schema.md, plus a 'timestamp' field). Each record's 'timestamp' is an ISO 8601 UTC instant (Z suffix), the same instant the CSV export and HA publish use, not the configured local timezone — align consumers on UTC, like generated_at. Null when status='no-run'."
           }
@@ -2527,7 +2545,25 @@
               "null"
             ],
             "items": {
-              "type": "object"
+              "type": "object",
+              "properties": {
+                "step_duration_seconds": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "step_effective_start": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "dependentRequired": {
+                "step_duration_seconds": [
+                  "step_effective_start"
+                ],
+                "step_effective_start": [
+                  "step_duration_seconds"
+                ]
+              }
             },
             "description": "Per-timestep records, the same as /api/v1/plan's plan, with each record's optim_status. Returned whatever the status, so a caller can see what an infeasible what-if gave. Null when status is not-run."
           },

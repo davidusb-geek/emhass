@@ -245,3 +245,7 @@ Expected: comparisons between capacity-charge runs use the billed metric above, 
 - Weighted-sum / LP peak-cost formulation from the #623 discussion — @Whatsonyourmind.
 - Demand-window feature — **#1066**, @hossamnagy.
 - Tariff measurement-interval aggregation — **#540** discussion.
+
+## Partial native timestep
+
+For optional shortened first-step MPC, distinguish completed native history samples from the average import over the elapsed fraction of the active native step. See the [worked interval example](../passing_data.md#shortened-first-timestep-mpc); the current period peak remains a floor and is not duration-scaled.
