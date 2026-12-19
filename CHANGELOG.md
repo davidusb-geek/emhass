@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Migration (action needed)
+- **`ssl_no_verify`**: Certificate checking for Home Assistant is now turned off only by the boolean `true`, wherever the setting is read. A quoted value (`"true"`) or `1` in `config.json` or a `--params` file, which some code paths took as on, now leaves the check on: write `true` without quotes. A quoted `"false"` no longer turns the check off for the battery charge read.
+
+### Fixed
+- The participant API no longer puts an error's text or a file path in a commit's record or reply; it gives the error's type or a fixed text.
+- A hand-written `number_of_deferrable_loads` of `"2"` or `2.0` is read as 2.
+- The configuration page reports a failed YAML conversion, says when the held server changes could not be checked, and no longer posts an empty configuration after a view error.
+
 ## 0.20.0 - 2026-12-06
 
 Version 0.20.0 focuses on **security hardening**, **resource bounds**, and **container isolation**, alongside behavior changes that may require configuration updates on existing deployments. Check the [published advisories](https://github.com/davidusb-geek/emhass/security/advisories) for full details.
