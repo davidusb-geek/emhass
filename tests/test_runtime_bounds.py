@@ -3087,3 +3087,43 @@ def test_shortened_step_runtime_solve(tmp_path, effective):
             asyncio.run(command_line.naive_mpc_optim(idd, logger, save_data_to_file=False))
         assert results.read_bytes() == previous
         assert not list(data.glob(".*.tmp"))
+
+
+def test_shortened_plan_expiring_during_replace_retries_keeps_previous_results(tmp_path):
+    """On Windows a reader holding the results file makes the replace retry for a while:
+    the effective instant is enforced at every attempt, not only before staging."""
+    from types import SimpleNamespace
+
+    import time_machine
+
+    effective = datetime(2026, 2, 1, 12, 1, 0, tzinfo=UTC)
+    results = tmp_path / "opt_res_latest.csv"
+    results.write_text("previous plan")
+    frame = pd.DataFrame({"P_grid": [1.0]}, index=pd.Index(["t"], name="timestamp"))
+    real_replace = os.replace
+    attempts = []
+    with time_machine.travel(effective - pd.Timedelta(seconds=10), tick=False) as clock:
+
+        def busy_then_free(source, destination):
+            attempts.append(1)
+            if len(attempts) < 3:
+                raise PermissionError  # a reader still holds the destination
+            real_replace(source, destination)
+
+        def sleep(seconds):
+            clock.shift(seconds + 6)  # the retries outlast the deadline
+
+        with (
+            patch("emhass.atomic_file.sys", SimpleNamespace(platform="win32")),
+            patch("emhass.atomic_file.os.replace", busy_then_free),
+            patch("emhass.atomic_file.time.sleep", sleep),
+            pytest.raises(utils.RuntimeParamError, match="passed before optimization"),
+        ):
+            command_line._write_results(
+                {"emhass_conf": {"data_path": tmp_path}, "params": {}},
+                frame,
+                results.name,
+                effective.isoformat(),
+            )
+    assert results.read_text() == "previous plan"
+    assert not list(tmp_path.glob(".*.tmp"))

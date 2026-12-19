@@ -154,17 +154,17 @@ def _write_results(
 ) -> None:
     """Write the results CSV that publish-data reads, except on a dry run.
 
-    A shortened plan is re-checked just before the atomic replace, so one that expired
+    A shortened plan is re-checked before each atomic replace attempt, so one that expired
     while being staged leaves the previous plan in place.
     """
     if not is_dry_run(input_data_dict):
         target = utils.data_file_path(input_data_dict["emhass_conf"]["data_path"], filename)
 
-        def write(stream) -> None:
-            opt_res.to_csv(stream, index_label="timestamp")
-            _check_first_step_not_expired(first_time_step_effective_time)
-
-        atomic_write(target, write)
+        atomic_write(
+            target,
+            lambda stream: opt_res.to_csv(stream, index_label="timestamp"),
+            lambda: _check_first_step_not_expired(first_time_step_effective_time),
+        )
 
 
 def _saves_entities(input_data_dict: dict, params: dict) -> bool:

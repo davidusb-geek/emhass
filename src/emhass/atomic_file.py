@@ -13,9 +13,15 @@ from typing import TextIO
 from emhass import state_files
 
 
-def _replace(source: Path, destination: Path) -> None:
-    """``os.replace``; on Windows retry briefly while a reader holds the destination open."""
+def _replace(
+    source: Path, destination: Path, before_replace: Callable[[], None] | None = None
+) -> None:
+    """``os.replace``; on Windows retry briefly while a reader holds the destination open.
+
+    ``before_replace`` runs before every attempt, so a refusal also covers the retries."""
     for attempt in range(10):
+        if before_replace is not None:
+            before_replace()
         try:
             os.replace(source, destination)
             return
@@ -25,7 +31,11 @@ def _replace(source: Path, destination: Path) -> None:
             time.sleep(0.05)
 
 
-def atomic_write(path: Path, write: Callable[[TextIO], None]) -> None:
+def atomic_write(
+    path: Path,
+    write: Callable[[TextIO], None],
+    before_replace: Callable[[], None] | None = None,
+) -> None:
     """Stage a complete text file beside its destination, then replace it atomically.
 
     Unique temporary names allow concurrent writers. The caller must separately
@@ -37,11 +47,16 @@ def atomic_write(path: Path, write: Callable[[TextIO], None]) -> None:
     the shared data folder keep working. When the destination already exists its
     permission bits are carried over, as an in-place rewrite would have kept them.
     A symlinked destination stays a symlink: its target is the file replaced.
+
+    ``before_replace`` is called just before the destination is replaced (before each
+    retry on Windows); raising from it leaves the destination as it was.
     """
     # The private folder of a shared layout (state_files): never through a link
     if state_files.writes_without_following(path):
         buffer = io.StringIO(newline="")
         write(buffer)
+        if before_replace is not None:
+            before_replace()
         state_files.replace_whole_sync(path, buffer.getvalue().encode("utf-8"))
         return
     # Outside the private folder: through the opened folder, never landing in the
@@ -49,6 +64,8 @@ def atomic_write(path: Path, write: Callable[[TextIO], None]) -> None:
     if state_files.guards_outside_writes(path):
         buffer = io.StringIO(newline="")
         write(buffer)
+        if before_replace is not None:
+            before_replace()
         state_files.replace_outside_private(
             path, buffer.getvalue().encode("utf-8"), keep_owner=False
         )
@@ -66,6 +83,6 @@ def atomic_write(path: Path, write: Callable[[TextIO], None]) -> None:
             os.chmod(temporary, stat.S_IMODE(path.stat().st_mode))
         except FileNotFoundError:
             pass  # new file: keep the umask-derived default
-        _replace(temporary, path)
+        _replace(temporary, path, before_replace)
     finally:
         temporary.unlink(missing_ok=True)
