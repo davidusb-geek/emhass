@@ -208,22 +208,24 @@ def test_the_in_place_write_never_writes_in_the_private_folder(tmp_path):
     share = tmp_path / "share"
     (share / "sub").symlink_to(private)
     (share / "up").symlink_to(tmp_path)
+    payload = MARKER.encode()
     for path in (guarded, share / "sub" / "params.json", share / "up" / "data" / "params.json"):
         with pytest.raises(state_files.SharedFolderWrite):
-            state_files.write_in_place_outside_private(path, MARKER.encode())
+            state_files.write_in_place_outside_private(path, payload)
         assert guarded.read_text() == "ORIGINAL"
 
 
 @posix
 def test_the_in_place_write_refuses_what_is_not_a_regular_file(tmp_path):
     _, _, config = _in_place_setup(tmp_path)
+    payload = MARKER.encode()
     os.mkfifo(config)
     with pytest.raises(OSError):  # a FIFO without a reader: never waited on
-        state_files.write_in_place_outside_private(config, MARKER.encode())
+        state_files.write_in_place_outside_private(config, payload)
     os.unlink(config)
     config.mkdir()
     with pytest.raises(OSError):
-        state_files.write_in_place_outside_private(config, MARKER.encode())
+        state_files.write_in_place_outside_private(config, payload)
 
 
 @posix
@@ -302,7 +304,8 @@ def test_a_wide_header_is_refused_before_pandas_parses_it(tmp_path, recorded, mo
     _no_pandas_parse(monkeypatch)
     started = time.monotonic()
     imported, refused = state_files.import_previous_results(conf, log)
-    assert refused == ["opt_res_latest.csv"] and imported == []
+    assert refused == ["opt_res_latest.csv"]
+    assert imported == []
     assert time.monotonic() - started < 5
     assert not (conf["data_path"] / "opt_res_latest.csv").exists()
 
@@ -367,7 +370,8 @@ def test_a_table_that_is_not_a_results_table_is_refused(tmp_path, recorded, cont
     conf = _shared(tmp_path)
     _place_csv(conf, content)
     imported, refused = state_files.import_previous_results(conf, log)
-    assert refused == ["opt_res_latest.csv"] and imported == []
+    assert refused == ["opt_res_latest.csv"]
+    assert imported == []
 
 
 @pytest.mark.parametrize(
@@ -384,7 +388,8 @@ def test_results_tables_emhass_writes_are_taken_over(tmp_path, recorded, content
     conf = _shared(tmp_path)
     _place_csv(conf, content)
     imported, refused = state_files.import_previous_results(conf, log)
-    assert imported == ["opt_res_latest.csv"] and refused == []
+    assert imported == ["opt_res_latest.csv"]
+    assert refused == []
 
 
 def test_the_shipped_results_file_is_taken_over(tmp_path, recorded):
@@ -561,7 +566,8 @@ def test_the_run_record_and_the_plan_keep_only_what_emhass_writes(tmp_path, reco
     assert sorted(imported) == ["last_run.json", "plan_latest.json"]
     record = orjson.loads((conf["data_path"] / "last_run.json").read_bytes())
     plan = orjson.loads((conf["data_path"] / "plan_latest.json").read_bytes())
-    assert "injected" not in record and record["status"] == "ok"
+    assert "injected" not in record
+    assert record["status"] == "ok"
     assert plan == {"plan": [{"timestamp": "t", "P_Load": 1.0}], "generated_at": made}
 
 
@@ -574,7 +580,8 @@ def test_a_refused_plan_alone_does_not_ask_for_an_optimization_before_publishing
     imported, refused = state_files.import_previous_results(conf, log)
     state_files.warn_leftover_files(conf, log, imported, refused)
     text = handler.text(logging.WARNING)
-    assert "plan_latest.json" in text and "publish-data" not in text
+    assert "plan_latest.json" in text
+    assert "publish-data" not in text
 
 
 # A pickle over the cap gets its own text

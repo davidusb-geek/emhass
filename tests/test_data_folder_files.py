@@ -353,7 +353,8 @@ def test_the_shipped_typical_load_file_is_loaded_from_a_shared_data_folder(tmp_p
     data, _, _, _ = state_files.loads_trusted(
         content, state_files.KIND_HISTORY, conf, "long_train_data.pkl"
     )
-    assert isinstance(data, pd.DataFrame) and not data.empty
+    assert isinstance(data, pd.DataFrame)
+    assert not data.empty
 
 
 @pytest.mark.parametrize("name", ["long_train_data.pkl", "test_df_final.pkl"])
@@ -397,10 +398,9 @@ def test_a_foreign_payload_with_a_copied_tag_is_refused(tmp_path):
     conf = _shared_conf(tmp_path)
     content = state_files.dumps_signed({"model": 1}, state_files.KIND_MLFORECASTER, conf)
     trailer = content[len(pickle.dumps({"model": 1}, pickle.HIGHEST_PROTOCOL)) :]
+    foreign_with_trailer = _foreign("copied") + trailer
     with pytest.raises(state_files.UntrustedPickle):
-        state_files.loads_trusted(
-            _foreign("copied") + trailer, state_files.KIND_MLFORECASTER, conf, "m"
-        )
+        state_files.loads_trusted(foreign_with_trailer, state_files.KIND_MLFORECASTER, conf, "m")
     assert MARKER_CALLS == []
 
 
@@ -417,9 +417,10 @@ def test_an_untagged_pickle_still_loads_when_the_data_folder_is_the_private_fold
         pickle.dumps([3]), state_files.KIND_HISTORY, {"data_path": tmp_path}, "x"
     ) == [3]
     # but not a folder beside the private one
+    beside = pickle.dumps([4])
     with pytest.raises(state_files.UntrustedPickle):
         state_files.loads_trusted(
-            pickle.dumps([4]),
+            beside,
             state_files.KIND_HISTORY,
             {"data_path": tmp_path / "share", "private_path": tmp_path / "data"},
             "x",
@@ -430,16 +431,19 @@ def test_the_refusal_names_the_file_and_the_fix_and_nothing_else(tmp_path):
     from emhass import state_files
 
     conf = _shared_conf(tmp_path)
+    payload = pickle.dumps("x") + b"secret-looking-bytes"
     with pytest.raises(state_files.UntrustedPickle) as caught:
         state_files.loads_trusted(
-            pickle.dumps("x") + b"secret-looking-bytes",
+            payload,
             state_files.KIND_MLFORECASTER,
             conf,
             conf["data_path"] / "house_mlf.pkl",
         )
     text = str(caught.value)
-    assert "house_mlf.pkl" in text and "not signed by this EMHASS" in text
-    assert "secret-looking-bytes" not in text and str(tmp_path) not in text
+    assert "house_mlf.pkl" in text
+    assert "not signed by this EMHASS" in text
+    assert "secret-looking-bytes" not in text
+    assert str(tmp_path) not in text
 
 
 def test_one_key_when_two_processes_create_it_together(tmp_path):
@@ -488,7 +492,8 @@ def test_a_fitted_model_is_saved_signed(tmp_path):
     loaded = state_files.loads_trusted(
         saved.read_bytes(), state_files.KIND_MLREGRESSOR, conf, saved
     )
-    assert isinstance(loaded, _FakeRegressor) and loaded.model_type == "house"
+    assert isinstance(loaded, _FakeRegressor)
+    assert loaded.model_type == "house"
 
 
 # The action log: each request's status and error lines are its own
@@ -697,7 +702,8 @@ def test_a_runtime_model_type_with_markup_is_refused_and_a_saved_one_warned_abou
     # a saved value that worked before keeps working (it is shown escaped), with a warning
     with caplog.at_level(logging.WARNING, logger=logger.name):
         _run(go({}, saved_model_type="<b>y"))
-    assert "saved model_type" in caplog.text and "<b>y" not in caplog.text
+    assert "saved model_type" in caplog.text
+    assert "<b>y" not in caplog.text
     with pytest.raises(utils.RuntimeParamError):
         _run(go({}, saved_model_type="a/b"))
 

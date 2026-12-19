@@ -238,7 +238,8 @@ def _client_get(
 def test_the_participant_api_is_off_unless_set(data_path):
     params = _params(_conf(data_path))
     status, body = _client_get(data_path, params, "/participant/v1/describe", token=TOKEN)
-    assert status == 404 and "participant_api" in body["detail"]
+    assert status == 404
+    assert "participant_api" in body["detail"]
 
 
 @pytest.mark.parametrize("configured", [False, True])
@@ -259,7 +260,8 @@ def test_a_wrong_token_learns_nothing_of_the_configuration(data_path, configured
 def test_the_participant_api_needs_a_token(data_path):
     params = _params(_conf(data_path), **GARAGE)
     status, body = _client_get(data_path, params, "/participant/v1/describe")
-    assert status == 503 and "participant_token" in body["detail"]
+    assert status == 503
+    assert "participant_token" in body["detail"]
 
 
 def test_a_short_participant_token_is_not_served(data_path):
@@ -270,7 +272,8 @@ def test_a_short_participant_token_is_not_served(data_path):
     params = _params(_conf(data_path), **GARAGE)
     short = "x" * (api_auth.MIN_LENGTH - 1)
     status, body = _client_get(data_path, params, "/participant/v1/describe", token=short)
-    assert status == 503 and str(api_auth.MIN_LENGTH) in body["detail"]
+    assert status == 503
+    assert str(api_auth.MIN_LENGTH) in body["detail"]
     status, body = _client_get(data_path, params, "/participant/v1/describe", token=short + "x")
     assert not (status == 503 and str(api_auth.MIN_LENGTH) in body["detail"]), body
 
@@ -281,7 +284,8 @@ def test_a_placeholder_participant_token_is_not_served(data_path):
     params = _params(_conf(data_path), **GARAGE)
     token = '"replace-with-a-long-random-value"'
     status, body = _client_get(data_path, params, "/participant/v1/describe", token=token)
-    assert status == 503 and "placeholder" in body["detail"]
+    assert status == 503
+    assert "placeholder" in body["detail"]
     assert "replace" not in body["detail"]
 
 
@@ -292,7 +296,8 @@ def test_a_participant_token_that_is_not_text_is_not_served(data_path):
         status, body = _client_get(
             data_path, params, "/participant/v1/describe", token=token, presented="wrong"
         )
-        assert status == 503 and "text" in body["detail"], token
+        assert status == 503, token
+        assert "text" in body["detail"], token
 
 
 def test_the_participant_api_needs_one_web_worker(data_path, monkeypatch):
@@ -301,7 +306,8 @@ def test_the_participant_api_needs_one_web_worker(data_path, monkeypatch):
     monkeypatch.setenv("WEB_CONCURRENCY", "2")
     params = _params(_conf(data_path), **GARAGE)
     status, body = _client_get(data_path, params, "/participant/v1/describe", token=TOKEN)
-    assert status == 503 and "one web worker" in body["detail"]
+    assert status == 503
+    assert "one web worker" in body["detail"]
 
 
 class _Fixed:
@@ -352,12 +358,13 @@ def _until_final(service, cid="q1"):
     raise AssertionError("the commit did not end")
 
 
-def test_a_commit_is_answered_at_once_and_holds_the_slot_until_it_has_run(data_path):
+def test_a_commit_is_answered_at_once_and_holds_the_slot_until_it_has_run(data_path, monkeypatch):
     """The participant answers a commit at once (202, running) and runs it
     after, holding the live-optimization slot until it has run: a live
     optimization cannot start under it. Its outcome is then asked for."""
-    saved_conf = web_server.emhass_conf
-    web_server.emhass_conf = {**saved_conf, "data_path": data_path}
+    monkeypatch.setattr(
+        web_server, "emhass_conf", {**web_server.emhass_conf, "data_path": data_path}
+    )
     started, go = threading.Event(), threading.Event()
 
     def commit(participant, answer):
@@ -375,13 +382,17 @@ def test_a_commit_is_answered_at_once_and_holds_the_slot_until_it_has_run(data_p
     try:
         service = _service(commit, begin=web_server._take_live_optim_slot)
         status, record = service.handle("POST", "/v1/commit", {}, _commit_body())
-        assert status == 202 and record["state"] == "running" and record["accepted"] is None
+        assert status == 202
+        assert record["state"] == "running"
+        assert record["accepted"] is None
         assert started.wait(10)
         assert not slot_free(), "the slot was free while the commit ran"
         assert service.handle("GET", "/v1/commit/q1", {}, None)[0] == 202
         go.set()
         status, record = _until_final(service)
-        assert status == 200 and record["state"] == "accepted" and record["accepted"] is True
+        assert status == 200
+        assert record["state"] == "accepted"
+        assert record["accepted"] is True
         for _ in range(100):
             if slot_free():
                 break
@@ -390,33 +401,33 @@ def test_a_commit_is_answered_at_once_and_holds_the_slot_until_it_has_run(data_p
             raise AssertionError("the slot was not freed once the commit ended")
     finally:
         go.set()
-        web_server.emhass_conf = saved_conf
 
 
-def test_a_commit_while_a_live_optimization_runs_is_refused_and_runs_nothing(data_path):
+def test_a_commit_while_a_live_optimization_runs_is_refused_and_runs_nothing(
+    data_path, monkeypatch
+):
     """While this EMHASS runs its own optimization (it holds the slot), a
     commit is refused (429, Retry-After): nothing runs and nothing is
     recorded, so the same commit may be sent again."""
-    saved_conf = web_server.emhass_conf
-    web_server.emhass_conf = {**saved_conf, "data_path": data_path}
+    monkeypatch.setattr(
+        web_server, "emhass_conf", {**web_server.emhass_conf, "data_path": data_path}
+    )
     ran = []
-    try:
-        service = _service(
-            lambda p, a: (ran.append(1), ("accepted", ""))[1],
-            begin=web_server._take_live_optim_slot,
-        )
-        with open(web_server._live_optim_slot(), "a+") as live:
-            assert utils.try_lock_file(live)
-            try:
-                status, problem = service.handle("POST", "/v1/commit", {}, _commit_body())
-            finally:
-                utils.unlock_file(live)
-        assert status == 429, problem
-        assert service.handle("GET", "/v1/commit/q1", {}, None)[0] == 404
-        assert service.handle("POST", "/v1/commit", {}, _commit_body())[0] == 202
-        assert _until_final(service)[1]["state"] == "accepted" and ran == [1]
-    finally:
-        web_server.emhass_conf = saved_conf
+    service = _service(
+        lambda p, a: (ran.append(1), ("accepted", ""))[1],
+        begin=web_server._take_live_optim_slot,
+    )
+    with open(web_server._live_optim_slot(), "a+") as live:
+        assert utils.try_lock_file(live)
+        try:
+            status, problem = service.handle("POST", "/v1/commit", {}, _commit_body())
+        finally:
+            utils.unlock_file(live)
+    assert status == 429, problem
+    assert service.handle("GET", "/v1/commit/q1", {}, None)[0] == 404
+    assert service.handle("POST", "/v1/commit", {}, _commit_body())[0] == 202
+    assert _until_final(service)[1]["state"] == "accepted"
+    assert ran == [1]
 
 
 _HOST_TEXT = "host-text-3c1f /home/user/secret-path"
@@ -441,8 +452,11 @@ def test_a_commit_that_raises_keeps_its_text_out_of_the_record_and_replies(tmp_p
     log = CommitLog(path=tmp_path / "commits.json")
     service = _service(commit, log=log)
     status, seen = _answered(service)
-    assert status == 202 and "partial" in seen and "RuntimeError" in seen
-    assert _HOST_TEXT not in seen and "secret-path" not in (tmp_path / "commits.json").read_text()
+    assert status == 202
+    assert "partial" in seen
+    assert "RuntimeError" in seen
+    assert _HOST_TEXT not in seen
+    assert "secret-path" not in (tmp_path / "commits.json").read_text()
 
 
 def test_a_slot_that_cannot_be_taken_says_what_failed_not_its_text():
@@ -451,7 +465,9 @@ def test_a_slot_that_cannot_be_taken_says_what_failed_not_its_text():
 
     service = _service(lambda p, a: ("accepted", ""), begin=begin)
     status, seen = _answered(service)
-    assert status == 409 and "could not start" in seen and "OSError" in seen
+    assert status == 409
+    assert "could not start" in seen
+    assert "OSError" in seen
     assert _HOST_TEXT not in seen
 
 
@@ -468,8 +484,10 @@ def test_a_commit_that_cannot_be_recorded_does_not_name_the_record_file(tmp_path
     monkeypatch.setattr(log, "_save", lambda: False)
     service = _service(lambda p, a: ("accepted", ""), log=log)
     status, seen = _answered(service)
-    assert status == 409 and "could not be saved" in seen
-    assert "private-records" not in seen and str(tmp_path) not in seen
+    assert status == 409
+    assert "could not be saved" in seen
+    assert "private-records" not in seen
+    assert str(tmp_path) not in seen
 
 
 def test_a_model_that_fails_is_reported_by_type_only():
@@ -484,7 +502,8 @@ def test_a_model_that_fails_is_reported_by_type_only():
     status, body = service.handle(
         "POST", "/v1/baseline", {"Query-Id": "q1"}, json.dumps(_HORIZON).encode()
     )
-    assert status == 503 and "RuntimeError" in json.dumps(body)
+    assert status == 503
+    assert "RuntimeError" in json.dumps(body)
     assert _HOST_TEXT not in json.dumps(body)
 
 
@@ -531,11 +550,13 @@ def test_a_commit_sent_again_is_never_run_twice():
     service = _service(commit)
     assert service.handle("POST", "/v1/commit", {}, _commit_body())[0] == 202
     again = service.handle("POST", "/v1/commit", {}, _commit_body())
-    assert again[0] == 202 and again[1]["state"] == "running"
+    assert again[0] == 202
+    assert again[1]["state"] == "running"
     go.set()
     _until_final(service)
     again = service.handle("POST", "/v1/commit", {}, _commit_body())
-    assert again[0] == 200 and again[1]["state"] == "accepted"
+    assert again[0] == 200
+    assert again[1]["state"] == "accepted"
     assert service.handle("POST", "/v1/commit", {}, _commit_body([0.0, 1.0]))[0] == 409
     assert ran == [1]
 
@@ -560,8 +581,11 @@ def test_a_commits_outcome_is_recorded_as_it_ended(outcome, state, accepted):
     service = _service(commit)
     assert service.handle("POST", "/v1/commit", {}, _commit_body())[0] == 202
     status, record = _until_final(service)
-    assert status == 200 and record["state"] == state and record["accepted"] is accepted
-    assert record["terms"] is None and record["signatures"] == []  # reserved
+    assert status == 200
+    assert record["state"] == state
+    assert record["accepted"] is accepted
+    assert record["terms"] is None  # reserved
+    assert record["signatures"] == []
     _, described = service.handle("GET", "/v1/describe", {}, None)
     if state in ("accepted", "partial"):  # the plan it runs from now on (in part)
         assert described["active_commit"]["commit_id"] == "q1"
@@ -585,7 +609,8 @@ def test_the_commit_log_outlives_a_restart(tmp_path):
     log.started("cut")  # publishing, never ended: the process stopped
     again = CommitLog(path)
     assert again.get("done")["state"] == "accepted"
-    assert again.get("cut")["state"] == "partial" and "stopped" in again.get("cut")["reason"]
+    assert again.get("cut")["state"] == "partial"
+    assert "stopped" in again.get("cut")["reason"]
     assert again.get("cut").get("interrupted") is True
     old = CommitLog(path, keep_s=0.0)  # past its keeping time
     assert old.get("cut") is not None  # kept: the latest that ran (in part)
@@ -598,7 +623,8 @@ def test_the_commit_log_outlives_a_restart(tmp_path):
     old.begin("next", [1.0])
     old.end("next", "accepted", "")
     old.records()
-    assert old.get("done") is None and old.get("cut") is None  # pruned: a later one ran whole
+    assert old.get("done") is None  # pruned: a later one ran whole
+    assert old.get("cut") is None
 
 
 def test_a_wrong_token_is_refused(data_path):
@@ -637,7 +663,8 @@ def test_a_horizon_without_its_start_is_refused(path):
         else {"version": 1, "kind": "price_response", "horizon": horizon, "plan_kw": [0, 0]}
     )
     status, problem = service.handle("POST", path, {}, json.dumps(body).encode())
-    assert status == 400 and "horizon.start" in problem["detail"], problem
+    assert status == 400, problem
+    assert "horizon.start" in problem["detail"], problem
     assert built == []
 
 
@@ -655,7 +682,8 @@ def test_a_session_answers_for_a_horizon_and_refuses_another_slot_length(data_pa
     )
     price = np.linspace(0.1, 0.3, 48)
     a = p.respond(Query("price_response", price, price))
-    assert a.status == "ok" and a.plan_kw.sum() * 0.5 == pytest.approx(14.0)
+    assert a.status == "ok"
+    assert a.plan_kw.sum() * 0.5 == pytest.approx(14.0)
     assert np.argmax(a.plan_kw) < 4  # where it is cheapest
     p._last = None
     assert np.array_equal(p.respond(Query("price_response", price, price)).plan_kw, a.plan_kw)
@@ -763,7 +791,8 @@ def test_a_remote_emhass_is_planned_with_the_house_and_runs_its_part(data_path):
         ev = res["fed_remote_power_garage_emhass"]
         assert ev.sum() * 0.5 == pytest.approx(14000.0)  # 7 kW for 2 h, in W
         assert (res["fed_remote_status_garage_emhass"] == "committed").all()
-        assert len(committed) == 1 and np.allclose(committed[0].plan_kw * 1000.0, ev.values)
+        assert len(committed) == 1
+        assert np.allclose(committed[0].plan_kw * 1000.0, ev.values)
         assert "fed_share_garage_emhass" in res.columns
         # the meter carries the EV too
         balance = res["P_PV"] + res["P_grid"] + res["P_batt"]
@@ -830,7 +859,8 @@ def test_a_remote_that_refuses_its_plan_is_planned_without(data_path):
         ]
         assert (res["fed_remote_status_shed"] == "refused: its owner is away").all()
         assert (res["fed_remote_status_garage"] == "committed").all()
-        assert len(asked["shed"]) == 1 and len(asked["garage"]) == 1
+        assert len(asked["shed"]) == 1
+        assert len(asked["garage"]) == 1
         assert "fed_remote_power_shed" not in res.columns
         ev = res["fed_remote_power_garage"]
         assert np.allclose(asked["garage"][0].plan_kw * 1000.0, ev.values)
@@ -884,7 +914,8 @@ def test_a_commit_that_gets_no_answer_keeps_the_remotes_part(data_path, monkeypa
         ]
         assert res["fed_remote_status_garage"].iloc[0].startswith("uncertain")
         # its outcome was asked for, and the commit was never sent blind again
-        assert len(sent) == 1 and asked
+        assert len(sent) == 1
+        assert asked
         ev = res["fed_remote_power_garage"]
         assert np.allclose(np.asarray(sent[0]["plan_kw"]) * 1000.0, ev.values)
         balance = res["P_PV"] + res["P_grid"] + res["P_batt"]
@@ -1049,7 +1080,8 @@ def test_a_remote_battery_behind_a_panel_holds_every_limit(data_path, monkeypatc
     if _declined_for_a_limit(res):
         return
     garage = res["fed_node_power_garage"]  # W, + = up the tree
-    assert garage.max() <= 1.0 and garage.min() >= -7400 - 1.0, (garage.min(), garage.max())
+    assert garage.max() <= 1.0, (garage.min(), garage.max())
+    assert garage.min() >= -7400 - 1.0, (garage.min(), garage.max())
     shared = res["P_deferrable0"] + res["fed_remote_power_garage_emhass"]
     assert shared.max() <= 7000 + 1.0, shared.max()
 
@@ -1131,7 +1163,8 @@ def test_two_remotes_and_a_load_share_a_panel_within_its_rating(tmp_path, monkey
     if _declined_for_a_limit(res):
         return
     garage = res["fed_node_power_garage"]
-    assert garage.max() <= 1.0 and garage.min() >= -7400 - 1.0, (garage.min(), garage.max())
+    assert garage.max() <= 1.0, (garage.min(), garage.max())
+    assert garage.min() >= -7400 - 1.0, (garage.min(), garage.max())
     shared = res["P_deferrable0"] + res["fed_remote_power_garage_emhass"]
     assert shared.max() <= 7000 + 1.0, shared.max()
     assert res["fed_remote_power_shed_emhass"].sum() * 0.5 == pytest.approx(6600.0)
@@ -1270,11 +1303,16 @@ def test_a_commit_through_the_route_publishes_and_records_the_plan_it_names(data
         mock.patch.object(participant_api, "publish_commit", from_files["publish_commit"]),
     ):
         taken, (status, out), answer = asyncio.run(run())
-    assert taken[0] == 202 and taken[1]["state"] == "running", taken
-    assert status == 200 and out["state"] == "accepted" and out["accepted"] is True, out
-    assert published and {prefix for _, prefix in published} == {"garage_"}
+    assert taken[0] == 202, taken
+    assert taken[1]["state"] == "running", taken
+    assert status == 200, out
+    assert out["state"] == "accepted", out
+    assert out["accepted"] is True, out
+    assert published
+    assert {prefix for _, prefix in published} == {"garage_"}
     plan = plan_store.read(data_path)
-    assert plan and len(plan["plan"]) == len(answer["plan_kw"])
+    assert plan
+    assert len(plan["plan"]) == len(answer["plan_kw"])
     assert pd.Timestamp(plan["plan"][0]["timestamp"]) == pd.Timestamp(horizon["start"])
     assert last_run.read(data_path)["action"] == "naive-mpc-optim"
     # saved as made by that commit: known for its own whatever its record says
@@ -1296,7 +1334,9 @@ def test_a_commit_home_assistant_did_not_take_is_partial_and_not_recorded(data_p
     )
     published: list = []
     (state, why), _ = _commit(ec, params, res, published, refuse="p_deferrable0")
-    assert state == "partial" and "did not take" in why and "p_deferrable0" in why, why
+    assert state == "partial", why
+    assert "did not take" in why, why
+    assert "p_deferrable0" in why, why
     assert published  # it was published as far as it went
     after = (
         plan_store.read(data_path),
@@ -1318,13 +1358,16 @@ def test_a_commit_publishes_its_plan_under_the_prefix_and_records_it(data_path):
     row_at: list = []
     (state, why), saved = _commit(ec, params, res, published, row_at=row_at)
     assert state == "accepted", why
-    assert len(row_at) == 1 and row_at[0] in set(res.index)  # the row it posted, for `held`
+    assert len(row_at) == 1  # the row it posted, for `held`
+    assert row_at[0] in set(res.index)
     saved.assert_not_called()
-    assert published and {prefix for _, prefix in published} == {"garage_"}
+    assert published
+    assert {prefix for _, prefix in published} == {"garage_"}
     latest = pd.read_csv(data_path / "opt_res_latest.csv", index_col="timestamp")
     assert len(latest) == len(res)
     plan = plan_store.read(data_path)
-    assert plan and len(plan["plan"]) == len(res)
+    assert plan
+    assert len(plan["plan"]) == len(res)
     assert pd.Timestamp(plan["plan"][0]["timestamp"]) == res.index[0]
     assert last_run.read(data_path)["action"] == "naive-mpc-optim"
 
@@ -1338,7 +1381,8 @@ def test_a_commit_that_fails_to_publish_keeps_the_latest_plan(data_path):
     res = _a_plan(ec, params)
     before = (data_path / "opt_res_latest.csv").read_bytes()
     (state, why), _ = _commit(ec, params, res, [], ok=False)
-    assert state == "refused" and "nothing was published" in why, why
+    assert state == "refused", why
+    assert "nothing was published" in why, why
     assert (data_path / "opt_res_latest.csv").read_bytes() == before
     # publishing raises after Home Assistant took an entity: partial
     published: list = []
@@ -1349,7 +1393,9 @@ def test_a_commit_that_fails_to_publish_keeps_the_latest_plan(data_path):
 
     with mock.patch.object(participant_api, "publish_data", fails_part_way):
         (state, why), _ = _commit(ec, params, res, published)
-    assert state == "partial" and "part way" in why and published, why
+    assert state == "partial", why
+    assert "part way" in why, why
+    assert published, why
     assert (data_path / "opt_res_latest.csv").read_bytes() == before
 
 
@@ -1361,7 +1407,9 @@ def test_a_commit_is_refused_while_continual_publish_runs(data_path):
     params["retrieve_hass_conf"]["continual_publish"] = True
     published: list = []
     (state, why), _ = _commit(ec, params, _a_plan(ec, params), published)
-    assert state == "refused" and "continual_publish" in why and not published
+    assert state == "refused"
+    assert "continual_publish" in why
+    assert not published
 
 
 def test_an_older_commit_does_not_replace_a_newer_plan(data_path):
@@ -1375,7 +1423,9 @@ def test_an_older_commit_does_not_replace_a_newer_plan(data_path):
     plan_store.record(data_path, plan_store.serialize(later), "2026-11-15T00:00:00Z", "1.0")
     published: list = []
     (state, why), _ = _commit(ec, params, res, published)
-    assert state == "refused" and "before the latest plan" in why and not published
+    assert state == "refused"
+    assert "before the latest plan" in why
+    assert not published
 
 
 @pytest.mark.parametrize(
@@ -1443,7 +1493,8 @@ def test_the_battery_charge_is_asked_where_home_assistant_answers(base, no_verif
         assert participant_api.soc_now(conf, logger) == pytest.approx(0.55)
     assert opened.call_args.args[0].full_url == expected
     # the handler's own default context verifies; ssl_no_verify's does not
-    assert len(contexts) == 1 and (contexts[0].verify_mode == ssl.CERT_NONE) == (no_verify is True)
+    assert len(contexts) == 1
+    assert (contexts[0].verify_mode == ssl.CERT_NONE) == (no_verify is True)
 
 
 @pytest.mark.parametrize(
@@ -1616,7 +1667,8 @@ def test_a_corrupt_configuration_is_reported_not_called_off(data_path):
     """An unreadable params.json is a server error, not "the API is off"."""
     (data_path / "params.json").write_bytes(b"not json")
     status, body = _client_get(data_path, None, "/participant/v1/describe", token=TOKEN)
-    assert status == 503 and "could not be read" in body["detail"]
+    assert status == 503
+    assert "could not be read" in body["detail"]
 
 
 def test_a_large_body_is_refused_before_it_is_read(data_path):
@@ -1813,7 +1865,8 @@ def test_a_fixed_body_from_another_solver_is_read_as_written():
     }
     q = query_from_dict(query)
     assert q.kind == "price_response"
-    assert list(q.price_draw) == [0.1, 0.2, 0.3] and list(q.price_supply) == [0.05] * 3
+    assert list(q.price_draw) == [0.1, 0.2, 0.3]
+    assert list(q.price_supply) == [0.05] * 3
     answer = {
         "version": SCHEMA_VERSION,
         "plan_kw": [1.0, 0.0, -1.0],
@@ -1823,8 +1876,10 @@ def test_a_fixed_body_from_another_solver_is_read_as_written():
         "solver": "someone-elses-optimizer",
     }
     a = answer_from_dict(answer)
-    assert list(a.plan_kw) == [1.0, 0.0, -1.0] and a.private_cost == 0.25
-    assert list(a.trajectory) == [5.0, 5.5, 5.5, 4.5] and a.status == "ok"
+    assert list(a.plan_kw) == [1.0, 0.0, -1.0]
+    assert a.private_cost == 0.25
+    assert list(a.trajectory) == [5.0, 5.5, 5.5, 4.5]
+    assert a.status == "ok"
     # The service refuses a query of another version (400), never misreads it
     service = ParticipantService(lambda: {}, lambda window: None, token=TOKEN)
     status, _ = service.handle(
@@ -2041,7 +2096,8 @@ def test_a_remote_over_plain_http_is_declined_unless_trusted(data_path, monkeypa
         res = _coordinate(house, site)
         assert (res["backend_used"] == "dantzig_wolfe").all()
         status = res["fed_remote_status_garage"].iloc[0]
-        assert status.startswith("declined") and "trusted_network" in status, status
+        assert status.startswith("declined"), status
+        assert "trusted_network" in status, status
         assert "fed_remote_power_garage" not in res.columns
         site[0]["solver"] = {**solver, "trusted_network": True}
         res = _coordinate(house, site)
@@ -2160,7 +2216,8 @@ def test_a_participant_without_commit_status_is_never_asked_about_a_commit():
 
     rp = RemoteParticipant("r", "http://127.0.0.1:1", PlanWindow(30, 2, "x"), transport=transport)
     ok, _ = rp.commit({"query_id": "q"}, np.zeros(2))
-    assert ok is None and len(seen) == 1
+    assert ok is None
+    assert len(seen) == 1
 
 
 def test_a_commit_is_recorded_before_it_takes_the_slot():
@@ -2176,7 +2233,8 @@ def test_a_commit_is_recorded_before_it_takes_the_slot():
 
     service = _service(lambda p, a: ("accepted", ""), begin=begin)
     assert service.handle("POST", "/v1/commit", {}, _commit_body())[0] == 429
-    assert seen[0][0] == 202 and seen[0][1]["state"] == "running"
+    assert seen[0][0] == 202
+    assert seen[0][1]["state"] == "running"
     assert service.handle("GET", "/v1/commit/q1", {}, None)[0] == 404  # dropped
 
 
@@ -2313,7 +2371,9 @@ def test_the_description_is_built_once_per_service(data_path):
         service = participant_api.make_service(_conf(data_path), params, "t", logger)
         first = service.handle("GET", "/v1/describe", {"Authorization": "Bearer t"}, None)
         again = service.handle("GET", "/v1/describe", {"Authorization": "Bearer t"}, None)
-    assert first == again and first[0] == 200 and len(built) == 1
+    assert first == again
+    assert first[0] == 200
+    assert len(built) == 1
 
 
 @pytest.mark.parametrize(
@@ -2375,7 +2435,8 @@ def test_the_participant_says_its_version_and_features():
     service = _service(lambda p, a: ("accepted", ""))
     _, described = service.handle("GET", "/v1/describe", {}, None)
     assert described["version"] == SCHEMA_VERSION
-    assert set(FEATURES) <= set(described["features"]) and "commit_status" in FEATURES
+    assert set(FEATURES) <= set(described["features"])
+    assert "commit_status" in FEATURES
     assert service.handle("POST", "/v1/commit", {}, _commit_body())[1]["version"] == SCHEMA_VERSION
     assert _until_final(service)[1]["version"] == SCHEMA_VERSION
 
@@ -2427,7 +2488,9 @@ def test_a_newer_participant_is_read_as_far_as_it_is_understood():
     record = {"version": 1, "commit_id": "q", "state": "superseded", "some_future_field": 1}
     t0 = clock.monotonic()
     ok, why = _scripted(commit_body=record).commit({"query_id": "q"}, np.zeros(2))
-    assert ok is None and "superseded" in why and clock.monotonic() - t0 < 1.0
+    assert ok is None
+    assert "superseded" in why
+    assert clock.monotonic() - t0 < 1.0
 
 
 def test_another_major_version_is_never_misread():
@@ -2443,7 +2506,8 @@ def test_another_major_version_is_never_misread():
         _scripted(answer=answer).baseline()
     record = {"version": 2, "commit_id": "q", "state": "accepted", "accepted": True}
     ok, why = _scripted(commit_body=record).commit({"query_id": "q"}, np.zeros(2))
-    assert ok is None and "version" in why
+    assert ok is None
+    assert "version" in why
 
 
 def test_requests_are_closed_and_answers_open_to_new_fields():
@@ -2454,7 +2518,8 @@ def test_requests_are_closed_and_answers_open_to_new_fields():
     api = json.loads((base / "participant-api.v1.json").read_text(encoding="utf-8"))
     assert all(path.startswith("/v1/") for path in api["paths"])
     major, minor, _ = api["info"]["version"].split("-")[0].split(".")
-    assert major == str(SCHEMA_VERSION) and int(minor) >= 1
+    assert major == str(SCHEMA_VERSION)
+    assert int(minor) >= 1
     schemas = api["components"]["schemas"]
     for name in ("Description", "CommitResult"):
         assert schemas[name].get("additionalProperties", True) is not False, name
@@ -2510,7 +2575,8 @@ def test_a_remote_that_refuses_this_run_is_held_to_the_plan_it_runs(data_path):
         busy["on"] = True
         second = _coordinate(house, site)
         status = second["fed_remote_status_garage"].iloc[0]
-        assert status.startswith("refused") and "held" in status, status
+        assert status.startswith("refused"), status
+        assert "held" in status, status
         assert np.allclose(second["fed_remote_power_garage"].values, took)
         assert _balanced(second, second["fed_remote_power_garage"])
     finally:
@@ -2533,7 +2599,8 @@ def test_an_unreachable_remote_is_held_to_the_plan_it_was_last_committed_to(data
         server.server_close()
     second = _coordinate(house, site)
     status = second["fed_remote_status_garage"].iloc[0]
-    assert status.startswith("unreachable") and "held" in status, status
+    assert status.startswith("unreachable"), status
+    assert "held" in status, status
     assert np.allclose(second["fed_remote_power_garage"].values, took)
     assert _balanced(second, second["fed_remote_power_garage"])
 
@@ -2676,7 +2743,8 @@ def test_no_proxy_from_the_environment_sees_a_token(monkeypatch):
     ):
         participant_api.soc_now(conf, logger)
     proxies = [h for h in built if isinstance(h, urllib.request.ProxyHandler)]
-    assert proxies and all(h.proxies == {} for h in proxies)
+    assert proxies
+    assert all(h.proxies == {} for h in proxies)
 
 
 def test_a_commit_that_cannot_start_leaves_no_record_and_frees_the_slot(monkeypatch):
@@ -2700,7 +2768,8 @@ def test_a_commit_that_cannot_start_leaves_no_record_and_frees_the_slot(monkeypa
 
     monkeypatch.setattr(threading.Thread, "start", no_thread)
     assert service.handle("POST", "/v1/commit", {}, _commit_body())[0] == 409
-    assert service.handle("GET", "/v1/commit/q1", {}, None)[0] == 404 and released == [1]
+    assert service.handle("GET", "/v1/commit/q1", {}, None)[0] == 404
+    assert released == [1]
 
 
 def test_a_commit_runs_in_a_thread_the_process_waits_for():
@@ -2893,7 +2962,8 @@ def test_a_null_rho_is_a_bad_request():
         "rho": None,
     }
     status, problem = service.handle("POST", "/v1/query", {}, json.dumps(query).encode())
-    assert status == 400 and "rho" in problem["detail"]
+    assert status == 400
+    assert "rho" in problem["detail"]
 
 
 class _StepperCase:
@@ -2941,9 +3011,12 @@ def test_a_committed_plan_is_published_again_at_each_slot(data_path):
     assert case.published == ["2026-11-21T10:30:01Z"]
     released = []
     out = case.tick("2026-11-21T11:30:01Z", begin=lambda: ("ok", lambda: released.append(1)))
-    assert out == "published" and released == [1] and len(case.published) == 2
+    assert out == "published"
+    assert released == [1]
+    assert len(case.published) == 2
     assert case.tick("2026-11-21T12:00:01Z") == "stop"  # ended: Home Assistant keeps the last
-    assert len(case.published) == 2 and not case.stepper.superseded
+    assert len(case.published) == 2
+    assert not case.stepper.superseded
 
 
 def test_stepping_stops_for_a_newer_commit_or_plan(data_path):
@@ -2951,11 +3024,13 @@ def test_stepping_stops_for_a_newer_commit_or_plan(data_path):
     (this EMHASS ran its own) stops it too."""
     case = _StepperCase(data_path)
     case.stepper._gen = 2  # a newer commit is followed
-    assert case.tick("2026-11-21T10:30:01Z") == "stop" and case.published == []
+    assert case.tick("2026-11-21T10:30:01Z") == "stop"
+    assert case.published == []
     # this EMHASS saved a plan of its own - starting in the same slot, too
     case = _StepperCase(data_path)
     plan_store.record(data_path, plan_store.serialize(case.res), "2026-11-21T10:10:00Z", "1.0")
-    assert case.tick("2026-11-21T10:30:01Z") == "stop" and case.published == []
+    assert case.tick("2026-11-21T10:30:01Z") == "stop"
+    assert case.published == []
     assert case.stepper.superseded
 
 
@@ -2964,7 +3039,8 @@ def test_emhass_says_it_steps_its_plans():
 
     service = _service(lambda p, a: ("accepted", ""))
     _, described = service.handle("GET", "/v1/describe", {}, None)
-    assert "plan_steps" in FEATURES and "plan_steps" in described["features"]
+    assert "plan_steps" in FEATURES
+    assert "plan_steps" in described["features"]
 
 
 # --------------------------------------------------------------------------
@@ -3137,7 +3213,8 @@ def test_a_slot_that_is_busy_for_a_moment_is_published_when_it_is_free(data_path
         publish=publish,
         now_first=True,
     )
-    assert done.wait(5) and tries["n"] == 3
+    assert done.wait(5)
+    assert tries["n"] == 3
     stepper.stop()
     failing = PlanStepper()
     calls = []
@@ -3165,20 +3242,18 @@ def test_a_slot_that_is_busy_for_a_moment_is_published_when_it_is_free(data_path
         assert failing.join(10.0)
 
 
-def test_a_commit_waits_briefly_for_a_slot_the_stepper_holds(data_path):
+def test_a_commit_waits_briefly_for_a_slot_the_stepper_holds(data_path, monkeypatch):
     """The stepper holds the live-optimization slot a moment at each slot
     boundary: a commit then waits for it, rather than being refused."""
-    saved = web_server.emhass_conf
-    web_server.emhass_conf = {**saved, "data_path": data_path}
-    try:
-        holder = open(web_server._live_optim_slot(), "a+")
-        assert utils.try_lock_file(holder)
-        threading.Timer(0.5, lambda: (utils.unlock_file(holder), holder.close())).start()
-        taken, release = web_server._take_live_optim_slot()
-        assert taken == "ok"
-        release()
-    finally:
-        web_server.emhass_conf = saved
+    monkeypatch.setattr(
+        web_server, "emhass_conf", {**web_server.emhass_conf, "data_path": data_path}
+    )
+    holder = open(web_server._live_optim_slot(), "a+")
+    assert utils.try_lock_file(holder)
+    threading.Timer(0.5, lambda: (utils.unlock_file(holder), holder.close())).start()
+    taken, release = web_server._take_live_optim_slot()
+    assert taken == "ok"
+    release()
 
 
 def test_a_stale_fallback_is_never_planned_around(data_path):
@@ -3193,8 +3268,10 @@ def test_a_stale_fallback_is_never_planned_around(data_path):
     opt.fed_running = {"garage": np.ones(2)}
     opt.fed_site_remotes = ["garage"]
     res, reason = optimization._coordinated_plan(opt)
-    assert res is None and reason
-    assert opt.fed_running == {} and optimization._remotes_running_w(opt) is None
+    assert res is None
+    assert reason
+    assert opt.fed_running == {}
+    assert optimization._remotes_running_w(opt) is None
 
 
 # --------------------------------------------------------------------------
@@ -3225,7 +3302,8 @@ def test_a_config_the_coordinator_cannot_plan_still_counts_what_remotes_run(tmp_
     }
     opt.plant_conf = {"number_of_inverters": 2, "inverter_ac_output_max": [1, 1]}
     res, reason = optimization._coordinated_plan(opt, data_opt=pd.DataFrame(index=index))
-    assert res is None and reason
+    assert res is None
+    assert reason
     assert optimization._remotes_running_w(opt).tolist() == [7000.0, 7000.0, 0.0, 0.0]
     assert backend.fallback_columns(opt)["fed_remote_status_garage"].endswith("held)")
 
@@ -3244,7 +3322,8 @@ def test_a_plan_of_its_own_ends_the_commit_it_reports_at_once(data_path):
     stepper.following, stepper.stamp = "a", stamp
     assert _active_commit(log, stepper, data_path)["commit_id"] == "a"
     plan_store.record(data_path, [], "2026-11-21T10:20:00Z", "1.0")  # its own run
-    assert _active_commit(log, stepper, data_path) is None and stepper.superseded
+    assert _active_commit(log, stepper, data_path) is None
+    assert stepper.superseded
 
 
 def test_a_step_checks_again_once_it_has_the_slot(data_path):
@@ -3257,7 +3336,8 @@ def test_a_step_checks_again_once_it_has_the_slot(data_path):
         return "ok", None
 
     assert case.tick("2026-11-21T10:30:01Z", begin=begin) == "stop"
-    assert case.published == [] and case.stepper.superseded
+    assert case.published == []
+    assert case.stepper.superseded
 
 
 def test_a_step_not_published_is_tried_again_in_the_slot(data_path):
@@ -3319,7 +3399,8 @@ def test_a_commit_that_raises_while_publishing_is_followed_as_partial(data_path,
     service = pa.make_service(ec, params, TOKEN, logger)
     res = pd.DataFrame({"P_deferrable0": 1.0}, index=pd.date_range(_now(), periods=2, freq="30min"))
     out = service._commit(None, Answer(np.zeros(2), 0.0, np.zeros(3), detail=res), "c1")
-    assert out[0] == "partial" and followed == ["c1"]
+    assert out[0] == "partial"
+    assert followed == ["c1"]
     assert pa.committed_plan_path(ec, "c1").exists()
 
 
@@ -3356,7 +3437,8 @@ def test_what_a_stepping_remote_reports_corrects_the_saved_record(tmp_path):
     rp = mock.MagicMock(key="garage", url="http://g", active_commit=None, max_power_kw=8.0)
     rp.features = frozenset({"plan_steps"})
     backend._heard(opt, running, saved, rp, _at("2026-11-21T10:00:00+00:00"))
-    assert running == {} and saved == {}
+    assert running == {}
+    assert saved == {}
     stored = json.loads((tmp_path / "coordinator_remote_commits.json").read_text())
     assert stored == {}
 
@@ -3409,11 +3491,13 @@ def test_a_commit_cut_off_by_a_restart_keeps_the_stamp_it_was_resumed_with(data_
     log._records["b"]["state"] = "partial"  # as a restart reads a running one back
     params = _params(ec, **GARAGE)
     pa._resume(ec, params, logger, stepper, None)
-    assert followed == [("b", s2)] and log.get("b")["plan_stamp"] == s2
+    assert followed == [("b", s2)]
+    assert log.get("b")["plan_stamp"] == s2
     plan_store.record(data_path, [], "2026-11-21T10:20:00Z", "1.0")  # its own run
     stepper.resumed = None  # a second restart (or new params)
     pa._resume(ec, params, logger, stepper, None)
-    assert followed == [("b", s2)] and stepper.superseded
+    assert followed == [("b", s2)]
+    assert stepper.superseded
     assert pa._active_commit(log, stepper, data_path) is None
 
 
@@ -3469,9 +3553,12 @@ def test_stepping_follows_its_params(data_path, monkeypatch, change):
     monkeypatch.setattr(pa, "_current_params", lambda conf, fallback: now)
     out = case.tick("2026-11-21T10:30:01Z")
     if "participant_api" in now["optim_conf"]:  # continual_publish
-        assert out == "stop" and case.stepper.superseded and case.published == []
+        assert out == "stop"
+        assert case.stepper.superseded
+        assert case.published == []
     else:  # switched off: stepped all the same, under the prefix it was committed with
-        assert out == "published" and not case.stepper.superseded
+        assert out == "published"
+        assert not case.stepper.superseded
 
 
 def test_a_new_prefix_is_used_at_the_next_step(data_path, monkeypatch):
@@ -3503,7 +3590,8 @@ def test_a_commit_id_never_names_a_path(data_path):
     ec = _conf(data_path)
     for cid in ("../../etc/passwd", "a/b", "q1"):
         path = committed_plan_path(ec, cid)
-        assert path.parent == data_path / COMMITTED_PLANS and "/" not in path.name
+        assert path.parent == data_path / COMMITTED_PLANS
+        assert "/" not in path.name
 
 
 def test_a_dry_run_writes_no_record_of_what_remotes_run(tmp_path):
@@ -3538,10 +3626,12 @@ def test_the_commit_that_may_run_is_never_pruned(tmp_path):
     log.end("b", "refused", "no")
     with pytest.raises(CommitNotRecorded, match="are kept"):
         log.begin("c", [1.0], _HORIZON)  # b is within its window: kept
-    assert log.get("old") is not None and log.get("b") is not None
+    assert log.get("old") is not None
+    assert log.get("b") is not None
     assert len(log.records()) == 2
     again = CommitLog(path, keep_s=3600.0, max_entries=2)  # a restart
-    assert again.get("old") is not None and again.latest(running=True)["commit_id"] == "old"
+    assert again.get("old") is not None
+    assert again.latest(running=True)["commit_id"] == "old"
 
 
 def test_a_commit_carries_its_stamp_before_it_publishes(data_path, monkeypatch):
@@ -3590,25 +3680,23 @@ def test_a_partial_commit_is_stepped_at_once(data_path, monkeypatch):
     assert calls == [True]
 
 
-def test_a_commit_this_emhass_cannot_take_is_refused_not_unavailable(data_path):
+def test_a_commit_this_emhass_cannot_take_is_refused_not_unavailable(data_path, monkeypatch):
     """Without its token, a commit is refused (409: nothing ran), never 503,
     which a coordinator reads as "it may have run"; other calls stay 503."""
     params = _params(_conf(data_path), **GARAGE)
+    monkeypatch.setattr(
+        web_server, "emhass_conf", {**web_server.emhass_conf, "data_path": data_path}
+    )
+    monkeypatch.delitem(web_server.params_secrets, "participant_token", raising=False)
 
     async def post(op):
-        saved = web_server.emhass_conf
-        web_server.emhass_conf = {**saved, "data_path": data_path}
-        web_server.params_secrets.pop("participant_token", None)
         (data_path / "params.json").write_bytes(state_files.params_content(None, params))
-        try:
-            client = web_server.app.test_client()
-            if op == "commit":
-                r = await client.post("/participant/v1/commit", data=b"{}")
-            else:
-                r = await client.get("/participant/v1/describe")
-            return r.status_code
-        finally:
-            web_server.emhass_conf = saved
+        client = web_server.app.test_client()
+        if op == "commit":
+            r = await client.post("/participant/v1/commit", data=b"{}")
+        else:
+            r = await client.get("/participant/v1/describe")
+        return r.status_code
 
     assert asyncio.run(post("commit")) == 409
     assert asyncio.run(post("describe")) == 503
@@ -3663,7 +3751,8 @@ def test_continual_publish_ends_a_plan_for_good(data_path, monkeypatch):
     on = copy.deepcopy(params)
     on["retrieve_hass_conf"]["continual_publish"] = True
     pa._resume(ec, on, logger, stepper, None)
-    assert followed == [] and log.get("a")["superseded"] is True
+    assert followed == []
+    assert log.get("a")["superseded"] is True
     assert pa._active_commit(log, stepper, data_path) is None
     stepper2 = pa.PlanStepper()  # a restart, with it off again
     monkeypatch.setattr(stepper2, "follow", lambda *a, **k: followed.append(a[:2]))
@@ -3687,8 +3776,10 @@ def test_a_plan_that_ended_while_down_is_published_once_at_its_last_value(data_p
         pd.Timestamp("2026-11-21T14:00:01Z"),
         True,
     )
-    assert out == "stop" and case.published == ["last"]
-    assert case.tick("2026-11-21T14:30:01Z") == "stop" and case.published == ["last"]
+    assert out == "stop"
+    assert case.published == ["last"]
+    assert case.tick("2026-11-21T14:30:01Z") == "stop"
+    assert case.published == ["last"]
 
 
 def test_a_remote_that_does_not_step_is_held_from_its_commit_on():
@@ -3778,7 +3869,8 @@ def test_a_resume_with_the_api_off_publishes_under_the_commits_prefix(data_path,
     resumed = []
     monkeypatch.setattr(stepper, "follow", lambda *a, **k: resumed.append(a[3]))
     pa._resume(ec, params, logger, stepper, None)
-    assert resumed and resumed[0]["optim_conf"]["participant_api"]["publish_prefix"] == "garage_"
+    assert resumed
+    assert resumed[0]["optim_conf"]["participant_api"]["publish_prefix"] == "garage_"
 
 
 def test_web_server_start_up_resumes_stepping_even_with_the_api_off(data_path, monkeypatch):
@@ -3811,7 +3903,8 @@ def test_a_commit_cut_off_before_its_plan_was_kept_leaves_the_one_that_ran(data_
     log._records["x"]["state"] = "partial"  # as a restart reads a running one back
     assert not pa.committed_plan_path(ec, "x").exists()
     pa._resume(ec, _params(ec, **GARAGE), logger, stepper, None)
-    assert followed == [("a", stamp)] and log.get("x")["state"] == "refused"
+    assert followed == [("a", stamp)]
+    assert log.get("x")["state"] == "refused"
 
 
 def test_a_resume_yields_to_a_commit_followed_meanwhile(data_path, monkeypatch):
@@ -3834,7 +3927,8 @@ def test_a_resume_yields_to_a_commit_followed_meanwhile(data_path, monkeypatch):
     pa._resume(ec, _params(ec, **GARAGE), logger, stepper, None)
     # it asks to follow only as of the generation it began with, which the
     # commit has moved past: follow() then starts nothing (tested on its own)
-    assert asked == [0] and stepper.generation() == 1
+    assert asked == [0]
+    assert stepper.generation() == 1
 
 
 def test_the_participant_service_is_built_once_however_many_ask(data_path, monkeypatch):
@@ -3860,7 +3954,8 @@ def test_the_participant_service_is_built_once_however_many_ask(data_path, monke
             *(web_server._participant_service_for_params() for _ in range(5))
         )
 
-    assert asyncio.run(many()) == ["svc"] * 5 and built == [1]
+    assert asyncio.run(many()) == ["svc"] * 5
+    assert built == [1]
 
 
 # --------------------------------------------------------------------------
@@ -3912,8 +4007,11 @@ def test_a_commit_whose_plan_cannot_be_kept_is_refused_unpublished(data_path, mo
     service.log.begin("c1", [1.0], _HORIZON)
     res = pd.DataFrame({"P_deferrable0": 1.0}, index=pd.date_range(_now(), periods=2, freq="30min"))
     out = service._commit(None, Answer(np.zeros(2), 0.0, np.zeros(3), detail=res), "c1")
-    assert out[0] == "refused" and "nothing was published" in out[1] and published == []
-    assert "OSError" in out[1] and "No space" not in out[1]  # no local error text sent
+    assert out[0] == "refused"
+    assert "nothing was published" in out[1]
+    assert published == []
+    assert "OSError" in out[1]  # no local error text sent
+    assert "No space" not in out[1]
 
 
 def test_a_resume_never_overtakes_a_commit_followed_meanwhile(data_path):
@@ -3936,7 +4034,8 @@ def test_a_plan_store_it_cannot_read_now_is_tried_again_not_taken_as_replaced(
     case = _StepperCase(data_path)
     monkeypatch.setattr(plan_store, "read", lambda path: None)  # the file is there, unreadable
     assert case.tick("2026-11-21T10:30:01Z") == "busy"
-    assert not case.stepper.superseded and case.published == []
+    assert not case.stepper.superseded
+    assert case.published == []
 
 
 def test_no_plan_is_stepped_without_a_prefix(data_path, monkeypatch):
@@ -3961,7 +4060,8 @@ def test_no_plan_is_stepped_without_a_prefix(data_path, monkeypatch):
         lambda *a: (case.published.append(1), ("accepted", ""))[1],
         pd.Timestamp("2026-11-21T10:30:01Z"),
     )
-    assert out == "busy" and case.published == []  # tried again; published once known
+    assert out == "busy"  # tried again; published once known
+    assert case.published == []
 
 
 def test_without_a_site_no_remote_is_held(tmp_path):
@@ -3998,7 +4098,9 @@ def test_a_plan_store_it_cannot_read_never_ends_a_plan_elsewhere(data_path, monk
     monkeypatch.setattr(plan_store, "read", lambda path: None)  # the file is there, unreadable
     params = _params(ec, **GARAGE)
     pa._resume(ec, params, logger, stepper, None)
-    assert followed == [] and not log.get("a").get("superseded") and stepper.resumed is None
+    assert followed == []
+    assert not log.get("a").get("superseded")
+    assert stepper.resumed is None
     stepper.following, stepper.stamp = "a", stamp
     assert pa._active_commit(log, stepper, data_path)["commit_id"] == "a"
     assert not stepper.superseded
@@ -4014,7 +4116,8 @@ def test_a_plan_store_it_cannot_read_never_ends_a_plan_elsewhere(data_path, monk
     service.log.begin("c1", [1.0], _HORIZON)
     res = pd.DataFrame({"P_deferrable0": 1.0}, index=pd.date_range(_now(), periods=2, freq="30min"))
     out = service._commit(None, Answer(np.zeros(2), 0.0, np.zeros(3), detail=res), "c1")
-    assert out[0] == "refused" and published == []
+    assert out[0] == "refused"
+    assert published == []
 
 
 def test_continual_publish_ends_a_plan_even_with_its_prefix_unknown(data_path, monkeypatch):
@@ -4037,7 +4140,8 @@ def test_continual_publish_ends_a_plan_even_with_its_prefix_unknown(data_path, m
         lambda *a: ("accepted", ""),
         pd.Timestamp("2026-11-21T10:30:01Z"),
     )
-    assert out == "stop" and case.stepper.superseded
+    assert out == "stop"
+    assert case.stepper.superseded
 
 
 # --------------------------------------------------------------------------
@@ -4085,7 +4189,8 @@ def test_a_carried_plan_of_tiny_slots_needs_no_sample_per_slot():
         tracemalloc.stop()
     assert peak < 1_000_000, peak  # one sample per plan slot: over 10 MB
     # 0.001 of the first slot's 30 minutes at 5 kW, then 3 kW for good
-    assert out[0] == pytest.approx(3.0 + 2.0 * 1e-3 / 30.0) and np.allclose(out[1:], 3.0)
+    assert out[0] == pytest.approx(3.0 + 2.0 * 1e-3 / 30.0)
+    assert np.allclose(out[1:], 3.0)
 
 
 def test_a_commits_outcome_is_never_asked_for_past_its_wait():
@@ -4144,7 +4249,8 @@ def test_a_commits_outcome_is_never_asked_for_past_its_wait():
         ok, _ = rp.commit({"query_id": "q"}, np.zeros(2))
         took = _time.monotonic() - t0
         assert ok is None  # not known: its part stays in the plan
-        assert polls and took < 2.0, took  # cut off at the wait, not after 3 s
+        assert polls, took  # cut off at the wait, not after 3 s
+        assert took < 2.0, took
     finally:
         server.shutdown()
         server.server_close()
@@ -4191,12 +4297,15 @@ def test_a_commit_whose_record_cannot_be_saved_never_runs(tmp_path, monkeypatch)
     ran = []
     service = _service(lambda p, a: ran.append(1) or ("accepted", ""), log=log)
     status, problem = service.handle("POST", "/v1/commit", {}, _commit_body())
-    assert status == 409 and "could not be saved" in problem["detail"]
-    assert ran == [] and log.get("q1") is None
+    assert status == 409
+    assert "could not be saved" in problem["detail"]
+    assert ran == []
+    assert log.get("q1") is None
     monkeypatch.setattr(state_files.os, "replace", real)
     status, _ = service.handle("POST", "/v1/commit", {}, _commit_body())
     assert status == 202
-    assert _until_final(service)[1]["state"] == "accepted" and ran == [1]
+    assert _until_final(service)[1]["state"] == "accepted"
+    assert ran == [1]
 
 
 def test_a_committed_plan_that_cannot_be_read_is_resumed_later(data_path, monkeypatch):
@@ -4217,7 +4326,8 @@ def test_a_committed_plan_that_cannot_be_read_is_resumed_later(data_path, monkey
 
     monkeypatch.setattr(pa.pd, "read_csv", flaky)
     pa._resume(ec, params, logger, stepper, None)
-    assert followed == [] and stepper.resumed is None
+    assert followed == []
+    assert stepper.resumed is None
     pa._resume(ec, params, logger, stepper, None)
     assert [f[0] for f in followed] == ["a"]
 
@@ -4247,7 +4357,8 @@ def test_the_active_commit_is_never_superseded_by_a_stamp_read_before_it(monkeyp
     assert not stepper.superseded
     # a plan of its own replacing the one followed is still seen
     monkeypatch.setattr(pa, "_latest_saved", lambda conf: ("s3", None))
-    assert pa._active_commit(log, stepper, "/nowhere") is None and stepper.superseded
+    assert pa._active_commit(log, stepper, "/nowhere") is None
+    assert stepper.superseded
 
 
 @pytest.mark.parametrize("pv_all_sold", [False, True])
@@ -4378,7 +4489,9 @@ def test_a_commit_whose_record_cannot_be_annotated_is_refused_before_publishing(
     monkeypatch.setattr(service.log, "annotate", lambda cid, fields: False)
     res = pd.DataFrame({"P_deferrable0": 1.0}, index=pd.date_range(_now(), periods=2, freq="30min"))
     out = service._commit(None, Answer(np.zeros(2), 0.0, np.zeros(3), detail=res), "c1")
-    assert out[0] == "refused" and "nothing was published" in out[1] and called == []
+    assert out[0] == "refused"
+    assert "nothing was published" in out[1]
+    assert called == []
 
 
 def test_the_default_solver_heats_the_house_with_its_own_load_alone(monkeypatch):
@@ -4419,7 +4532,8 @@ def test_the_default_solver_heats_the_house_with_its_own_load_alone(monkeypatch)
     monkeypatch.setattr(Optimization, "update_thermal_params", spy_update)
     res = opt.perform_optimization(data, pv, load, buy, sell, soc_init=0.5, soc_final=0.5)
     assert np.allclose(res["P_Load"].values, np.asarray(load) + 3000.0)
-    assert seen and all(np.allclose(s, load) for s in seen)
+    assert seen
+    assert all(np.allclose(s, load) for s in seen)
     # planned again over the same problem: its thermal inputs refreshed alike
     opt.perform_optimization(data, pv, load, buy, sell, soc_init=0.5, soc_final=0.5)
     assert all(np.allclose(g, load) for g in gains)
@@ -4443,7 +4557,8 @@ def test_a_failed_note_leaves_the_record_as_it_was(tmp_path, monkeypatch):
     monkeypatch.setattr(state_files.os, "replace", real)
     assert log.annotate("c1", {"plan_stamp": "s"}) is True
     stored = json.loads((tmp_path / "participant_commits.json").read_text())
-    assert "note" not in stored[0] and stored[0]["plan_stamp"] == "s"
+    assert "note" not in stored[0]
+    assert stored[0]["plan_stamp"] == "s"
     assert log.annotate("nope", {"x": 1}) is None
 
 
@@ -4466,7 +4581,8 @@ def test_a_commit_refused_for_its_record_keeps_no_plan_to_resume(data_path, monk
     monkeypatch.setattr(service.log, "annotate", lambda cid, fields: False)
     res = pd.DataFrame({"P_deferrable0": 1.0}, index=pd.date_range(_now(), periods=2, freq="30min"))
     out = service._commit(None, Answer(np.zeros(2), 0.0, np.zeros(3), detail=res), "c1")
-    assert out[0] == "refused" and not pa.committed_plan_path(ec, "c1").exists()
+    assert out[0] == "refused"
+    assert not pa.committed_plan_path(ec, "c1").exists()
 
 
 def test_a_commit_whose_plan_cannot_be_removed_is_not_reported_refused(data_path, monkeypatch):
@@ -4524,7 +4640,8 @@ def test_a_commits_stamp_is_saved_before_its_plan_is_kept(data_path, monkeypatch
     )
     res = pd.DataFrame({"P_deferrable0": 1.0}, index=pd.date_range(_now(), periods=2, freq="30min"))
     out = service._commit(None, Answer(np.zeros(2), 0.0, np.zeros(3), detail=res), "c1")
-    assert out[0] == "refused" and order == ["stamp saved"]
+    assert out[0] == "refused"
+    assert order == ["stamp saved"]
     assert not pa.committed_plan_path(ec, "c1").exists()
 
 
@@ -4542,7 +4659,8 @@ def test_a_publish_that_cannot_be_set_up_is_refused(data_path, monkeypatch):
     monkeypatch.setattr(pa, "set_input_data_dict", fails)
     res = pd.DataFrame({"P_deferrable0": 1.0}, index=pd.date_range(_now(), periods=2, freq="30min"))
     state, why = asyncio.run(pa.publish_commit(ec, params, res, logger))
-    assert state == "refused" and "set up" in why
+    assert state == "refused"
+    assert "set up" in why
 
 
 def test_the_participant_apis_records_stay_out_of_the_action_log():
@@ -4583,12 +4701,14 @@ def test_a_commits_own_plan_is_known_by_its_origin_after_a_stop(data_path, monke
     own = plan_store.stamp(plan_store.read(data_path))
     params = _params(ec, **GARAGE)
     pa._resume(ec, params, logger, stepper, None)
-    assert followed == [("b", own)] and log.get("b")["plan_stamp"] == own
+    assert followed == [("b", own)]
+    assert log.get("b")["plan_stamp"] == own
     assert log.get("b").get("interrupted") in (None, False)
     plan_store.record(data_path, [], "2026-11-21T12:00:00Z", "1.0")  # its own run
     stepper.resumed = None
     pa._resume(ec, params, logger, stepper, None)
-    assert followed == [("b", own)] and stepper.view()[3]
+    assert followed == [("b", own)]
+    assert stepper.view()[3]
 
 
 @pytest.mark.parametrize("origin", [None, "commit:other"])
@@ -4605,7 +4725,8 @@ def test_a_plan_without_the_commits_origin_supersedes_it(data_path, monkeypatch,
     log._records["b"].update(state="partial", interrupted=True)
     plan_store.record(data_path, [], "2026-11-21T10:00:01Z", "1.0", origin=origin)
     pa._resume(ec, _params(ec, **GARAGE), logger, stepper, None)
-    assert followed == [] and stepper.view()[3]
+    assert followed == []
+    assert stepper.view()[3]
 
 
 def test_a_stepper_keeps_stepping_its_commits_own_plan_under_another_stamp(data_path):
@@ -4617,7 +4738,8 @@ def test_a_stepper_keeps_stepping_its_commits_own_plan_under_another_stamp(data_
     plan_store.record(data_path, [], "2026-11-21T10:00:05Z", "1.0", origin="commit:c")
     assert case.tick("2026-11-21T10:30:01Z") == "published"
     plan_store.record(data_path, [], "2026-11-21T10:40:00Z", "1.0")
-    assert case.tick("2026-11-21T11:00:01Z") == "stop" and case.stepper.superseded
+    assert case.tick("2026-11-21T11:00:01Z") == "stop"
+    assert case.stepper.superseded
 
 
 def test_a_commit_names_its_plan_and_follows_its_stamp_even_if_its_record_fails(
@@ -4656,8 +4778,10 @@ def test_a_commit_names_its_plan_and_follows_its_stamp_even_if_its_record_fails(
     res = pd.DataFrame({"P_deferrable0": 1.0}, index=pd.date_range(_now(), periods=2, freq="30min"))
     out = service._commit(None, Answer(np.zeros(2), 0.0, np.zeros(3), detail=res), "c1")
     saved = plan_store.stamp(plan_store.read(data_path))
-    assert seen["origin"] == "commit:c1" and out[0] == "accepted"
-    assert followed == [("c1", saved)] and out[2] == {"plan_stamp": saved}
+    assert seen["origin"] == "commit:c1"
+    assert out[0] == "accepted"
+    assert followed == [("c1", saved)]
+    assert out[2] == {"plan_stamp": saved}
 
 
 def test_a_plan_not_saved_never_names_a_stamp(data_path, monkeypatch):
@@ -4688,7 +4812,8 @@ def test_the_plan_endpoint_never_serves_a_plans_origin(data_path, monkeypatch):
             return json.loads(await response.get_data())
 
     body = asyncio.run(get())
-    assert body["status"] == "ok" and "origin" not in body
+    assert body["status"] == "ok"
+    assert "origin" not in body
 
 
 # --------------------------------------------------------------------------
@@ -4820,7 +4945,8 @@ def test_a_query_with_arrays_of_anything_but_numbers_is_a_bad_request(field, val
         field: value,
     }
     status, problem = service.handle("POST", "/v1/query", {}, json.dumps(query).encode())
-    assert status == 400 and field in problem["detail"]
+    assert status == 400
+    assert field in problem["detail"]
 
 
 def test_a_commit_sent_again_for_another_horizon_is_refused():
@@ -4833,7 +4959,8 @@ def test_a_commit_sent_again_for_another_horizon_is_refused():
     body = json.loads(_commit_body())
     body["horizon"] = {**_HORIZON, "start": "2026-11-21T10:30:00+00:00"}
     status, problem = service.handle("POST", "/v1/commit", {}, json.dumps(body).encode())
-    assert status == 409 and "another horizon" in problem["detail"]
+    assert status == 409
+    assert "another horizon" in problem["detail"]
     body["horizon"] = {**_HORIZON, "start": "2026-11-21T11:00:00+01:00"}  # the same instant
     assert service.handle("POST", "/v1/commit", {}, json.dumps(body).encode())[0] == 200
 
@@ -4868,7 +4995,10 @@ def test_a_commit_whose_slot_passes_while_it_waits_for_the_lock_never_runs():
         == 200
     )
     status, _ = service.handle("POST", "/v1/commit", {}, _commit_body())
-    assert status == 409 and ran == [] and released == [1] and log.get("q1") is None
+    assert status == 409
+    assert ran == []
+    assert released == [1]
+    assert log.get("q1") is None
 
 
 def test_a_remote_token_with_the_value_of_one_of_emhass_own_secrets_is_never_sent():
@@ -5114,7 +5244,8 @@ def test_a_remote_token_no_header_can_carry_is_never_quoted():
         )
     assert "could not be sent (ValueError)" in str(caught.value)
     assert "0123456789" not in str(caught.value)
-    assert caught.value.__cause__ is None and caught.value.__context__ is None
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
 
 
 def test_the_battery_charge_logs_why_the_connection_failed():
@@ -5160,7 +5291,8 @@ def test_the_battery_charge_never_logs_the_token():
         logger.removeHandler(handler)
     text = "\n".join(record.getMessage() for record in records)
     assert "could not read sensor.soc" in text
-    assert "0123456789" not in text and "X-Other" not in text
+    assert "0123456789" not in text
+    assert "X-Other" not in text
 
 
 def test_each_remote_token_map_has_its_own_cached_optimizer():
@@ -5177,8 +5309,10 @@ def test_each_remote_token_map_has_its_own_cached_optimizer():
         oc, pc, "profit", {**rh, "remote_tokens": {"g": "s3cr3t-b"}}
     )
     c = OptimizationCache._compute_cache_key(oc, pc, "profit", dict(rh))
-    assert a != b and a == c
-    assert "s3cr3t" not in repr(a) and "s3cr3t" not in repr(b)
+    assert a != b
+    assert a == c
+    assert "s3cr3t" not in repr(a)
+    assert "s3cr3t" not in repr(b)
 
 
 @pytest.mark.parametrize("limit", ["scalar", "per slot"])
@@ -5290,13 +5424,15 @@ def test_a_corrupt_commit_file_is_kept_aside_and_recorded_anew(tmp_path):
     backend._write_remote_commits(opt, {"shed": {"state": "committed"}})
     assert json.loads(path.read_text()) == {"shed": {"state": "committed"}}
     aside = list(tmp_path.glob("coordinator_remote_commits.json.corrupt-*"))
-    assert len(aside) == 1 and aside[0].read_text() == '{"garage": {"state": "committed"'
+    assert len(aside) == 1
+    assert aside[0].read_text() == '{"garage": {"state": "committed"'
     # a list at the root is JSON, and not a record of commits: kept aside too
     path.write_text("[]")
     backend._write_remote_commits(opt, {"shed": {"state": "committed"}})
     assert json.loads(path.read_text()) == {"shed": {"state": "committed"}}
     aside = list(tmp_path.glob("coordinator_remote_commits.json.corrupt-*"))
-    assert len(aside) == 2 and "[]" in {a.read_text() for a in aside}
+    assert len(aside) == 2
+    assert "[]" in {a.read_text() for a in aside}
 
 
 def test_a_participants_commit_log_is_never_written_over_when_unreadable(tmp_path, monkeypatch):
@@ -5337,7 +5473,8 @@ def test_a_commit_log_that_is_valid_json_but_no_list_is_kept_aside(tmp_path):
     path.write_text('{"a": 1}')
     assert CommitLog(path).begin("b", [1.0])[1]
     aside = list(tmp_path.glob("participant_commits.json.corrupt-*"))
-    assert len(aside) == 1 and aside[0].read_text() == '{"a": 1}'
+    assert len(aside) == 1
+    assert aside[0].read_text() == '{"a": 1}'
 
 
 def test_a_commit_log_unreadable_at_start_up_is_resumed_once_readable(tmp_path, monkeypatch):
@@ -5361,7 +5498,8 @@ def test_a_commit_log_unreadable_at_start_up_is_resumed_once_readable(tmp_path, 
 
     monkeypatch.setattr(pathlib.Path, "read_text", refused)
     unread = CommitLog(path)
-    assert unread.latest(running=True) is None and unread.unreadable
+    assert unread.latest(running=True) is None
+    assert unread.unreadable
     stepper = participant_api.PlanStepper()
     monkeypatch.setattr(participant_api, "commit_log", lambda conf: unread)
     params = {"retrieve_hass_conf": {}, "optim_conf": {}}
@@ -5369,7 +5507,8 @@ def test_a_commit_log_unreadable_at_start_up_is_resumed_once_readable(tmp_path, 
     assert stepper.resumed is None  # tried again next time
     service = ParticipantService(lambda: {}, lambda window: _Fixed(), None, log=unread)
     status, problem = service.handle("GET", "/v1/commit/a", {}, None)
-    assert status == 503 and "cannot be read" in problem["detail"]
+    assert status == 503
+    assert "cannot be read" in problem["detail"]
     monkeypatch.setattr(pathlib.Path, "read_text", read)
     participant_api._resume({"data_path": str(tmp_path)}, params, mock.MagicMock(), stepper, None)
     assert not unread.unreadable
@@ -5391,12 +5530,15 @@ def test_a_superseded_commit_keeps_only_its_plans_digest():
     log.end("later", "accepted", "")
     old = log.records()[0]
     assert old["commit_id"] == "q1"
-    assert old["plan_kw"] is None and isinstance(old["plan_sha"], str)
+    assert old["plan_kw"] is None
+    assert isinstance(old["plan_sha"], str)
     assert log.latest()["plan_kw"] == [0.0]  # the latest that ran: whole
     status, again = service.handle("POST", "/v1/commit", {}, _commit_body())
-    assert status == 200 and again["commit_id"] == "q1"
+    assert status == 200
+    assert again["commit_id"] == "q1"
     status, problem = service.handle("POST", "/v1/commit", {}, _commit_body([2.0, 0.0]))
-    assert status == 409 and "another plan_kw" in problem["detail"]
+    assert status == 409
+    assert "another plan_kw" in problem["detail"]
 
 
 def test_the_commit_that_ran_last_keeps_its_plan_whatever_order_it_was_recorded_in():
@@ -5414,7 +5556,8 @@ def test_the_commit_that_ran_last_keeps_its_plan_whatever_order_it_was_recorded_
     log.end("b", "accepted", "")
     assert log.latest(running=True)["commit_id"] == "b"
     assert log.get("b")["plan_kw"] == [1.0]
-    assert log.get("c")["plan_kw"] is None and log.get("c")["plan_sha"]
+    assert log.get("c")["plan_kw"] is None
+    assert log.get("c")["plan_sha"]
 
 
 def test_a_commit_publishing_over_the_one_before_is_the_latest_and_read_back_so(tmp_path):
@@ -5436,7 +5579,9 @@ def test_a_commit_publishing_over_the_one_before_is_the_latest_and_read_back_so(
     assert log.latest(running=True)["commit_id"] == "b"
     after = CommitLog(path)  # EMHASS stopped while b published
     last = after.latest(running=True)
-    assert last["commit_id"] == "b" and last["interrupted"] and last["plan_kw"] == [1.0]
+    assert last["commit_id"] == "b"
+    assert last["interrupted"]
+    assert last["plan_kw"] == [1.0]
     assert after.get("a")["plan_kw"] == [0.5]  # the one before, kept whole
 
 
@@ -5452,9 +5597,12 @@ def test_a_commit_still_waiting_for_the_slot_at_a_stop_is_read_back_refused(tmp_
     assert log.started("a")
     log.begin("b", [1.0])
     after = CommitLog(path)
-    assert after.get("b")["state"] == "refused" and "took the slot" in after.get("b")["reason"]
+    assert after.get("b")["state"] == "refused"
+    assert "took the slot" in after.get("b")["reason"]
     last = after.latest(running=True)
-    assert last["commit_id"] == "a" and last["interrupted"] and last["plan_kw"] == [0.5]
+    assert last["commit_id"] == "a"
+    assert last["interrupted"]
+    assert last["plan_kw"] == [0.5]
 
 
 def test_a_running_record_of_an_older_version_is_read_back_cut_off(tmp_path):
@@ -5469,7 +5617,9 @@ def test_a_running_record_of_an_older_version_is_read_back_cut_off(tmp_path):
     del records[0]["started"]
     path.write_text(json.dumps(records))
     a = CommitLog(path).get("a")
-    assert a["state"] == "partial" and a["interrupted"] and a["plan_kw"] == [1.0]
+    assert a["state"] == "partial"
+    assert a["interrupted"]
+    assert a["plan_kw"] == [1.0]
 
 
 def test_a_start_that_cannot_be_saved_is_read_back_as_never_run(tmp_path):
@@ -5496,7 +5646,9 @@ def test_a_start_that_cannot_be_saved_is_read_back_as_never_run(tmp_path):
     log.begin = begin_then_fail_saves
     with time_machine.travel("2026-11-21T09:50:00+00:00"):
         status, problem = service.handle("POST", "/v1/commit", {}, _commit_body())
-        assert status == 409 and released == [1] and log.get("q1") is None
+        assert status == 409
+        assert released == [1]
+        assert log.get("q1") is None
         assert CommitLog(path).get("q1")["state"] == "refused"
 
 
@@ -5516,8 +5668,10 @@ def test_an_outcome_with_fields_json_cannot_hold_is_still_recorded(tmp_path):
         {"held_slot": np.int64(0), "when": pd.Timestamp("2026-11-29"), "plan_stamp": "s1"},
     )
     on_disk = {r["commit_id"]: r for r in json.loads(path.read_text())}
-    assert on_disk["a"]["state"] == "accepted" and on_disk["a"]["plan_stamp"] == "s1"
-    assert "when" not in on_disk["a"] and "held_slot" not in on_disk["a"]
+    assert on_disk["a"]["state"] == "accepted"
+    assert on_disk["a"]["plan_stamp"] == "s1"
+    assert "when" not in on_disk["a"]
+    assert "held_slot" not in on_disk["a"]
     assert log.begin("b", [1.0])[1]
     assert "b" in {r["commit_id"] for r in json.loads(path.read_text())}
 
@@ -5532,7 +5686,8 @@ def test_an_outcome_kept_in_memory_when_the_disk_fails_keeps_its_fields(tmp_path
     assert log.started("a")
     log._save = lambda: False  # the disk is full
     log.end("a", "accepted", "", {"plan_stamp": "s1"})
-    assert log.get("a")["state"] == "accepted" and log.get("a")["plan_stamp"] == "s1"
+    assert log.get("a")["state"] == "accepted"
+    assert log.get("a")["plan_stamp"] == "s1"
 
 
 def test_a_field_that_cannot_be_saved_never_outlasts_a_disk_failure(tmp_path):
@@ -5550,7 +5705,8 @@ def test_a_field_that_cannot_be_saved_never_outlasts_a_disk_failure(tmp_path):
     log._save = save  # and freed
     assert log.begin("b", [1.0])[1]
     on_disk = {r["commit_id"]: r for r in json.loads(path.read_text())}
-    assert on_disk["a"]["state"] == "accepted" and "b" in on_disk
+    assert on_disk["a"]["state"] == "accepted"
+    assert "b" in on_disk
 
 
 def test_a_hosts_fields_never_replace_a_records_own(tmp_path):
@@ -5568,8 +5724,10 @@ def test_a_hosts_fields_never_replace_a_records_own(tmp_path):
     log.end("a", "accepted", "", {"received": "x", "updated": "x", "signatures": ["mine"]})
     assert [r["commit_id"] for r in log.records()] == ["a"]
     again = CommitLog(path).get("a")
-    assert again["state"] == "accepted" and again["signatures"] == []
-    assert again["received"] == r0["received"] and again["updated"] != "x"
+    assert again["state"] == "accepted"
+    assert again["signatures"] == []
+    assert again["received"] == r0["received"]
+    assert again["updated"] != "x"
 
 
 def test_a_hosts_value_is_kept_as_it_was_saved(tmp_path):
@@ -5613,7 +5771,8 @@ def test_a_hosts_value_that_is_not_strict_json_is_left_out(tmp_path):
     text = path.read_text()
     assert "NaN" not in text
     a = {r["commit_id"]: r for r in json.loads(text)}["a"]
-    assert a["plan_stamp"] == "s1" and "info" not in a
+    assert a["plan_stamp"] == "s1"
+    assert "info" not in a
 
 
 @pytest.mark.parametrize("bad", [[{}], "mixed"])
@@ -5630,7 +5789,8 @@ def test_a_list_with_a_record_it_cannot_read_is_kept_aside(tmp_path, bad):
     path.write_text(json.dumps(bad))
     log = CommitLog(path)
     aside = list(tmp_path.glob("participant_commits.json.corrupt-*"))
-    assert len(aside) == 1 and json.loads(aside[0].read_text()) == bad
+    assert len(aside) == 1
+    assert json.loads(aside[0].read_text()) == bad
     assert [r["commit_id"] for r in log.records()] == [
         r["commit_id"] for r in bad if isinstance(r.get("commit_id"), str)
     ]
@@ -5688,7 +5848,8 @@ def test_the_plan_its_stepper_follows_is_kept_whole():
     assert log.get("a")["plan_kw"] == [1.0]
     log.pinned = lambda: "b"
     log.records()
-    assert log.get("a")["plan_kw"] is None and log.get("a")["plan_sha"]
+    assert log.get("a")["plan_kw"] is None
+    assert log.get("a")["plan_sha"]
 
 
 def test_a_start_that_cannot_be_saved_is_undone_in_memory():
@@ -5719,7 +5880,8 @@ def test_a_resume_that_could_not_read_is_tried_again_with_no_participant_api(mon
     monkeypatch.setattr(participant_api, "read_params", params)
     monkeypatch.setattr(participant_api, "resume_steps", lambda *a: ran.append(1))
     asyncio.run(web_server._retry_resume())
-    assert ran == [1] and web_server._resume_retry["task"] is None
+    assert ran == [1]
+    assert web_server._resume_retry["task"] is None
 
 
 def test_a_duplicate_commit_to_a_participant_that_runs_no_plans_is_checked():
@@ -5741,7 +5903,8 @@ def test_a_duplicate_commit_to_a_participant_that_runs_no_plans_is_checked():
     log.begin = the_other_post_first
     with time_machine.travel("2026-11-21T09:50:00+00:00"):
         status, problem = service.handle("POST", "/v1/commit", {}, _commit_body())
-    assert status == 409 and "another plan_kw" in problem["detail"]
+    assert status == 409
+    assert "another plan_kw" in problem["detail"]
 
 
 def test_a_resend_gets_the_same_answer_before_and_after_compaction():
@@ -5775,7 +5938,8 @@ def test_a_record_with_a_plan_it_cannot_read_is_kept_aside(tmp_path):
     path.write_text(json.dumps(records))
     log = CommitLog(path)
     assert [r["commit_id"] for r in log.records()] == ["x", "y"]  # x known, without its plan
-    assert log.get("x")["plan_lost"] and log.get("y")["plan_kw"] == [1.0]
+    assert log.get("x")["plan_lost"]
+    assert log.get("y")["plan_kw"] == [1.0]
     assert list(tmp_path.glob("participant_commits.json.corrupt-*"))
 
 
@@ -5804,7 +5968,8 @@ def test_a_resume_retry_goes_on_after_a_failure(tmp_path, monkeypatch):
         participant_api.resume_steps(conf, {"retrieve_hass_conf": {}, "optim_conf": {}}, logger)
     assert participant_api.resume_pending(conf)  # not taken for one that ran
     asyncio.run(web_server._retry_resume())
-    assert calls == [1, 1] and not participant_api.resume_pending(conf)
+    assert calls == [1, 1]
+    assert not participant_api.resume_pending(conf)
 
 
 def test_a_resume_retry_goes_on_while_its_params_file_is_absent(tmp_path, monkeypatch):
@@ -5826,7 +5991,8 @@ def test_a_resume_retry_goes_on_while_its_params_file_is_absent(tmp_path, monkey
     monkeypatch.setattr(participant_api, "resume_steps", resume)
     monkeypatch.setattr(participant_api, "resume_pending", lambda c: not resumed)
     asyncio.run(web_server._retry_resume())
-    assert reads == [1, 1, 1] and resumed == [1]
+    assert reads == [1, 1, 1]
+    assert resumed == [1]
 
 
 def test_a_resume_that_keeps_failing_never_stops_the_participant_api(data_path, monkeypatch):
@@ -5896,12 +6062,15 @@ def test_a_commit_whose_stepping_cannot_start_is_stepped_by_the_next_resume(data
     hooked = []
     monkeypatch.setattr(pa, "resume_pending_hook", lambda: hooked.append(1))
     out = service._commit(None, Answer(np.zeros(2), 0.0, np.zeros(3), detail=res), "c1")
-    assert out[0] == "accepted" and pa.resume_pending(ec) and hooked == [1]
+    assert out[0] == "accepted"
+    assert pa.resume_pending(ec)
+    assert hooked == [1]
     service.log.end("c1", out[0], out[1], out[2])  # as the worker records it
     monkeypatch.undo()  # its thread starts now
     monkeypatch.setattr(pa, "_publish_now", lambda *a: ("accepted", ""))
     pa.resume_steps(ec, _params(ec, **GARAGE), logger)
-    assert stepper.view()[1] == "c1" and not pa.resume_pending(ec)
+    assert stepper.view()[1] == "c1"
+    assert not pa.resume_pending(ec)
     stepper.stop()
 
 
@@ -5926,7 +6095,8 @@ def test_describe_says_it_cannot_tell_while_a_commit_is_not_read_back():
         lambda: {}, lambda window: _Fixed(), None, log=CommitLog(), active=unknown
     )
     status, problem = service.handle("GET", "/v1/describe", {}, None)
-    assert status == 503 and "cannot be told" in problem["detail"]
+    assert status == 503
+    assert "cannot be told" in problem["detail"]
 
 
 def test_an_accepted_commit_not_read_back_is_unknown_not_absent(tmp_path, monkeypatch):
@@ -6029,7 +6199,9 @@ def test_a_known_commit_whose_plan_cannot_be_read_is_kept_by_its_id(tmp_path):
     path.write_text(json.dumps(records))
     again = CommitLog(path)
     q1 = again.get("q1")
-    assert q1["state"] == "accepted" and q1["plan_kw"] is None and q1["plan_lost"]
+    assert q1["state"] == "accepted"
+    assert q1["plan_kw"] is None
+    assert q1["plan_lost"]
     assert not _same_plan(np.array([1.0]), q1)
     assert list(tmp_path.glob("participant_commits.json.corrupt-*"))
     import shutil
@@ -6062,7 +6234,8 @@ def test_a_followed_commit_whose_record_lost_its_plan_is_unknown(data_path, monk
         "start": "2026-01-01T00:00:00+00:00",
     }
     over = participant_api._known_active_commit(conf, log, stepper)  # its plan is over
-    assert over["commit_id"] == "c1" and over["plan_lost"]  # reported, marked lost
+    assert over["commit_id"] == "c1"  # reported, marked lost
+    assert over["plan_lost"]
 
 
 def test_a_plan_of_its_own_ends_a_commit_whose_plan_cannot_be_read(data_path, monkeypatch):
@@ -6079,7 +6252,9 @@ def test_a_plan_of_its_own_ends_a_commit_whose_plan_cannot_be_read(data_path, mo
     plan_store.record(data_path, [], "2026-11-21T12:00:00Z", "1.0")  # its own run since
     pa.committed_plan_path(ec, "b").write_text("not a plan")
     pa._resume(ec, _params(ec, **GARAGE), logger, stepper, None)
-    assert followed == [] and log.get("b")["superseded"] and stepper.resumed is not None
+    assert followed == []
+    assert log.get("b")["superseded"]
+    assert stepper.resumed is not None
 
 
 def test_a_supersession_describe_sees_is_written_to_the_log(data_path):
@@ -6113,7 +6288,8 @@ def test_an_empty_saved_plan_is_a_lost_plan(tmp_path):
     log.end("q1", "accepted", "")
     path.write_text(path.read_text().replace('"plan_kw": [1.0]', '"plan_kw": []'))
     q1 = CommitLog(path).get("q1")
-    assert q1["plan_kw"] is None and q1["plan_lost"]
+    assert q1["plan_kw"] is None
+    assert q1["plan_lost"]
 
 
 def test_a_record_whose_age_cannot_be_read_still_ages_out(tmp_path, monkeypatch):
@@ -6181,7 +6357,8 @@ def test_a_coordinator_keeps_its_record_of_a_remote_whose_plan_was_lost():
             "horizon": saved_record["horizon"],
         }
     )
-    assert lost["plan_lost"] is True and lost["plan_kw"] is None
+    assert lost["plan_lost"] is True
+    assert lost["plan_kw"] is None
     rp = types.SimpleNamespace(
         key="garage", url=url, active_commit=lost, features=["plan_steps"], max_power_kw=10.0
     )
@@ -6207,9 +6384,12 @@ def test_a_commit_whose_plan_was_lost_is_answered_and_never_run_again(tmp_path):
     path.write_text(path.read_text().replace('"plan_kw": [1.0, 0.0]', '"plan_kw": [null, 0.0]'))
     service = _service(lambda p, a: ("accepted", ""), log=CommitLog(path))
     status, record = service.handle("GET", "/v1/commit/q1", {}, None)
-    assert status == 200 and record["state"] == "accepted" and record["plan_lost"] is True
+    assert status == 200
+    assert record["state"] == "accepted"
+    assert record["plan_lost"] is True
     status, problem = service.handle("POST", "/v1/commit", {}, _commit_body())
-    assert status == 503 and "ask for its outcome" in problem["detail"]
+    assert status == 503
+    assert "ask for its outcome" in problem["detail"]
     # sent for another horizon: a conflict, its plan lost or not
     other = {
         "version": SCHEMA_VERSION,
@@ -6218,7 +6398,8 @@ def test_a_commit_whose_plan_was_lost_is_answered_and_never_run_again(tmp_path):
         "query_id": "q1",
     }
     status, problem = service.handle("POST", "/v1/commit", {}, json.dumps(other).encode())
-    assert status == 409 and "another horizon" in problem["detail"]
+    assert status == 409
+    assert "another horizon" in problem["detail"]
 
 
 @pytest.mark.parametrize("runs_plans", [True, False])
@@ -6243,7 +6424,9 @@ def test_a_matching_duplicate_in_the_race_gets_the_existing_record(runs_plans):
     log.begin = the_other_post_first
     with time_machine.travel("2026-11-21T09:50:00+00:00"):
         status, record = service.handle("POST", "/v1/commit", {}, _commit_body())
-    assert status == 202 and record["commit_id"] == "q1" and record["state"] == "running"
+    assert status == 202
+    assert record["commit_id"] == "q1"
+    assert record["state"] == "running"
     assert ran == []  # the first POST's record, not run again by this one
 
 
@@ -6374,7 +6557,8 @@ def test_a_record_with_no_receipt_time_is_kept_by_its_id(tmp_path, ts):
     records[0]["received_ts"] = ts
     path.write_text(json.dumps(records))
     q1 = CommitLog(path).get("q1")
-    assert q1["state"] == "accepted" and isinstance(q1["received_ts"], float)
+    assert q1["state"] == "accepted"
+    assert isinstance(q1["received_ts"], float)
 
 
 @pytest.mark.parametrize("started", [None, "yes"])
@@ -6389,7 +6573,8 @@ def test_only_an_explicit_not_started_reads_back_as_never_run(tmp_path, started)
     records[0]["started"] = started
     path.write_text(json.dumps(records))
     q1 = CommitLog(path).get("q1")
-    assert q1["state"] == "partial" and q1["interrupted"]
+    assert q1["state"] == "partial"
+    assert q1["interrupted"]
 
 
 def test_a_resume_left_pending_by_a_request_is_retried_in_the_background(monkeypatch):
@@ -6493,7 +6678,8 @@ def test_on_published_is_called_once_after_the_first_accepted_publish(data_path)
     assert done.wait(5)
     threading.Event().wait(0.2)
     stepper.stop()
-    assert stepper.join(5) and fired == [3]
+    assert stepper.join(5)
+    assert fired == [3]
 
 
 def test_on_published_is_never_called_for_another_generations_publish(data_path):
@@ -6518,7 +6704,8 @@ def test_on_published_is_never_called_for_another_generations_publish(data_path)
     )
     threading.Event().wait(0.4)
     stepper.stop()
-    assert stepper.join(5) and fired == []
+    assert stepper.join(5)
+    assert fired == []
 
 
 def test_two_corrupt_files_in_one_second_are_both_kept_aside(tmp_path, monkeypatch):
@@ -6555,7 +6742,8 @@ def test_a_plan_whose_length_is_not_its_horizons_is_a_lost_plan(tmp_path):
     log.end("q1", "accepted", "")
     path.write_text(path.read_text().replace('"plan_kw": [1.0, 0.0]', '"plan_kw": [1.0]'))
     q1 = CommitLog(path).get("q1")
-    assert q1["plan_kw"] is None and q1["plan_lost"]
+    assert q1["plan_kw"] is None
+    assert q1["plan_lost"]
 
 
 def test_a_lost_plan_is_never_held_from_a_record_saved_without_its_id():
@@ -6582,7 +6770,8 @@ def test_a_lost_plan_is_never_held_from_a_record_saved_without_its_id():
     # and it is dropped: a commit it cannot be shown to be is never held later
     running = {}
     backend._heard(mock.MagicMock(fed_dry_run=True), running, saved, rp, window)
-    assert "garage" not in saved and "garage" not in running
+    assert "garage" not in saved
+    assert "garage" not in running
 
 
 def test_a_resumed_commit_is_unknown_until_it_is_published_again(tmp_path, monkeypatch):
@@ -6637,7 +6826,8 @@ def test_an_interrupted_commit_past_its_horizon_is_not_the_held_plan(tmp_path, m
     monkeypatch.setattr(participant_api, "plan_stepper", lambda c: stepper)
     monkeypatch.setattr(participant_api, "_active_commit", lambda *a: log.get("b"))
     held = participant_api._known_active_commit(conf, log, stepper)
-    assert held["commit_id"] == "a" and held["plan_kw"] == [2.0, 2.0]
+    assert held["commit_id"] == "a"
+    assert held["plan_kw"] == [2.0, 2.0]
     url = "http://garage:5000/participant"
     rp = types.SimpleNamespace(
         key="garage",
@@ -6650,7 +6840,8 @@ def test_an_interrupted_commit_past_its_horizon_is_not_the_held_plan(tmp_path, m
     window = _at((pd.Timestamp(horizon["start"]) + pd.Timedelta(hours=2)).isoformat(), 2)
     saved, running = {}, {}
     backend._heard(mock.MagicMock(fed_dry_run=True), running, saved, rp, window)
-    assert saved["garage"]["commit_id"] == "a" and saved["garage"]["plan_kw"] == [2.0, 2.0]
+    assert saved["garage"]["commit_id"] == "a"
+    assert saved["garage"]["plan_kw"] == [2.0, 2.0]
     assert running["garage"].tolist() == [2.0, 2.0]  # the plan that was published, not b's 9
 
     # nothing ran whole before it: not reported, and not a 503
@@ -6719,7 +6910,8 @@ def test_a_settle_that_cannot_be_saved_is_tried_again_within_its_slot(data_path,
     done.wait(10)
     stepper.stop()
     assert stepper.join(5)
-    assert done.is_set() and calls[:3] == [1, 1, 1]  # within the slot, after its publish
+    assert done.is_set()  # within the slot, after its publish
+    assert calls[:3] == [1, 1, 1]
     assert len(pubs) == 1  # never published again for it
 
 
@@ -6735,7 +6927,8 @@ def test_params_are_read_off_the_event_loop(tmp_path, monkeypatch):
         return threading.get_ident()
 
     loop_thread = asyncio.run(run())
-    assert threads and threads[0] != loop_thread
+    assert threads
+    assert threads[0] != loop_thread
 
 
 def test_an_unreadable_plan_file_after_its_horizon_keeps_the_held_power(tmp_path, monkeypatch):
@@ -6757,7 +6950,8 @@ def test_an_unreadable_plan_file_after_its_horizon_keeps_the_held_power(tmp_path
     stepper.resumed = None  # its plan file could not be read back
     monkeypatch.setattr(participant_api, "plan_stepper", lambda c: stepper)
     active = commit_view(participant_api._known_active_commit(conf, log, stepper))
-    assert active["commit_id"] == "c1" and active["plan_kw"] == [2.0, 7.0]
+    assert active["commit_id"] == "c1"
+    assert active["plan_kw"] == [2.0, 7.0]
     url = "http://garage:5000/participant"
     rp = types.SimpleNamespace(
         key="garage", url=url, active_commit=active, features=["plan_steps"], max_power_kw=10.0
@@ -6794,7 +6988,8 @@ def test_the_slot_recorded_is_the_row_publish_data_posted(data_path, monkeypatch
         None,
         pd.Timestamp("2026-11-21T10:40:00Z"),
     )
-    assert out == "published" and case.stepper._published == (case.gen, 2)
+    assert out == "published"
+    assert case.stepper._published == (case.gen, 2)
     # a publish that names no row: the slot `now` picks, as before
     assert case.tick("2026-11-21T10:40:00Z") == "published"
     assert case.stepper._published == (case.gen, 1)
@@ -6814,11 +7009,13 @@ def test_publish_reports_the_row_publish_data_returned(data_path, monkeypatch):
     monkeypatch.setattr(pa, "publish_data", mock.AsyncMock(return_value=case.res.iloc[[2]]))
     row_at = []
     out = asyncio.run(pa._publish(case.ec, case.params, case.res, logger, row_at=row_at))
-    assert out == ("accepted", "") and row_at == [case.res.index[2]]
+    assert out == ("accepted", "")
+    assert row_at == [case.res.index[2]]
     monkeypatch.setattr(pa, "publish_data", mock.AsyncMock(return_value=None))
     row_at = []
     out = asyncio.run(pa._publish(case.ec, case.params, case.res, logger, row_at=row_at))
-    assert out[0] == "refused" and row_at == []
+    assert out[0] == "refused"
+    assert row_at == []
     # the time budget ran out after a post: the row came back, entities were
     # not all posted, and that is not an accepted publish
     late = case.res.iloc[[2]]
@@ -6832,7 +7029,8 @@ def test_publish_reports_the_row_publish_data_returned(data_path, monkeypatch):
     monkeypatch.setattr(pa, "publish_data", budget_ran_out)
     row_at = []
     out = asyncio.run(pa._publish(case.ec, case.params, case.res, logger, row_at=row_at))
-    assert out[0] == "partial" and row_at == []
+    assert out[0] == "partial"
+    assert row_at == []
 
 
 def test_a_settle_never_holds_up_the_next_slots_publish(data_path):
@@ -6916,7 +7114,8 @@ def test_a_settle_is_tried_again_after_its_slot_and_plan_end(data_path):
     done.wait(10)
     stepper.stop()
     assert stepper.join(5)
-    assert done.is_set() and len(pubs) == 1
+    assert done.is_set()
+    assert len(pubs) == 1
 
 
 def test_a_settle_ends_with_a_newer_commit(data_path):
@@ -7016,7 +7215,8 @@ def test_a_service_that_cannot_be_started_is_logged_out_of_the_action_log(data_p
         root.removeHandler(handler)
         web_server.participant_logger.removeHandler(handler)
         web_server.participant_logger.setLevel(level)
-    assert status == 503 and "could not be started" in body["detail"]
+    assert status == 503
+    assert "could not be started" in body["detail"]
     assert seen == [web_server.participant_logger.name]
 
 
@@ -7053,7 +7253,8 @@ def test_a_failed_follow_from_a_thread_starts_the_retry_on_the_loop(tmp_path, mo
         await web_server.after_serving()
 
     asyncio.run(run())
-    assert started == [1] and pa.resume_pending_hook is None
+    assert started == [1]
+    assert pa.resume_pending_hook is None
 
 
 def test_a_resume_while_a_commit_runs_is_decided_once_it_ends(tmp_path, monkeypatch):
@@ -7080,7 +7281,8 @@ def test_a_plan_value_too_large_for_a_float_is_kept_aside(tmp_path):
     CommitLog(path).begin("x", [1.0])
     path.write_text(path.read_text().replace("[1.0]", "[" + "9" * 400 + "]"))
     x = CommitLog(path).get("x")
-    assert x["plan_kw"] is None and x["plan_lost"]  # known by its id, without its plan
+    assert x["plan_kw"] is None  # known by its id, without its plan
+    assert x["plan_lost"]
     assert list(tmp_path.glob("participant_commits.json.corrupt-*"))
 
 
@@ -7101,7 +7303,8 @@ def test_a_commit_sent_again_while_the_log_is_unreadable_is_told_to_wait(tmp_pat
     monkeypatch.setattr(pathlib.Path, "read_text", refused)
     service = _service(lambda p, a: ("accepted", ""), log=CommitLog(path))
     status, problem = service.handle("POST", "/v1/commit", {}, _commit_body())
-    assert status == 503 and "cannot be read" in problem["detail"]
+    assert status == 503
+    assert "cannot be read" in problem["detail"]
 
 
 def test_a_commit_that_cannot_be_recorded_as_started_never_runs():
@@ -7119,8 +7322,11 @@ def test_a_commit_that_cannot_be_recorded_as_started_never_runs():
     log.started = lambda cid: False
     with time_machine.travel("2026-11-21T09:50:00+00:00"):
         status, problem = service.handle("POST", "/v1/commit", {}, _commit_body())
-    assert status == 409 and "could not start" in problem["detail"]
-    assert log.get("q1") is None and released == [1] and not ran
+    assert status == 409
+    assert "could not start" in problem["detail"]
+    assert log.get("q1") is None
+    assert released == [1]
+    assert not ran
 
 
 def test_describe_says_it_cannot_tell_while_its_commit_log_is_unreadable(tmp_path, monkeypatch):
@@ -7144,7 +7350,8 @@ def test_describe_says_it_cannot_tell_while_its_commit_log_is_unreadable(tmp_pat
     assert service.handle("GET", "/v1/describe", {}, None)[0] == 503
     monkeypatch.setattr(pathlib.Path, "read_text", read)
     status, d = service.handle("GET", "/v1/describe", {}, None)
-    assert status == 200 and d["active_commit"]["commit_id"] == "a"
+    assert status == 200
+    assert d["active_commit"]["commit_id"] == "a"
 
 
 def test_a_refused_commit_keeps_only_its_plans_digest_even_with_none_that_ran():
@@ -7173,8 +7380,10 @@ def test_the_plan_before_an_interrupted_commit_is_kept_whole(tmp_path):
     log.begin("c", [2.0])
     log.started("c")  # publishing when EMHASS stops
     after = CommitLog(path)
-    assert after.get("c")["state"] == "partial" and after.get("c")["interrupted"]
-    assert after.get("b")["plan_kw"] == [1.0] and after.get("c")["plan_kw"] == [2.0]
+    assert after.get("c")["state"] == "partial"
+    assert after.get("c")["interrupted"]
+    assert after.get("b")["plan_kw"] == [1.0]
+    assert after.get("c")["plan_kw"] == [2.0]
     assert after.get("a")["plan_kw"] is None
 
 
@@ -7193,7 +7402,8 @@ def test_a_superseded_commit_is_told_apart_by_its_digest_after_a_restart(tmp_pat
     assert service.log.get("q1")["plan_kw"] is None
     assert service.handle("POST", "/v1/commit", {}, _commit_body())[0] == 200
     status, problem = service.handle("POST", "/v1/commit", {}, _commit_body([2.0, 0.0]))
-    assert status == 409 and "another plan_kw" in problem["detail"]
+    assert status == 409
+    assert "another plan_kw" in problem["detail"]
 
 
 def test_a_commits_verdict_is_taken_only_from_its_own_record():
@@ -7234,7 +7444,8 @@ def test_a_duplicate_commit_with_another_plan_is_refused_even_in_the_race():
 
     log.begin = the_other_post_first
     status, problem = service.handle("POST", "/v1/commit", {}, _commit_body())
-    assert status == 409 and "another plan_kw" in problem["detail"]
+    assert status == 409
+    assert "another plan_kw" in problem["detail"]
 
 
 def test_a_held_slot_holds_from_the_last_slot_published():
@@ -7305,12 +7516,14 @@ def test_two_plans_saved_in_one_second_are_told_apart(data_path, monkeypatch):
     )
     plan_store.record(data_path, [], "2026-11-21T10:00:00Z", "1.0")  # the same second
     pa._resume(ec, _params(ec, **GARAGE), logger, stepper, None)
-    assert followed == [] and stepper.view()[3]
+    assert followed == []
+    assert stepper.view()[3]
     case = _StepperCase(data_path)
     case.stepper.following = "c"
     case.stamp = plan_store.stamp(plan_store.read(data_path))
     plan_store.record(data_path, [], plan_store.read(data_path)["generated_at"], "1.0")
-    assert case.tick("2026-11-21T10:30:01Z") == "stop" and case.stepper.superseded
+    assert case.tick("2026-11-21T10:30:01Z") == "stop"
+    assert case.stepper.superseded
     assert plan_store.stamp({"generated_at": "2026-11-21T10:00:00Z"}) == "2026-11-21T10:00:00Z"
 
 
@@ -7335,7 +7548,8 @@ def test_a_commit_refused_while_publishing_keeps_no_plan_to_resume(data_path, mo
     service.log.started("c1")  # on disk: running, holding the slot
     res = pd.DataFrame({"P_deferrable0": 1.0}, index=pd.date_range(_now(), periods=2, freq="30min"))
     out = service._commit(None, Answer(np.zeros(2), 0.0, np.zeros(3), detail=res), "c1")
-    assert out[0] == "refused" and not pa.committed_plan_path(ec, "c1").exists()
+    assert out[0] == "refused"
+    assert not pa.committed_plan_path(ec, "c1").exists()
     # the final record never saved: a restart reads it back as running
     again = CommitLog(data_path / pa.COMMIT_LOG_FILE)
     assert again.get("c1")["state"] == "partial"
@@ -7344,7 +7558,8 @@ def test_a_commit_refused_while_publishing_keeps_no_plan_to_resume(data_path, mo
     followed = []
     monkeypatch.setattr(stepper, "follow", lambda *a, **k: followed.append(a[:2]))
     resume(ec, _params(ec, **GARAGE), logger, stepper, None)
-    assert followed == [] and again.get("c1")["state"] == "refused"
+    assert followed == []
+    assert again.get("c1")["state"] == "refused"
 
 
 def test_a_commits_stamp_is_its_own_snapshots_not_one_saved_after_it(data_path, monkeypatch):
@@ -7371,7 +7586,8 @@ def test_a_commits_stamp_is_its_own_snapshots_not_one_saved_after_it(data_path, 
     (state, why), _ = _commit(ec, params, res, [], on_recorded=stamps.append, origin="commit:c1")
     assert state == "accepted", why
     latest = plan_store.read(data_path)
-    assert stamps == own and own[0] is not None  # its own snapshot's, exactly, once
+    assert stamps == own  # its own snapshot's, exactly, once
+    assert own[0] is not None
     assert stamps[0] != plan_store.stamp(latest)  # the latest is the local plan
     assert latest.get("origin") is None
 
@@ -7439,7 +7655,8 @@ def test_a_refusal_whose_final_record_is_not_saved_is_never_resumed(data_path, m
     followed = []
     monkeypatch.setattr(stepper, "follow", lambda *a, **k: followed.append(a[:2]))
     resume(ec, _params(ec, **GARAGE), logger, stepper, None)
-    assert followed == [] and again.get("q1")["state"] == "refused"
+    assert followed == []
+    assert again.get("q1")["state"] == "refused"
 
 
 # --------------------------------------------------------------------------
@@ -7516,7 +7733,8 @@ def test_a_resume_takes_the_stamp_and_origin_from_one_read(data_path, monkeypatc
     monkeypatch.setattr(pa.plan_store, "read", then_the_commit_saves)
     pa._resume(ec, _params(ec, **GARAGE), logger, stepper, None)
     assert log.get("b")["plan_stamp"] != local  # never the local plan's stamp
-    assert followed == [] and stepper.view()[3]  # what it read: a plan of its own
+    assert followed == []  # what it read: a plan of its own
+    assert stepper.view()[3]
 
 
 def test_a_remote_token_may_be_named_like_an_api_token():

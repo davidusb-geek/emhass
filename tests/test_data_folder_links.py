@@ -138,7 +138,8 @@ def _assert_saved(folders, names) -> None:
     nothing new."""
     for name in names:
         path = folders["real"] / name
-        assert path.is_file() and not path.is_symlink(), name
+        assert path.is_file(), name
+        assert not path.is_symlink(), name
         assert path.stat().st_size > 0, name
     if "opt_res_latest.csv" in names:
         assert (folders["real"] / "opt_res_latest.csv").read_text().startswith("timestamp,")
@@ -265,7 +266,8 @@ def test_the_private_folder_is_known_as_written_and_as_resolved(tmp_path, link):
     assert state_files.writes_without_following(resolved)
     assert not state_files.guards_outside_writes(resolved)
     # the layout decisions stay on the strings
-    assert state_files.unsigned_allowed(conf) and state_files.shared_layout(conf)
+    assert state_files.unsigned_allowed(conf)
+    assert state_files.shared_layout(conf)
 
 
 @pytest.mark.parametrize("link", ["parent", "folder"])
@@ -595,4 +597,5 @@ def test_without_folder_descriptors_a_link_into_the_private_folder_is_refused(
         asyncio.run(utils.replace_file(link, "NEW"))
     else:
         atomic_file.atomic_write(link, lambda stream: stream.write("NEW"))
-    assert other.read_text() == "NEW" and link.is_symlink()
+    assert other.read_text() == "NEW"
+    assert link.is_symlink()

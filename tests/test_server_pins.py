@@ -219,7 +219,8 @@ def test_influx_login_held_when_the_server_is_not_the_confirmed_one(tmp_path, li
         assert _read_history(conf, _influx_conf(moved.port)) is False
     assert f"not sent to http://127.0.0.1:{moved.port}" in caplog.text
     assert f"the confirmed server is http://127.0.0.1:{confirmed.port}" in caplog.text
-    assert USER not in moved.received() and PASSWORD not in moved.received()
+    assert USER not in moved.received()
+    assert PASSWORD not in moved.received()
     # the confirmed server still gets it
     _read_history(conf, _influx_conf(confirmed.port))
     assert USER in confirmed.received()
@@ -370,7 +371,8 @@ def test_thermal_reader_env_login_held(tmp_path, listeners, monkeypatch):
     rh_conf = {"use_influxdb": True, "influxdb_host": "127.0.0.1", "influxdb_port": moved.port}
     _, source = _thermal(conf, rh_conf)
     assert source != "influxdb"
-    assert USER not in moved.received() and PASSWORD not in moved.received()
+    assert USER not in moved.received()
+    assert PASSWORD not in moved.received()
 
 
 def test_thermal_anonymous_influx_not_held(tmp_path, listeners):
@@ -450,7 +452,8 @@ def test_shared_token_two_origins_both_pinned(tmp_path, listeners, house):
     _write_record(conf["data_path"], {"remote_token:garage_token": [_origin(a), _origin(b)]})
     site = [_remote("garage_a", a), _remote("garage_b", b), _remote("garage_c", c)]
     _coordinate(conf, _with_tokens(house, {"garage_token": TOKEN}), site)
-    assert TOKEN in a.received() and TOKEN in b.received()
+    assert TOKEN in a.received()
+    assert TOKEN in b.received()
     assert TOKEN not in c.received()
 
 
@@ -553,7 +556,9 @@ def test_pins_helpers_unit():
     assert origin("https://garage.lan.:8443") != origin("https://garage.lan:8443")
     tv = server_pins.token_value
     assert [tv(v) for v in (None, True, False, 0, 0.0, "", "  ", [1], {"a": 1})] == [None] * 9
-    assert tv(5) == "5" and tv(" a ") == " a " and tv(1.5) == "1.5"
+    assert tv(5) == "5"
+    assert tv(" a ") == " a "
+    assert tv(1.5) == "1.5"
     norm = server_pins.norm_db
     entry = norm(
         {"influxdb_port": "8086", "influxdb_use_ssl": 1, "influxdb_verify_ssl": "/ca.pem"},
@@ -732,7 +737,8 @@ def test_rebuild_change_id_bound_to_tokens(tmp_path):
         }
 
     shown = server_pins.pending(conf, secrets, params("garage_token", "neighbour_token"))
-    assert shown["record_unreadable"] and shown["rebuild_change"]
+    assert shown["record_unreadable"]
+    assert shown["rebuild_change"]
     status, _ = server_pins.confirm(
         conf,
         secrets,
@@ -968,7 +974,8 @@ def test_first_start_pins_and_keeps_working(layout, monkeypatch, listeners):
     conf, params, log, error = start(layout, monkeypatch, patches=())
     assert error is None, error
     record = layout.record()
-    assert record is not None and record["config_from_share"] is False
+    assert record is not None
+    assert record["config_from_share"] is False
     assert record["pins"]["influxdb"]["port"] == a.port
     _history_after_start(conf, params, a.port)
     assert USER in a.received()
@@ -989,7 +996,8 @@ def test_influx_login_held_after_config_json_moves_server(layout, monkeypatch, l
     assert error is None, error
     assert params["retrieve_hass_conf"]["influxdb_port"] == b.port
     _history_after_start(conf, params, b.port)
-    assert USER not in b.received() and PASSWORD not in b.received()
+    assert USER not in b.received()
+    assert PASSWORD not in b.received()
     assert f"127.0.0.1:{b.port}" in log.text(logging.WARNING)
 
 
@@ -1155,7 +1163,8 @@ def test_legacy_mark_written_before_move(layout, monkeypatch):
         return real()
 
     start(layout, monkeypatch, patches=[(server_pins, "_move_share_config", move)])
-    assert seen and seen[0]["config_from_share"] is True
+    assert seen
+    assert seen[0]["config_from_share"] is True
     assert (layout.config_dir / "config.json").is_file()
 
 
@@ -1272,9 +1281,11 @@ def test_share_config_path_first_start_trusted_at_warning(layout, monkeypatch, l
     conf, params, log, error = start(layout, monkeypatch)
     assert error is None, error
     warnings = log.text(logging.WARNING)
-    assert "kept with their servers" in warnings and f"127.0.0.1:{a.port}" in warnings
+    assert "kept with their servers" in warnings
+    assert f"127.0.0.1:{a.port}" in warnings
     assert "config.json is read from /share" in warnings
-    assert USER not in log.text() and PASSWORD not in log.text()
+    assert USER not in log.text()
+    assert PASSWORD not in log.text()
     _history_after_start(conf, params, a.port)
     assert USER in a.received()
 
@@ -1514,7 +1525,8 @@ def test_new_start_in_one_process_is_not_first_by_carry_over():
     server_pins._said_unreadable = True
     server_pins.mark_pin_aware()
     assert server_pins._pin_aware
-    assert not server_pins._deferred and not server_pins._deferred_from_share
+    assert not server_pins._deferred
+    assert not server_pins._deferred_from_share
     assert not server_pins._said_unreadable
 
 
@@ -1583,7 +1595,8 @@ def test_not_a_web_server_in_addon_moves_nothing(tmp_path, monkeypatch, folders,
     with caplog.at_level(logging.WARNING):
         server_pins.open_start(conf, LOGIN, "share_with_config_dir", _logger(), True)
     assert pathlib.Path(conf["config_path"]) == config_dir / "config.json"
-    assert (share / "config.json").is_file() and not (config_dir / "config.json").exists()
+    assert (share / "config.json").is_file()
+    assert not (config_dir / "config.json").exists()
     assert not (conf["data_path"] / PINS).exists()
     assert "only a start of the EMHASS web server" in caplog.text
     assert "could not be written" not in caplog.text
@@ -1600,7 +1613,8 @@ def test_lock_busy_leaves_share_config_where_it_is(tmp_path, monkeypatch, folder
     with caplog.at_level(logging.WARNING):
         server_pins.open_start(conf, {}, "share_with_config_dir", _logger(), True)
     assert pathlib.Path(conf["config_path"]) == config_dir / "config.json"
-    assert (share / "config.json").is_file() and not (config_dir / "config.json").exists()
+    assert (share / "config.json").is_file()
+    assert not (config_dir / "config.json").exists()
     assert "could not be written" in caplog.text
     assert "only a start of the EMHASS web server" not in caplog.text
 
@@ -1708,7 +1722,8 @@ def test_long_servers_shown_with_their_end():
     assert server_pins._show(origin) == origin
     host = "h" * 900 + ".tail.invalid"
     shown = server_pins._show(host)
-    assert shown.endswith(".tail.invalid") and "..." in shown
+    assert shown.endswith(".tail.invalid")
+    assert "..." in shown
     assert len(shown) <= server_pins.MAX_ORIGIN_LEN
 
 
@@ -2047,7 +2062,8 @@ def test_configuration_page_box_is_text_only():
     end_at = script.index("//simple function to write text to the alert box")
     box = script[start_at:end_at]
     assert "textContent" in box
-    assert "innerHTML" not in box and "insertAdjacentHTML" not in box
+    assert "innerHTML" not in box
+    assert "insertAdjacentHTML" not in box
 
 
 # The first start, kept in the record
@@ -2247,7 +2263,8 @@ def test_share_reach_forms(tmp_path, monkeypatch, folders):
     assert reach(share / "c.json") == "path"
     assert reach(config_dir / ".." / "share" / "c.json") == "path"
     assert reach(config_dir / "config.json") is None
-    assert reach(None) is None and reach("") is None
+    assert reach(None) is None
+    assert reach("") is None
     assert reach("../share/c.json") == "link"
     assert reach("../config/config.json") is None
     real = os.path.realpath
@@ -2369,7 +2386,8 @@ def test_share_config_swapped_before_the_move_not_moved(
     conf = _take_up(tmp_path, monkeypatch, caplog)
     assert pathlib.Path(conf["config_path"]) == config_dir / "config.json"
     assert not os.path.lexists(config_dir / "config.json")
-    assert "was not moved" in caplog.text and "was moved to" not in caplog.text
+    assert "was not moved" in caplog.text
+    assert "was moved to" not in caplog.text
     assert state_files.read_pins_now(conf)["config_from_share"] is True
 
 
@@ -2386,7 +2404,8 @@ def test_share_config_move_failure_said_as_it_is(tmp_path, monkeypatch, folders,
     monkeypatch.setattr(state_files, "read_regular_file", denied)
     conf = _take_up(tmp_path, monkeypatch, caplog)
     assert pathlib.Path(conf["config_path"]) == share / "config.json"
-    assert "could not be moved" in caplog.text and "PermissionError" in caplog.text
+    assert "could not be moved" in caplog.text
+    assert "PermissionError" in caplog.text
     assert "was moved to" not in caplog.text
     assert not (config_dir / "config.json").exists()
 
@@ -2436,7 +2455,8 @@ def test_share_config_gone_before_the_lock(tmp_path, monkeypatch, folders, caplo
     config_dir, _ = folders
     conf = _take_up(tmp_path, monkeypatch, caplog)
     assert pathlib.Path(conf["config_path"]) == config_dir / "config.json"
-    assert "could not be moved" not in caplog.text and "Failed to move" not in caplog.text
+    assert "could not be moved" not in caplog.text
+    assert "Failed to move" not in caplog.text
     assert "was not moved" not in caplog.text
     assert state_files.read_pins_now(conf)["config_from_share"] is False
 
@@ -2530,7 +2550,8 @@ def test_remote_id_not_plain_gets_no_row(tmp_path):
     assert server_pins.confirm(conf, secrets, params, "remote:" + spoof, change, log)[0] == 400
     assert (conf["data_path"] / PINS).read_bytes() == before
     lines = server_pins._held_lines(conf, secrets, params)
-    assert len(lines) == 1 and "'garage'" in lines[0]
+    assert len(lines) == 1
+    assert "'garage'" in lines[0]
 
 
 @pytest.mark.parametrize("first_id", [1, None])
@@ -2583,7 +2604,8 @@ def test_rebuild_log_counts_a_token_no_listed_remote_names(tmp_path, caplog):
     }
     assert "token of remote solver 'a': http://127.0.0.1:7001" in caplog.text
     assert "1 remote solver token(s) no listed remote names: no server yet" in caplog.text
-    assert "spare_token" not in caplog.text and "garage_token" not in caplog.text
+    assert "spare_token" not in caplog.text
+    assert "garage_token" not in caplog.text
 
 
 # Refusal rules, change ids, the lock and the record file
@@ -2684,7 +2706,8 @@ def test_rebuild_refused_while_a_folder_is_in_the_records_place(tmp_path):
     (conf["data_path"] / PINS).mkdir()
     params = {"retrieve_hass_conf": {"influxdb_host": "127.0.0.1", "influxdb_port": 9001}}
     shown = server_pins.pending(conf, LOGIN, params)
-    assert shown["record_unreadable"] and shown["rebuild_change"]
+    assert shown["record_unreadable"]
+    assert shown["rebuild_change"]
     status, text = server_pins.confirm(
         conf, LOGIN, params, "rebuild", shown["rebuild_change"], _logger()
     )
@@ -2699,7 +2722,8 @@ def test_rebuild_when_the_record_is_missing(tmp_path):
     conf = _conf(tmp_path / "data")
     params = {"retrieve_hass_conf": {"influxdb_host": "127.0.0.1", "influxdb_port": 9001}}
     shown = server_pins.pending(conf, LOGIN, params)
-    assert shown["record_unreadable"] and shown["rebuild_change"]
+    assert shown["record_unreadable"]
+    assert shown["rebuild_change"]
     status, _ = server_pins.confirm(
         conf, LOGIN, params, "rebuild", shown["rebuild_change"], _logger()
     )
@@ -2791,7 +2815,8 @@ def test_first_start_rule_cases(tmp_path, monkeypatch, folders):
     _, share = folders
     trusted = {"stored": ["influxdb"], "share": True}
     entry, record = _settle_with(tmp_path / "a", trusted, "path")
-    assert entry["port"] == 8086 and "first_start" not in record
+    assert entry["port"] == 8086
+    assert "first_start" not in record
     # a link into /share is never trusted, whatever the note says
     entry, _ = _settle_with(tmp_path / "b", trusted, "link")
     assert entry is None
@@ -2814,7 +2839,8 @@ def test_deferred_record_is_a_first_start(tmp_path, folders):
     start, for the logins stored then."""
     _, share = folders
     entry, record = _settle_with(tmp_path / "a", None, "path", deferred=True)
-    assert entry["port"] == 8086 and "first_start" not in record
+    assert entry["port"] == 8086
+    assert "first_start" not in record
 
 
 def test_note_dropped_with_nothing_stored(tmp_path):
@@ -3072,7 +3098,9 @@ def test_http_row_shows_its_ca_path_and_https_with_it_is_the_same_server(tmp_pat
     assert server_pins.refusal(conf, "influxdb", dict(rh, influxdb_use_ssl=True)) is None
     other = dict(rh, influxdb_use_ssl=True, influxdb_verify_ssl="/ssl/other.pem")
     held = server_pins.refusal(conf, "influxdb", other)
-    assert held and "/ssl/other.pem" in held and ca in held
+    assert held
+    assert "/ssl/other.pem" in held
+    assert ca in held
 
 
 # What the page can show whole, and so confirm
@@ -3088,7 +3116,8 @@ def test_db_confirmable_counts_every_part_as_shown():
     assert not server_pins._shown_whole("a" * (limit + 1))
     assert server_pins._show("a" * limit) == "a" * limit
     cut = server_pins._show("a" * (limit + 1))
-    assert len(cut) == limit and "..." in cut
+    assert len(cut) == limit
+    assert "..." in cut
     ok = server_pins._db_confirmable
     too_long = (False, server_pins.CANNOT_SHOW_WHOLE)
     assert ok(_db_entry(8086)) == (True, None)

@@ -132,7 +132,8 @@ def test_a_private_copy_of_the_example_is_replaced_at_the_take_over(tmp_path, re
     shutil.copy(SHIPPED, private / "opt_res_latest.csv")
     (share / "opt_res_latest.csv").write_bytes(_user_results())
     imported, refused = state_files.import_previous_results(conf, log)
-    assert imported == ["opt_res_latest.csv"] and refused == []
+    assert imported == ["opt_res_latest.csv"]
+    assert refused == []
     taken = pd.read_csv(private / "opt_res_latest.csv", index_col="timestamp")
     user = pd.read_csv(share / "opt_res_latest.csv", index_col="timestamp")
     pd.testing.assert_frame_equal(taken, user)
@@ -229,7 +230,8 @@ def test_publish_data_after_the_upgrade_publishes_the_users_last_results(tmp_pat
             await idd["rh"].close()
 
     published = _run(publish())
-    assert published is not None and not published.empty
+    assert published is not None
+    assert not published.empty
     user = pd.read_csv(share / "opt_res_latest.csv", index_col="timestamp")
     example = pd.read_csv(SHIPPED, index_col="timestamp")
     row = published.iloc[0]
@@ -251,7 +253,8 @@ def test_publish_data_warns_when_the_results_file_is_the_example(tmp_path, recor
         "retrieve_hass_conf": {"time_zone": "Europe/Paris"},
     }
     frame = command_line._load_opt_res_latest(idd, log, save_data_to_file=False)
-    assert frame is not None and not frame.empty
+    assert frame is not None
+    assert not frame.empty
     assert command_line.SHIPPED_RESULTS_TEXT in handler.text(logging.WARNING)
     handler.records.clear()
     (tmp_path / "opt_res_latest.csv").write_bytes(_user_results())
@@ -506,7 +509,8 @@ def test_a_stop_between_the_write_and_the_cut_leaves_a_whole_config(tmp_path, mo
         state_files.write_in_place_outside_private(config, new)
     monkeypatch.undo()
     left = config.read_bytes()
-    assert left[:1] == b"\x00" and left[1 : len(new)] == new[1:]
+    assert left[:1] == b"\x00"
+    assert left[1 : len(new)] == new[1:]
     with pytest.raises(orjson.JSONDecodeError):
         orjson.loads(left)
     state_files.write_in_place_outside_private(config, new)
@@ -581,7 +585,8 @@ def _refused(status, text, guarded, reason):
     assert status == 403, (status, text)
     body = orjson.loads(text)
     assert body == [web_server.CONFIG_NOT_SAVED_TEXT, reason], body
-    assert os.sep not in body[1] and "/" not in body[1], body
+    assert os.sep not in body[1], body
+    assert "/" not in body[1], body
     assert guarded.read_bytes() == b"ORIGINAL"
     assert not (guarded.parent / "params.json.tmp").exists()
 
@@ -594,7 +599,8 @@ def test_set_config_answers_a_folder_with_the_fixed_text(tmp_path, monkeypatch):
         guarded,
         "config.json was not written: a folder",
     )
-    assert config.is_dir() and list(config.iterdir()) == []
+    assert config.is_dir()
+    assert list(config.iterdir()) == []
 
 
 def test_set_config_answers_a_missing_file_in_place_with_the_fixed_text(tmp_path, monkeypatch):

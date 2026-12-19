@@ -11651,9 +11651,10 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
             }
         )
         opt = self.create_optimization()
+        forecast_data = self.prepare_forecast_data()
         with self.assertRaises(ValueError) as caught:
             opt.perform_dayahead_forecast_optim(
-                self.prepare_forecast_data(), self.p_pv_forecast, self.p_load_forecast
+                forecast_data, self.p_pv_forecast, self.p_load_forecast
             )
         self.assertIsInstance(caught.exception, utils.RuntimeParamError)
         self.assertIn("47 entries", str(caught.exception))
@@ -11678,9 +11679,10 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
             with self.subTest(label):
                 self.optim_conf["deferrable_load_groups"][0]["max_power"] = bad
                 opt = self.create_optimization()
+                forecast_data = self.prepare_forecast_data()
                 with self.assertRaises(utils.RuntimeParamError) as caught:
                     opt.perform_dayahead_forecast_optim(
-                        self.prepare_forecast_data(), self.p_pv_forecast, self.p_load_forecast
+                        forecast_data, self.p_pv_forecast, self.p_load_forecast
                     )
                 self.assertIn("every 'max_power' entry", str(caught.exception))
 

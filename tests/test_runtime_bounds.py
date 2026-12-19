@@ -306,7 +306,8 @@ def test_a_request_over_a_bound_is_refused_before_anything_is_built(runtime, set
     ):
         _treat(runtime, set_type, params_json)
     assert str(caught.value) == text
-    assert "BBBB" not in str(caught.value) and str(ODD) not in str(caught.value)
+    assert "BBBB" not in str(caught.value)
+    assert str(ODD) not in str(caught.value)
     grid.assert_not_called()
     per_load.assert_not_called()
 
@@ -495,7 +496,8 @@ def test_thermal_payload_is_bounded_before_any_history_is_read(payload, text):
     ):
         asyncio.run(utils.compute_thermal_model_calibration(CONF, params_json, payload, logger))
     assert str(caught.value) == text
-    assert "1900" not in text and "not a date" not in text
+    assert "1900" not in text
+    assert "not a date" not in text
     load.assert_not_called()
 
 
@@ -577,7 +579,9 @@ def test_set_config_refuses_a_value_over_a_bound_and_writes_nothing(web, body, t
         status, reply = web.post("/set-config", orjson.dumps(body))
     assert status == 400
     assert text in reply
-    assert "BBBB" not in reply and str(ODD) not in reply and "1000000" not in reply
+    assert "BBBB" not in reply
+    assert str(ODD) not in reply
+    assert "1000000" not in reply
     assert web.files() == before
     # Only the configuration saved now is built (to compare with), never the body
     for call in built.call_args_list:
@@ -735,7 +739,8 @@ def test_a_request_cannot_set_solver_or_forecaster_sizes_over_their_bounds():
         with pytest.raises(utils.RuntimeParamError) as caught:
             _treat(runtime, set_type)
         assert str(caught.value).startswith(text), runtime
-        assert "1000000" not in str(caught.value) and "4096" not in str(caught.value)
+        assert "1000000" not in str(caught.value)
+        assert "4096" not in str(caught.value)
 
 
 def test_saved_solver_options_over_a_bound_are_reported(caplog):
@@ -802,7 +807,8 @@ def test_the_coordinator_time_budget_is_bounded_too():
 
     with patch.object(DWCoordinator, "run", hurried):
         _coordinated(lp_solver_timeout=1e9)
-    assert budgets and set(budgets) == {300.0}
+    assert budgets
+    assert set(budgets) == {300.0}
 
 
 def test_bounded_solver_option_clamps_and_falls_back():
@@ -1179,7 +1185,8 @@ def test_a_request_number_sent_as_text_or_float_is_used_as_a_number(runtime, set
     if check is not None:
         where, key, value = check
         got = orjson.loads(params)["passed_data"][key] if where == "passed" else optim_conf[key]
-        assert got == value and type(got) is int
+        assert got == value
+        assert type(got) is int
 
 
 @pytest.mark.parametrize(
@@ -1195,7 +1202,8 @@ def test_set_config_saves_a_number_sent_as_text_as_a_number(web, tmp_path, body,
     code, reply = web.post("/set-config", orjson.dumps(body))
     assert code == 200, reply
     value = orjson.loads((tmp_path / "config.json").read_bytes())[key]
-    assert value == saved and type(value) is type(saved)
+    assert value == saved
+    assert type(value) is type(saved)
     # And a run from it works
     _treat({}, "dayahead-optim", _params_json(**{key: value}))
 
@@ -1498,7 +1506,8 @@ def test_solar_forecast_kwp_text_is_read_with_a_small_bound():
     with patch.object(utils.ast, "literal_eval", wraps=utils.ast.literal_eval) as parse:
         planes.retrieve_hass_conf = {"solar_forecast_kwp": long_text}
         values, fault = Forecast._solar_forecast_kwp_per_plane(planes)
-        assert values is None and fault is not None
+        assert values is None
+        assert fault is not None
         parse.assert_not_called()
         planes.retrieve_hass_conf = {"solar_forecast_kwp": "[3.5, 4]"}
         assert Forecast._solar_forecast_kwp_per_plane(planes) == ([3.5, 4], None)
@@ -1978,7 +1987,8 @@ def test_an_integral_float_per_load_step_is_read_as_an_int():
         }
     )
     starts = optim_conf["start_timesteps_of_each_deferrable_load"]
-    assert starts == [3, 0] and type(starts[0]) is int
+    assert starts == [3, 0]
+    assert type(starts[0]) is int
     assert type(optim_conf["set_deferrable_max_startups"][0]) is int
     assert optim_conf["nominal_power_of_deferrable_loads"] == [1e15, 500]
 
@@ -2078,16 +2088,23 @@ def test_a_kept_value_is_saved_as_it_was(web, tmp_path, key, value):
         code, reply = web.post("/set-config", orjson.dumps(body))
         assert code == 200, reply
         stored = orjson.loads((tmp_path / "config.json").read_bytes())[key]
-        assert utils.same_value(stored, value) and type(stored) is type(value), stored
+        assert utils.same_value(stored, value), stored
+        assert type(stored) is type(value), stored
     assert saved[key] == value
 
 
 def test_same_value_tells_a_boolean_and_a_text_apart():
     same = utils.same_value
-    assert same(600, 600.0) and same([1, 2.0], [1.0, 2]) and same({"a": [1]}, {"a": [1.0]})
-    assert not same(True, 1) and not same(1, True) and not same("1", 1)
-    assert not same([True], [1]) and not same({"a": 1}, {"b": 1})
-    assert not same({"a": True}, {"a": 1}) and same({"a": [1, {"b": 2}]}, {"a": [1.0, {"b": 2}]})
+    assert same(600, 600.0)
+    assert same([1, 2.0], [1.0, 2])
+    assert same({"a": [1]}, {"a": [1.0]})
+    assert not same(True, 1)
+    assert not same(1, True)
+    assert not same("1", 1)
+    assert not same([True], [1])
+    assert not same({"a": 1}, {"b": 1})
+    assert not same({"a": True}, {"a": 1})
+    assert same({"a": [1, {"b": 2}]}, {"a": [1.0, {"b": 2}]})
 
 
 def test_bounded_value_forms_write_a_value_within_its_bound_as_its_number():
@@ -2108,7 +2125,8 @@ def test_an_integral_float_sent_over_a_saved_int_is_saved_as_the_int(
     code, reply = web.post("/set-config", orjson.dumps({**body, key: sent}))
     assert code == 200, reply
     stored = orjson.loads((tmp_path / "config.json").read_bytes())
-    assert stored[key] == saved and type(stored[key]) is int, stored[key]
+    assert stored[key] == saved, stored[key]
+    assert type(stored[key]) is int, stored[key]
     # And every later run can use it
     params_json = _params_json_with_secrets(**stored)
     for set_type in ("dayahead-optim", "naive-mpc-optim", "publish-data"):
@@ -2331,7 +2349,8 @@ def test_settings_the_forecast_or_optimizer_cannot_use_are_a_fixed_400(tmp_path,
     assert str(caught.value) == command_line.SETTINGS_REFUSED
     logged = " ".join(r.getMessage() for r in caplog.records)
     assert "The run's settings could not be used (" in logged
-    assert "ZZMARK" not in logged and "'x'" not in logged
+    assert "ZZMARK" not in logged
+    assert "'x'" not in logged
 
 
 @pytest.mark.parametrize(
@@ -2370,7 +2389,8 @@ def test_a_settings_refusal_logs_the_whole_error_at_debug_level(tmp_path, caplog
         _setup(tmp_path, runtime)
     full = [r for r in caplog.records if "the error in full" in r.getMessage()]
     assert len(full) == 1
-    assert full[0].levelno == logging.DEBUG and full[0].exc_info[1] is not None
+    assert full[0].levelno == logging.DEBUG
+    assert full[0].exc_info[1] is not None
 
 
 @pytest.mark.parametrize("level", [logging.INFO, logging.DEBUG])
@@ -2395,7 +2415,8 @@ def test_a_dry_run_does_not_return_the_callers_text(web, level):
         app_logger.removeHandler(handler)
         app_logger.setLevel(before)
     assert status == 400, reply
-    assert "ZZMARK" not in reply and "<b>" not in reply
+    assert "ZZMARK" not in reply
+    assert "<b>" not in reply
     # At DEBUG level the whole error was logged, and still not returned
     assert any("the error in full" in m for m in debug) == (level == logging.DEBUG)
 
@@ -2434,7 +2455,8 @@ def test_a_dry_run_that_fails_in_the_solve_does_not_return_the_callers_text(
     finally:
         web_server.app.logger.setLevel(before)
     assert status == 500, reply
-    assert "ZZMARK" not in reply and "<b>" not in reply
+    assert "ZZMARK" not in reply
+    assert "<b>" not in reply
     errors = orjson.loads(reply)["errors"]
     assert any(e.startswith("Dry run of naive-mpc-optim failed (") for e in errors), errors
 
@@ -2613,7 +2635,8 @@ def test_each_shape_error_of_the_setup_is_a_fixed_400(tmp_path, error, where):
 def test_the_write_back_reaches_the_calibrations_and_the_steps_kind():
     payload = {"lookback_hours": "48.0", "curtailment_margin": "2"}
     utils.check_thermal_calibration_payload(payload)
-    assert payload["lookback_hours"] == 48 and type(payload["lookback_hours"]) is int
+    assert payload["lookback_hours"] == 48
+    assert type(payload["lookback_hours"]) is int
     # 48 as text is used as 48: on 10 rows it drops every row, as 48 does
     with pytest.raises(ValueError, match="no usable observations left"):
         asyncio.run(command_line.pv_bias_calibration(_pv_body(curtailment_margin="48.0"), logger))
@@ -2694,7 +2717,8 @@ def test_the_per_load_number_log_names_the_entry_not_its_value(caplog):
     ):
         _treat({"nominal_power_of_deferrable_loads": [1000, "ZZMARK"]})
     logged = " ".join(r.getMessage() for r in caplog.records)
-    assert "nominal_power_of_deferrable_loads[1]" in logged and "ZZMARK" not in logged
+    assert "nominal_power_of_deferrable_loads[1]" in logged
+    assert "ZZMARK" not in logged
 
 
 @pytest.mark.parametrize(
@@ -2723,7 +2747,8 @@ def test_a_save_over_the_term_budget_is_taken_when_the_saved_one_gives_as_much(w
     code, reply = web.post(
         "/set-config", orjson.dumps({**body, "def_minimum_on_time": [1001, 1000]})
     )
-    assert code == 400 and MIN_TIME_TEXT in reply, reply
+    assert code == 400, reply
+    assert MIN_TIME_TEXT in reply, reply
 
 
 # Legacy names, flag texts, short grids and the thermal lookback, one test each

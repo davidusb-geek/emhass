@@ -1379,24 +1379,21 @@ class TestStartUpReadsTheOptions(GuardBase):
             "SECRETS_PATH": str(self.dir / "secrets_emhass.yaml"),
             "LEGACY_CONFIG_PATH": str(self.dir / "no-legacy.yaml"),
         }
-        saved = (web_server.emhass_conf, web_server.params_secrets)
-        web_server.params_secrets = dict(saved[1])
-        try:
-            with (
-                mock.patch.dict(os.environ, env),
-                # stop start-up right after the step that reads the guard's options
-                mock.patch.object(
-                    web_server,
-                    "_build_configuration",
-                    mock.AsyncMock(side_effect=RuntimeError("stop here")),
-                ),
-                mock.patch.object(web_server, "_resume_participant_steps", mock.AsyncMock()),
-                mock.patch.object(web_server, "_participant_service_for_params", mock.AsyncMock()),
-                self.assertLogs(web_server.app.logger, level="INFO") as logs,
-            ):
-                await web_server.before_serving()
-        finally:
-            web_server.emhass_conf, web_server.params_secrets = saved
+        with (
+            mock.patch.object(web_server, "emhass_conf", web_server.emhass_conf),
+            mock.patch.object(web_server, "params_secrets", dict(web_server.params_secrets)),
+            mock.patch.dict(os.environ, env),
+            # stop start-up right after the step that reads the guard's options
+            mock.patch.object(
+                web_server,
+                "_build_configuration",
+                mock.AsyncMock(side_effect=RuntimeError("stop here")),
+            ),
+            mock.patch.object(web_server, "_resume_participant_steps", mock.AsyncMock()),
+            mock.patch.object(web_server, "_participant_service_for_params", mock.AsyncMock()),
+            self.assertLogs(web_server.app.logger, level="INFO") as logs,
+        ):
+            await web_server.before_serving()
         text = "\n".join(logs.output)
         self.assertIn("1 name(s) from emhass_allowed_hosts in the options", text)
         self.assertIn("pages on any port of the same host", text)
@@ -1422,23 +1419,20 @@ class TestStartUpReadsTheOptions(GuardBase):
             "SECRETS_PATH": str(self.dir / "secrets_emhass.yaml"),
             "LEGACY_CONFIG_PATH": str(self.dir / "no-legacy.yaml"),
         }
-        saved = (web_server.emhass_conf, web_server.params_secrets)
-        web_server.params_secrets = dict(saved[1])
-        try:
-            with (
-                mock.patch.dict(os.environ, env),
-                mock.patch.object(
-                    web_server,
-                    "_setup_secrets",
-                    mock.AsyncMock(side_effect=RuntimeError("secrets failed")),
-                ),
-                mock.patch.object(web_server, "_resume_participant_steps", mock.AsyncMock()),
-                mock.patch.object(web_server, "_participant_service_for_params", mock.AsyncMock()),
-            ):
-                # before_serving logs the failure and carries on
-                await web_server.before_serving()
-        finally:
-            web_server.emhass_conf, web_server.params_secrets = saved
+        with (
+            mock.patch.object(web_server, "emhass_conf", web_server.emhass_conf),
+            mock.patch.object(web_server, "params_secrets", dict(web_server.params_secrets)),
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(
+                web_server,
+                "_setup_secrets",
+                mock.AsyncMock(side_effect=RuntimeError("secrets failed")),
+            ),
+            mock.patch.object(web_server, "_resume_participant_steps", mock.AsyncMock()),
+            mock.patch.object(web_server, "_participant_service_for_params", mock.AsyncMock()),
+        ):
+            # before_serving logs the failure and carries on
+            await web_server.before_serving()
         self.assertEqual(browser_guard._options.get("EMHASS_ALLOWED_HOSTS"), "emhass.example.com")
 
 
