@@ -400,12 +400,12 @@ GitHub does not give repository secrets such as `SONAR_TOKEN` to workflows trigg
 
 | Result | What you see |
 | --- | --- |
-| Skipped | The `SonarQube Scan` step is skipped on a fork pull request. |
+| Skipped | The `SonarQube Scan` step is skipped on a fork or Dependabot pull request. |
 | Passed | The step succeeds and its log reports `QUALITY GATE STATUS: PASSED`. |
 | Failed | The step fails and its log reports `QUALITY GATE STATUS: FAILED`. |
 | Unavailable | No verdict was reported: the step failed for another reason (token, network, timeout), or it never ran because an earlier step failed. |
 
-Dependabot pull requests use branches in this repository, but runs that Dependabot triggers receive only Dependabot secrets. The Codecov upload can then fail before the scan starts, so the result is unavailable.
+Dependabot pull requests use branches in this repository, but runs that Dependabot triggers receive only Dependabot secrets. The Codecov upload and the scan are therefore skipped for them too (like forks), and `SonarQube PR` analyses them instead.
 
 A pull request run checks out and scans a temporary merge of the head into `master`, not the head alone. The checkout step logs it as `HEAD is now at <merge-sha> Merge <head-sha> into <base-sha>`. The scanner nevertheless records the head commit as the analysed revision (`SCM revision ID` in its log), so that SHA alone does not show which `master` commit was included. If the head conflicts with `master`, the workflow does not run and the result is unavailable.
 
@@ -433,6 +433,10 @@ The verdict is the `sonar/pr-<number>` status on the head commit, together with 
 - **Check the number in the status name.** Another pull request can be opened on the same commit, and its `sonar/pr-<number>` status is listed on the commit too.
 - **Coverage is advisory.** It is measured by the pull request's own test run, and a contributor can write any numbers into it. Judge the coverage condition of the gate accordingly.
 - **The status names the `master` commit analysed** (`base`). It is inferred, not recorded: the last first-parent `master` commit dated before the `CodeCov` run was created. It can differ from the base the tests used (for example a commit made before the run but pushed to `master` after it), so coverage of files changed there can be off. A verdict stays on the pull request when `master` moves on. Later changes to `master` do not re-analyse open pull requests; update the branch to analyse against current `master`.
+- **A request needs a conflict-free pull request.** A confirmed conflict with `master` is refused, a maintainer's dispatch included: update the branch first. If GitHub has not yet worked out mergeability and no test run exists, the reply asks you to try again. With no `CodeCov` run at all (it expired or never started) the request is queued and the reply says to update the branch, or close and reopen the pull request; only a later run of that commit releases the queue.
+- **Transient and partial failures.** GitHub API reads and comment edits are retried a few times on server errors, timeouts and HTTP 429 (not on a 403 secondary rate limit); a call that creates a status, comment or reaction is retried only after HTTP 429, never after a failure that may have been applied. The commit statuses and the pull request's comments are read for at most 3000 entries, and a reply that cannot be written never stops the analysis (the status is still posted). A call that keeps failing fails the job: comment `/sonar review` to retry.
+- **Concurrent requests are not serialised.** Two requests within seconds of each other can, at worst, add a duplicate reply or one attempt beyond the cap. A report writes its status after checking for a newer run; GitHub offers no conditional write, so it then re-reads the statuses and, if a newer run published in between, writes that run's newest status again. This narrows the window to the time between the re-read and that write; it does not remove it.
+- **The branch name** is given to SonarQube Cloud unchanged when it has only letters, digits and `._/@+-` (at most 200 characters), and otherwise as `pr-<number>`. The pull request key, not the branch name, identifies the analysis. Deleted forks are analysed on request only: the automatic trigger cannot find their pull request.
 - **Pull requests last tested before this workflow existed** have no saved coverage: update the branch, or close and reopen the pull request. A first-time contributor's run also needs a maintainer's approval.
 - After three `unavailable` attempts on the same coverage, only a maintainer can start another. Re-running the same `CodeCov` run does not count as new coverage; push, or dispatch the workflow.
 - `/sonar review` is authorised by `author_association`, which equals write access only while the repository belongs to a personal account. Under an organisation, `MEMBER` and `COLLABORATOR` would be too broad (outside collaborators with read or triage roles); see `.github/sonar-pr-analysis.md`.

@@ -16,6 +16,18 @@ Constraints to keep:
   anything the pull request writes. It goes by committer date, so it can pick a commit the tests never
   saw: one committed before the run but pushed to `master` after it, or one missing from GitHub's
   merge because `master` moved just before the run. Coverage lines of files changed there can be off.
+- GitHub records no exact base for a test run. A run object carries only the pull request head SHA;
+  `merge_commit_sha` of a pull request is its current test merge, not the one a run used; the checkout
+  log, artifacts and files of a run come from the pull request's own workflow (contributor-edited for
+  forks). So the base stays inferred; do not add state to prove it.
+- No per-pull-request locking: a concurrency group keeps one pending job, so it could drop a run's
+  report or request. `report` checks for a newer run, writes, re-reads and restores a newer run's
+  status if it was overwritten (statuses cannot be written conditionally, so a small window remains).
+  Concurrent requests can still add a duplicate reply or one attempt past the cap; the scan job's
+  cancellation group keeps one scan per pull request.
+- Writes that create something are never retried after an ambiguous failure (only after HTTP 429).
+- The head branch is never sanitised in part: it is passed on exactly or replaced by `pr-<number>`,
+  because Sonar settings text is parsed and branch names are contributor-controlled.
 - Authorisation of `/sonar review` uses `author_association`. That matches write access while the
   repository belongs to a personal account; under an organisation `MEMBER` and `COLLABORATOR` (outside
   collaborators with read or triage roles) would be too broad.

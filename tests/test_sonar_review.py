@@ -47,6 +47,8 @@ class FakeGitHub:
             {"id": 55, "name": "sonar-coverage", "expired": False, "size_in_bytes": 9}
         ]
         self.statuses, self.comments, self.reactions, self.active_runs = [], [], [], set()
+        self.comment_api_down = False
+        self.during_report = None
 
     def run(self, run_id=100, status="completed", **extra):
         return {
@@ -64,6 +66,9 @@ class FakeGitHub:
 
     def __call__(self, path, *, fields=None, method=None, raw=False):
         path = path.removeprefix(f"repos/{REPO}/")
+        page = int((re.search(r"[?&]page=(\d+)", path) or [0, 1])[1])
+        if path.startswith("issues/") and self.comment_api_down:
+            raise subprocess.CalledProcessError(1, ["gh", "api", path])
         if path.startswith("statuses/"):
             self.statuses.insert(0, {**fields, "creator": {"login": review.BOT}})
         elif path.endswith("/reactions"):
@@ -77,13 +82,16 @@ class FakeGitHub:
                     {"id": len(self.comments), "user": user, "body": fields["body"]}
                 )
             else:
-                return self.comments
-        elif path.startswith("pulls?"):
-            return [self.pull]
+                return self.comments[(page - 1) * 100 : page * 100]
+        elif path.startswith("pulls?"):  # the list endpoint has no `mergeable`
+            return [{k: v for k, v in self.pull.items() if k != "mergeable"}]
         elif path.startswith("pulls/"):
+            if self.during_report:  # a newer run publishes between this report's check and write
+                self.during_report, hook = None, self.during_report
+                hook()
             return self.pull
         elif path.startswith("commits/"):
-            return self.statuses
+            return self.statuses[(page - 1) * 100 : page * 100]
         elif path.startswith("actions/workflows/"):
             return {"workflow_runs": self.runs}
         elif path.endswith("/artifacts?per_page=100"):
@@ -244,13 +252,31 @@ def test_a_request_waits_for_the_tests_and_is_honoured_once_for_a_draft(run):
     assert resolve(api, run_id=400) is None
 
 
-@pytest.mark.parametrize("mergeable", [False, None])
-def test_a_request_that_can_never_be_tested_is_not_queued(mergeable):
-    api = FakeGitHub(coverage=None)
-    api.pull["mergeable"] = mergeable
+@pytest.mark.parametrize("coverage", [None, "completed"])
+def test_a_confirmed_conflict_is_refused_whether_or_not_tests_ran(coverage):
+    api = FakeGitHub(coverage=coverage)
+    api.pull["mergeable"] = False
     assert resolve(api, "comment") is None
     assert api.statuses == []
     assert "conflicts" in api.comments[0]["body"]
+
+
+def test_unknown_mergeability_is_not_called_a_conflict():
+    api = FakeGitHub(coverage=None)
+    api.pull["mergeable"] = None
+    assert resolve(api, "comment") is None
+    assert api.statuses == []
+    assert "not yet worked out" in api.comments[0]["body"]
+    api.runs = [api.run()]  # tests exist: GitHub's answer is not needed to start
+    assert resolve(api, "comment", run_id=201)["start"] == "true"
+
+
+def test_a_missing_test_run_is_queued_with_an_actionable_reply():
+    api = FakeGitHub(coverage=None)
+    assert resolve(api, "comment") is None
+    assert api.states == [("pending", "waiting")]
+    assert "no `CodeCov` run exists" in api.comments[0]["body"]
+    assert "close and reopen" in api.comments[0]["body"]
 
 
 def test_asking_again_while_queued_posts_no_second_status():
@@ -508,6 +534,10 @@ def fixture_workflow():
 
 def test_only_the_scan_job_sees_the_token_and_it_cannot_write(workflow):
     assert workflow["permissions"] == {}
+    assert "env" not in workflow, "a workflow-level env reaches every job"
+    for name, job in workflow["jobs"].items():
+        assert "SONAR_TOKEN" not in str(job.get("env", {})), name
+        assert "secrets" not in str(job.get("env", {})), name
     assert set(workflow["jobs"]["scan"]["permissions"].values()) == {"read"}
     holders = [
         (name, step.get("run", step.get("uses", "")).split("@")[0])
@@ -551,6 +581,9 @@ def test_events_cancellation_and_the_secretless_ready_trigger(workflow):
     assert set(workflow["on"]) == {"workflow_run", "issue_comment", "workflow_dispatch"}
     assert workflow["jobs"]["scan"]["concurrency"]["cancel-in-progress"] is True
     assert "refs/heads/master" in workflow["jobs"]["resolve"]["if"]
+    # The controller authorises by the PR author; a maintainer who marks a Dependabot draft ready
+    # is the actor of the run, so the job condition must not depend on the actor.
+    assert "actor" not in workflow["jobs"]["resolve"]["if"]
     ready = load("sonar-pr-ready.yaml")
     assert ready["name"] in workflow["on"]["workflow_run"]["workflows"]
     assert ready["on"] == {"pull_request": {"branches": ["master"], "types": ["ready_for_review"]}}
@@ -587,3 +620,158 @@ def test_scanner_metadata_stays_outside_the_pull_request_sources(workflow):
     assert "-Dsonar.scanner.metadataFilePath=${{ runner.temp }}/report-task.txt" in args
     assert "-Dsonar.working.directory=${{ runner.temp }}/scannerwork" in args
     assert steps[3]["with"]["scanMetadataReportFile"] == "${{ runner.temp }}/report-task.txt"
+
+
+def test_the_status_history_and_the_reply_are_read_past_the_first_page():
+    api = FakeGitHub()
+    resolve(api, "comment")
+    api.statuses[:0] = [{"context": "other", "creator": {"login": "x"}, "description": ""}] * 250
+    marked = api.comments[0]
+    api.comments = [{"id": i, "user": {"login": "x"}, "body": "hi"} for i in range(250)]
+    api.comments.append(marked | {"id": 250})  # on the third page
+    assert review.history(api, REPO, HEAD, 7)[0][0] == "running"
+    review.say(api, REPO, 7, "again")
+    assert len(api.comments) == 251 and "again" in api.comments[250]["body"]
+
+
+def test_a_reply_that_may_be_out_of_reach_is_not_duplicated(monkeypatch):
+    api = FakeGitHub()
+    monkeypatch.setattr(review, "MAX_PAGES", 2)
+    api.comments = [{"id": i, "user": {"login": "x"}, "body": "hi"} for i in range(300)]
+    review.say(api, REPO, 7, "text")
+    assert len(api.comments) == 300
+
+
+def test_a_failing_comment_api_neither_blocks_the_scan_nor_hides_the_status():
+    api = FakeGitHub()
+    api.comment_api_down = True
+    assert resolve(api, "comment")["start"] == "true"
+    assert api.states == [("pending", "running")]
+    finish(api)
+    assert api.states[-1] == ("success", "passed")
+
+
+def test_a_deleted_fork_is_external_and_can_be_requested():
+    api = FakeGitHub()
+    api.pull["head"]["repo"] = None
+    api.runs = [api.run(head_repository=None)]
+    assert resolve(api, "comment")["start"] == "true"
+    assert review.find_pull(api, REPO, api.run(head_repository=None)) is None
+
+
+def test_coverage_that_never_arrives_corrects_a_queued_reply_without_a_new_comment():
+    api = FakeGitHub(coverage="in_progress")
+    resolve(api, "comment")
+    api.runs = [api.run()]
+    api.artifacts = []
+    assert resolve(api, run_id=300) is None
+    assert api.states[-1] == ("error", "unavailable")
+    assert len(api.comments) == 1 and "Unavailable" in api.comments[0]["body"]
+    api.comments.clear()
+    resolve(api, run_id=301)  # an automatic event never starts a conversation
+    assert api.comments == []
+
+
+@pytest.mark.parametrize("change", [{"head": {"sha": "e" * 40}}, {"state": "closed"}])
+def test_an_obsolete_result_leaves_the_shared_reply_to_the_newer_head(change):
+    api = FakeGitHub()
+    resolve(api, "comment")
+    before = api.comments[0]["body"]
+    api.pull |= change
+    finish(api)
+    assert api.states[-1] == ("error", "superseded")
+    assert (api.comments[0]["body"] == before) == ("head" in change)
+
+
+def test_a_timed_out_or_cancelled_scan_still_corrects_its_own_reply():
+    api = FakeGitHub()
+    resolve(api, "comment")
+    finish(api, "", SCAN_RESULT="cancelled")
+    assert api.states[-1] == ("error", "superseded")
+    assert "superseded" in api.comments[0]["body"]
+
+
+@pytest.mark.parametrize(
+    "ref, label",
+    [
+        ("feature/x-1.2", "feature/x-1.2"),
+        (
+            "dependabot/npm_and_yarn/@types/node-20.1+b",
+            "dependabot/npm_and_yarn/@types/node-20.1+b",
+        ),
+        ("x${SONAR_TOKEN}", "pr-7"),
+        ("a=b#c", "pr-7"),
+        ("é", "pr-7"),
+        ("a" * 201, "pr-7"),
+    ],
+)
+def test_the_branch_is_passed_unchanged_or_replaced_whole(ref, label):
+    assert review.branch_label(ref, 7) == label
+
+
+def _gh_calls(monkeypatch, results, **call):
+    calls = []
+    queue = iter(results)
+
+    def run(command, **_):
+        calls.append(command)
+        code, out = next(queue)
+        return subprocess.CompletedProcess(command, code, b"[1]" if not code else b"", out)
+
+    monkeypatch.setattr(review.subprocess, "run", run)
+    monkeypatch.setattr(review.time, "sleep", lambda _: None)
+    try:
+        review.gh("repos/x/y", **call)
+    except subprocess.CalledProcessError:
+        pass
+    return len(calls)
+
+
+def test_gh_retries_reads_and_edits_on_transient_errors_only(monkeypatch):
+    transient = [(1, b"HTTP 502"), (1, b"HTTP 503"), (0, b"")]
+    assert _gh_calls(monkeypatch, transient) == 3
+    assert _gh_calls(monkeypatch, transient, fields={"body": "x"}, method="PATCH") == 3
+    assert _gh_calls(monkeypatch, [(1, b"HTTP 404")]) == 1
+
+
+@pytest.mark.parametrize("fields, method", [({"state": "success"}, None), ({"body": "x"}, "POST")])
+def test_gh_never_repeats_a_write_that_may_have_been_applied(monkeypatch, fields, method):
+    assert _gh_calls(monkeypatch, [(1, b"HTTP 502")], fields=fields, method=method) == 1
+    assert _gh_calls(monkeypatch, [(1, b"timed out")], fields=fields, method=method) == 1
+    rejected = [(1, b"HTTP 429"), (0, b"")]
+    assert _gh_calls(monkeypatch, rejected, fields=fields, method=method) == 2
+
+
+def test_gh_arguments_never_reach_a_shell_or_become_options(monkeypatch):
+    seen = {}
+
+    def run(command, **kwargs):
+        seen.update(command=command, kwargs=kwargs)
+        return subprocess.CompletedProcess(command, 0, b"{}", b"")
+
+    monkeypatch.setattr(review.subprocess, "run", run)
+    hostile = "--input=/etc/passwd; $(id) @file\n"
+    review.gh("repos/o/r/issues/1/comments", fields={"body": hostile})
+    command = seen["command"]
+    assert isinstance(command, list) and not seen["kwargs"].get("shell")
+    assert command[:3] == ["gh", "api", "repos/o/r/issues/1/comments"]
+    assert command[3:] == ["-f", f"body={hostile}"]
+
+
+@pytest.mark.parametrize("word, state", [("running", "pending"), ("failed", "failure")])
+def test_an_older_report_never_leaves_its_verdict_over_a_newer_runs_status(word, state):
+    api = FakeGitHub()
+    resolve(api, "comment")  # run 200 passes, but a newer run 300 publishes mid-report
+    newer = {
+        "state": state,
+        "context": "sonar/pr-7",
+        "description": f"{word} | run 100",
+        "target_url": review.run_url(REPO, 300),
+        "creator": {"login": review.BOT},
+    }
+    api.during_report = lambda: api.statuses.insert(0, newer)
+    before = api.comments[0]["body"]
+    finish(api, "PASSED")
+    assert api.states[-1] == (state, word)
+    assert api.statuses[0]["target_url"].endswith("/300")
+    assert api.comments[0]["body"] == before

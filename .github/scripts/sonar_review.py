@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
@@ -22,6 +23,9 @@ TRIGGERS = (".github/workflows/codecov.yaml", ".github/workflows/sonar-pr-ready.
 TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 STATES = {"waiting": "pending", "running": "pending", "passed": "success", "failed": "failure"}
 MAX_ATTEMPTS = 3
+MAX_PAGES = 30  # at most 3000 items are read from any list
+RATE_LIMITED = re.compile(r"HTTP 429")  # rejected before it was applied
+TRANSIENT = re.compile(r"HTTP (429|5\d\d)|timed out|timeout|connection (reset|refused)|EOF", re.I)
 MAX_ARTIFACT = 20 * 1024 * 1024
 MAX_COVERAGE = 50 * 1024 * 1024
 
@@ -31,12 +35,43 @@ class Unavailable(Exception):
 
 
 def gh(path, *, fields=None, method=None, raw=False):
-    """Call the GitHub API with the gh CLI. Arguments are passed as a list, never to a shell."""
+    """Call the GitHub API with the gh CLI, retrying transient failures a few times.
+
+    Reads and edits are retried on any transient failure. A call that creates something (a status, a
+    comment, a reaction) is retried only after HTTP 429, never after a failure that may have been
+    applied, so an ambiguous write cannot be repeated over a newer one or duplicated.
+
+    The command is an argument list and never reaches a shell. ``path`` always starts with
+    ``repos/``, so it cannot be read as an option, and each field is one ``-f key=value`` argument
+    (``-f`` sends the value as plain text and never reads a file).
+    """
     command = ["gh", "api", path] + (["--method", method] if method else [])
     for key, value in (fields or {}).items():
         command += ["-f", f"{key}={value}"]
-    done = subprocess.run(command, capture_output=True, check=True)
-    return done.stdout if raw else json.loads(done.stdout)
+    safe = method == "PATCH" or not fields
+    for attempt in range(3):
+        done = subprocess.run(command, capture_output=True, check=False)
+        if not done.returncode:
+            return done.stdout if raw else json.loads(done.stdout)
+        error = " ".join(done.stderr.decode("utf-8", "replace").split())
+        if attempt == 2 or not (TRANSIENT if safe else RATE_LIMITED).search(error):
+            print(f"gh api {path.split('?')[0]} failed: {error[:300]}", file=sys.stderr)
+            raise subprocess.CalledProcessError(
+                done.returncode, command[:3], done.stdout, done.stderr
+            )
+        time.sleep(2 * (attempt + 1))
+    raise AssertionError("unreachable")
+
+
+def pages(api, path):
+    """Items of a paginated list, at most MAX_PAGES pages; ``complete`` says whether it ended."""
+    items = []
+    for page in range(1, MAX_PAGES + 1):
+        chunk = api(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
+        items += chunk
+        if len(chunk) < 100:
+            return items, True
+    return items, False
 
 
 def run_url(repo, run_id):
@@ -47,14 +82,22 @@ def url_run_id(url):
     return int(url.rsplit("/", 1)[-1])
 
 
+def own_statuses(api, repo, head, pr):
+    """This controller's statuses for one PR head, newest first."""
+    return [
+        status
+        for status in pages(api, f"repos/{repo}/commits/{head}/statuses")[0]
+        if status["context"] == f"sonar/pr-{pr}" and status["creator"]["login"] == BOT
+    ]
+
+
 def history(api, repo, head, pr):
     """This controller's statuses for one PR head, newest first, as (word, coverage run, url)."""
     found = []
-    for status in api(f"repos/{repo}/commits/{head}/statuses?per_page=100"):
-        if status["context"] == f"sonar/pr-{pr}" and status["creator"]["login"] == BOT:
-            word, _, rest = (status["description"] or "").partition(" ")
-            run = re.search(r"\brun (\d+)", rest)
-            found.append((word, run and int(run[1]), status["target_url"]))
+    for status in own_statuses(api, repo, head, pr):
+        word, _, rest = (status["description"] or "").partition(" ")
+        run = re.search(r"\brun (\d+)", rest)
+        found.append((word, run and int(run[1]), status["target_url"]))
     return found
 
 
@@ -79,31 +122,36 @@ def post(api, repo, head, pr, word, url, *, run=None, base=None):
 
 
 def say(api, repo, pr, text, *, create=True):
-    """Keep one reply per PR, edited in place, so repeated requests add no comments."""
+    """Keep one reply per PR, edited in place. A failing comment API never fails the analysis."""
     body = f"{MARK}\n**SonarQube:** {text}"
-    for page in range(1, 11):
-        comments = api(f"repos/{repo}/issues/{pr}/comments?per_page=100&page={page}")
+    try:
+        comments, complete = pages(api, f"repos/{repo}/issues/{pr}/comments")
         for comment in comments:
             if comment["user"]["login"] == BOT and comment["body"].startswith(MARK):
-                path = f"repos/{repo}/issues/comments/{comment['id']}"
-                api(path, fields={"body": body}, method="PATCH")
+                api(
+                    f"repos/{repo}/issues/comments/{comment['id']}",
+                    fields={"body": body},
+                    method="PATCH",
+                )
                 return
-        if len(comments) < 100:
-            break
-    if create:
-        api(f"repos/{repo}/issues/{pr}/comments", fields={"body": body})
+        if create and complete:  # never add a second reply when the first may be out of reach
+            api(f"repos/{repo}/issues/{pr}/comments", fields={"body": body})
+    except subprocess.CalledProcessError:
+        print("::warning::The reply on the pull request could not be updated.", file=sys.stderr)
 
 
 def is_external(pull, repo):
     """Whether the CodeCov job has no secrets for this PR, so this workflow has to analyse it."""
     source = pull["head"]["repo"]
-    if source is None:
-        return False
+    if source is None:  # the fork was deleted
+        return True
     return source["full_name"] != repo or pull["user"]["login"] == "dependabot[bot]"
 
 
 def find_pull(api, repo, run):
     """The open PR whose current head is the head of a finished workflow run, or None if stale."""
+    if run["head_repository"] is None:  # the fork was deleted: `/sonar review` still works
+        return None
     owner = run["head_repository"]["owner"]["login"]
     query = {"state": "open", "base": "master", "head": f"{owner}:{run['head_branch']}"}
     for pull in api(f"repos/{repo}/pulls?{urllib.parse.urlencode(query)}"):
@@ -118,7 +166,7 @@ def coverage_run(api, repo, pull):
         f"repos/{repo}/actions/workflows/codecov.yaml/runs"
         f"?event=pull_request&head_sha={pull['head']['sha']}&per_page=20"
     )["workflow_runs"]
-    source = pull["head"]["repo"]["full_name"]
+    source = (pull["head"]["repo"] or {}).get("full_name")
     mine = [r for r in runs if (r["head_repository"] or {}).get("full_name") == source]
     return max(mine, key=lambda r: r["id"], default=None)
 
@@ -154,9 +202,10 @@ def resolve(api, event_name, payload, *, repo, run_id):
     force = event_name == "workflow_dispatch"  # only users with write access can dispatch
     here = run_url(repo, run_id)
 
-    def answer(text):
-        if manual:
-            say(api, repo, pr, text)
+    def answer(text, *, update=False):
+        """Reply to a requester; an automatic event only corrects a reply that already exists."""
+        if manual or update:
+            say(api, repo, pr, text, create=manual)
 
     if pull["state"] != "open" or pull["base"]["ref"] != "master":
         return answer("Refused: only open pull requests into `master` are analysed.")
@@ -174,15 +223,24 @@ def resolve(api, event_name, payload, *, repo, run_id):
             return answer(f"An analysis of this commit is already [running]({url}).")
 
     run = coverage_run(api, repo, pull)
+    mergeable = pull.get("mergeable")  # None while GitHub is still working it out
+    if mergeable is False:
+        return answer(
+            "Refused: the pull request conflicts with `master`. Resolve the conflicts first."
+        )
+    if run is None and mergeable is None:
+        return answer(
+            "GitHub has not yet worked out whether this pull request merges. Try again soon."
+        )
     if run is None or run["status"] != "completed" or run["conclusion"] == "action_required":
-        # A conflicted PR never gets a test run; GitHub reports that late, so require a clean one.
-        if run is None and pull.get("mergeable") is not True:
-            return answer(
-                "No `CodeCov` run exists for this commit. Resolve any conflicts with `master`, "
-                "then comment `/sonar review` again."
-            )
         if word != "waiting":
             post(api, repo, head, pr, "waiting", here)
+        if run is None:
+            return answer(
+                "Queued, but no `CodeCov` run exists for this commit. It starts when one finishes. "
+                "If none is coming (the run expired or never started), push a commit, or close and "
+                "reopen the pull request, to run the tests."
+            )
         return answer(
             "Queued until the `CodeCov` tests of this commit finish. "
             "A first-time contributor's run needs a maintainer's approval."
@@ -206,7 +264,8 @@ def resolve(api, event_name, payload, *, repo, run_id):
         return answer(
             "Unavailable: the `CodeCov` run of this commit has no saved coverage (tests failed, it "
             "expired, or it predates this workflow). Push a commit, or close and reopen the pull "
-            "request, to run the tests again."
+            "request, to run the tests again.",
+            update=True,
         )
     post(api, repo, head, pr, "running", here, run=run["id"])
     say(api, repo, pr, f"Analysis of `{head[:7]}` is [running]({here}).", create=manual)
@@ -217,8 +276,14 @@ def resolve(api, event_name, payload, *, repo, run_id):
         "run": run["id"],
         "artifact": usable[0]["id"],
         "tested": run["created_at"],
-        "head_ref": re.sub(r"[^A-Za-z0-9._/-]", "-", pull["head"]["ref"])[:200],
+        "head_ref": branch_label(pull["head"]["ref"], pr),
     }
+
+
+def branch_label(ref, pr):
+    """The head branch as Sonar is told. Names with characters that a properties file or Sonar's own
+    property expansion could read as syntax are replaced whole, never partly changed or cut."""
+    return ref if re.fullmatch(r"[A-Za-z0-9._/@+-]{1,200}", ref) else f"pr-{int(pr)}"
 
 
 def check_coverage(data, workspace, sources):
@@ -342,16 +407,25 @@ def report(api, env):
     pull = api(f"repos/{repo}/pulls/{pr}")
     current = (pull["state"], pull["base"]["ref"], pull["head"]["sha"]) == ("open", "master", head)
     word = {"PASSED": "passed", "FAILED": "failed"}.get(env.get("GATE"), "unavailable")
-    if env.get("SCAN_RESULT") == "cancelled" or not current:
+    cancelled = env.get("SCAN_RESULT") == "cancelled"
+    if cancelled or not current:
         word = "superseded"
     url = run_url(repo, run_id)
     post(api, repo, head, pr, word, url, run=env["COVERAGE_RUN"], base=env.get("BASE_SHA"))
+    # A status cannot be written conditionally, so a newer run may have published between the check
+    # above and this write. If so, put its newest status back on top and leave the reply to it.
+    newer = [s for s in own_statuses(api, repo, head, pr) if url_run_id(s["target_url"]) > run_id]
+    if newer:
+        keep = {k: newer[0][k] for k in ("state", "context", "description", "target_url")}
+        api(f"repos/{repo}/statuses/{head}", fields=keep)
+        return
     if word in ("passed", "failed"):
         advice = "Coverage comes from the pull request's own tests, so treat it as advisory."
     else:
         advice = "Comment `/sonar review` to retry."
     text = f"**{word}** for `{head[:7]}` ([run]({url})). {advice}"
-    say(api, repo, pr, text, create=False)
+    if pull["head"]["sha"] == head:  # a newer head or run owns the shared reply
+        say(api, repo, pr, text, create=False)
 
 
 def main(command):
@@ -382,3 +456,5 @@ if __name__ == "__main__":
         main(sys.argv[1])
     except Unavailable as error:
         sys.exit(f"Sonar analysis unavailable: {error}")
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"GitHub API call failed ({error.cmd[2]}); comment `/sonar review` to retry.")

@@ -21,9 +21,7 @@ permissions: {}
 jobs:
   resolve:
     if: >-
-      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
-      (github.event.workflow_run.head_repository.full_name != github.repository ||
-      github.event.workflow_run.actor.login == 'dependabot[bot]')) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
       startsWith(github.event.comment.body, '/sonar review')) ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')

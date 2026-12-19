@@ -43,7 +43,11 @@ def test_a_failed_scan_fails_the_job(job):
 def test_upload_and_scan_are_skipped_only_for_fork_pull_requests(job, action):
     assert "if" not in job
     step = job["steps"][_step_index(job, action)]
-    assert step.get("if") == "github.event.pull_request.head.repo.fork == false"
+    # Forks and Dependabot get no secrets; SonarQube PR analyses them instead.
+    assert step.get("if") == (
+        "github.event.pull_request.head.repo.fork == false && "
+        "github.event.pull_request.user.login != 'dependabot[bot]'"
+    )
 
 
 def test_coverage_is_kept_for_pull_requests_without_secrets(job):
