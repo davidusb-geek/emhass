@@ -24,6 +24,7 @@ import hmac
 import http.client
 import inspect
 import json
+import logging
 import math
 import os
 import pathlib
@@ -43,6 +44,7 @@ from typing import Any, Protocol
 import numpy as np
 
 from emhass import state_files
+from emhass.connection_manager import error_frames, error_type
 from emhass.coordinator.interface import (
     FEATURES,
     KINDS,
@@ -1234,8 +1236,10 @@ class ParticipantService:
         log: CommitLog | None = None,
         current: Callable[[PlanWindow], None] | None = None,
         active: Callable[[], dict[str, Any] | None] | None = None,
+        logger: logging.Logger | None = None,
     ) -> None:
         self._describe, self._build, self._commit = describe, build, commit
+        self._logger = logger
         self._begin = begin
         self._current = current
         self._active = active
@@ -1244,6 +1248,13 @@ class ParticipantService:
         self.ttl_s, self.max_sessions = ttl_s, max_sessions
         self._sessions: OrderedDict[PlanWindow, _Session] = OrderedDict()
         self._lock = threading.Lock()
+
+    def _failed(self, what: str, exc: BaseException) -> None:
+        """Keep what a reply no longer carries: the error's type for the host's log, and
+        where it was raised at DEBUG. Never its text, which can quote what a server sent."""
+        if self._logger is not None:
+            self._logger.warning("participant_api: %s (%s)", what, error_type(exc))
+            self._logger.debug("participant_api: %s failed at:\n%s", what, error_frames(exc))
 
     def _session(self, window: PlanWindow, create: bool = True) -> _Session | None:
         now = time.monotonic()
@@ -1420,6 +1431,7 @@ class ParticipantService:
             try:
                 taken, release = self._begin() if self._begin is not None else ("ok", None)
             except Exception as exc:  # noqa: BLE001 - it never ran
+                self._failed("the commit slot could not be taken", exc)
                 taken, release = "unavailable", type(exc).__name__
             if taken != "ok":
                 # Nothing ran, and it says so (409/429): a coordinator reads
@@ -1457,6 +1469,7 @@ class ParticipantService:
                         )
                         state, reason, extra = _outcome(out)
                     except Exception as exc:  # noqa: BLE001 - it may have published part of it
+                        self._failed("the commit raised", exc)
                         state, reason, extra = "partial", type(exc).__name__, {}
                     self.log.end(cid, state, reason, extra)
                 finally:
@@ -1470,6 +1483,7 @@ class ParticipantService:
             try:
                 worker.start()
             except Exception as exc:  # noqa: BLE001 - it never ran
+                self._failed("the commit could not start", exc)
                 self.log.drop(cid)
                 if release is not None:
                     release()
@@ -1484,4 +1498,5 @@ class ParticipantService:
         except NotImplementedError as exc:
             return _problem(422, "Unprocessable Content", str(exc))
         except Exception as exc:  # noqa: BLE001 - the host's model failed: say so, never a bare 500
+            self._failed("a request failed", exc)
             return _problem(503, "Service Unavailable", type(exc).__name__)

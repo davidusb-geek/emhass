@@ -459,6 +459,28 @@ def test_a_commit_that_raises_keeps_its_text_out_of_the_record_and_replies(tmp_p
     assert "secret-path" not in (tmp_path / "commits.json").read_text()
 
 
+def test_a_failed_commit_is_logged_by_type_with_its_frames_at_debug(tmp_path, caplog):
+    """The reply and record carry only the type, so the host's log is where an unexpected
+    failure is diagnosed: its type at WARNING, its frames at DEBUG, never its text."""
+    import logging
+
+    from emhass.coordinator.remote import CommitLog
+
+    def commit(participant, answer):
+        raise RuntimeError(_HOST_TEXT)
+
+    logger = logging.getLogger("test_failed_commit")
+    service = _service(commit, log=CommitLog(path=tmp_path / "commits.json"))
+    service._logger = logger
+    with caplog.at_level(logging.DEBUG, logger=logger.name):
+        _answered(service)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("the commit raised" in m and "RuntimeError" in m for m in warnings)
+    assert all(_HOST_TEXT not in m for m in warnings)
+    assert any("in commit" in r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG)
+    assert _HOST_TEXT not in caplog.text
+
+
 def test_a_slot_that_cannot_be_taken_says_what_failed_not_its_text():
     def begin():
         raise OSError(_HOST_TEXT)

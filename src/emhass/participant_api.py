@@ -1390,6 +1390,7 @@ def make_service(
         token=token,
         begin=begin,
         log=log,
+        logger=logger,
         current=current_slot_check(params),
         active=lambda: _known_active_commit(emhass_conf, log, stepper),
     )
