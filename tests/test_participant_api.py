@@ -419,6 +419,75 @@ def test_a_commit_while_a_live_optimization_runs_is_refused_and_runs_nothing(dat
         web_server.emhass_conf = saved_conf
 
 
+_HOST_TEXT = "host-text-3c1f /home/user/secret-path"
+
+
+def _answered(service):
+    """What a commit's own replies and record say, as one string."""
+    status, body = service.handle("POST", "/v1/commit", {}, _commit_body())
+    seen = [json.dumps(body)]
+    if status == 202:
+        seen.append(json.dumps(_until_final(service)[1]))
+    return status, " ".join(seen)
+
+
+def test_a_commit_that_raises_keeps_its_text_out_of_the_record_and_replies(tmp_path):
+    """The exception's type is kept; its text is not stored or returned."""
+    from emhass.coordinator.remote import CommitLog
+
+    def commit(participant, answer):
+        raise RuntimeError(_HOST_TEXT)
+
+    log = CommitLog(path=tmp_path / "commits.json")
+    service = _service(commit, log=log)
+    status, seen = _answered(service)
+    assert status == 202 and "partial" in seen and "RuntimeError" in seen
+    assert _HOST_TEXT not in seen and "secret-path" not in (tmp_path / "commits.json").read_text()
+
+
+def test_a_slot_that_cannot_be_taken_says_what_failed_not_its_text():
+    def begin():
+        raise OSError(_HOST_TEXT)
+
+    service = _service(lambda p, a: ("accepted", ""), begin=begin)
+    status, seen = _answered(service)
+    assert status == 409 and "could not start" in seen and "OSError" in seen
+    assert _HOST_TEXT not in seen
+
+
+def test_the_live_slot_that_cannot_be_opened_is_reported_by_type(tmp_path, monkeypatch):
+    missing = tmp_path / "secret-folder" / "slot"
+    monkeypatch.setattr(web_server, "_live_optim_slot", lambda: missing)
+    assert web_server._take_live_optim_slot() == ("unavailable", "FileNotFoundError")
+
+
+def test_a_commit_that_cannot_be_recorded_does_not_name_the_record_file(tmp_path, monkeypatch):
+    from emhass.coordinator.remote import CommitLog
+
+    log = CommitLog(path=tmp_path / "private-records" / "commits.json")
+    monkeypatch.setattr(log, "_save", lambda: False)
+    service = _service(lambda p, a: ("accepted", ""), log=log)
+    status, seen = _answered(service)
+    assert status == 409 and "could not be saved" in seen
+    assert "private-records" not in seen and str(tmp_path) not in seen
+
+
+def test_a_model_that_fails_is_reported_by_type_only():
+    def build(window):
+        raise RuntimeError(_HOST_TEXT)
+
+    from emhass.coordinator.remote import CommitLog
+
+    service = ParticipantService(
+        lambda: {"key": "fixed", "max_power_kw": 1.0}, build, None, log=CommitLog()
+    )
+    status, body = service.handle(
+        "POST", "/v1/baseline", {"Query-Id": "q1"}, json.dumps(_HORIZON).encode()
+    )
+    assert status == 503 and "RuntimeError" in json.dumps(body)
+    assert _HOST_TEXT not in json.dumps(body)
+
+
 def test_the_route_tells_a_busy_coordinator_when_to_retry(data_path):
     """The service's 429 reaches the coordinator with Retry-After."""
     params = _params(_conf(data_path), **GARAGE)

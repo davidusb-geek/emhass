@@ -1007,7 +1007,7 @@ class CommitLog:
         with self._lock:
             if self._unreadable and not self._load():
                 # its history could not be read: never written over
-                raise CommitNotRecorded(f"its earlier records cannot be read from {self._path}")
+                raise CommitNotRecorded("its earlier records cannot be read")
             known = self._records.get(commit_id)
             if known is not None:
                 return dict(known), False
@@ -1037,7 +1037,7 @@ class CommitLog:
             self._prune()
             if not self._save():
                 del self._records[commit_id]
-                raise CommitNotRecorded(f"its record could not be saved in {self._path}")
+                raise CommitNotRecorded("its record could not be saved")
             return dict(r), True
 
     def started(self, commit_id: str) -> bool:
@@ -1420,7 +1420,7 @@ class ParticipantService:
             try:
                 taken, release = self._begin() if self._begin is not None else ("ok", None)
             except Exception as exc:  # noqa: BLE001 - it never ran
-                taken, release = "unavailable", f"{type(exc).__name__}: {exc}"
+                taken, release = "unavailable", type(exc).__name__
             if taken != "ok":
                 # Nothing ran, and it says so (409/429): a coordinator reads
                 # 503 as "it may have taken it", which it did not.
@@ -1457,7 +1457,7 @@ class ParticipantService:
                         )
                         state, reason, extra = _outcome(out)
                     except Exception as exc:  # noqa: BLE001 - it may have published part of it
-                        state, reason, extra = "partial", f"{type(exc).__name__}: {exc}", {}
+                        state, reason, extra = "partial", type(exc).__name__, {}
                     self.log.end(cid, state, reason, extra)
                 finally:
                     if release is not None:
@@ -1473,7 +1473,9 @@ class ParticipantService:
                 self.log.drop(cid)
                 if release is not None:
                     release()
-                return _problem(409, "Conflict", f"the commit could not start ({exc})")
+                return _problem(
+                    409, "Conflict", f"the commit could not start ({type(exc).__name__})"
+                )
             return 202, commit_view(record)
         except WindowRefused as exc:
             return _problem(409, "Conflict", str(exc))
@@ -1482,4 +1484,4 @@ class ParticipantService:
         except NotImplementedError as exc:
             return _problem(422, "Unprocessable Content", str(exc))
         except Exception as exc:  # noqa: BLE001 - the host's model failed: say so, never a bare 500
-            return _problem(503, "Service Unavailable", f"{type(exc).__name__}: {exc}")
+            return _problem(503, "Service Unavailable", type(exc).__name__)
