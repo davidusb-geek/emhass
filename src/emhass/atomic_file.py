@@ -55,9 +55,9 @@ def atomic_write(
     if state_files.writes_without_following(path):
         buffer = io.StringIO(newline="")
         write(buffer)
-        if before_replace is not None:
-            before_replace()
-        state_files.replace_whole_sync(path, buffer.getvalue().encode("utf-8"))
+        state_files.replace_whole_sync(
+            path, buffer.getvalue().encode("utf-8"), before_replace=before_replace
+        )
         return
     # Outside the private folder: through the opened folder, never landing in the
     # private folder whatever is swapped meanwhile (state_files)

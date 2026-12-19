@@ -3127,3 +3127,48 @@ def test_shortened_plan_expiring_during_replace_retries_keeps_previous_results(t
             )
     assert results.read_text() == "previous plan"
     assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_shortened_plan_expiring_during_private_folder_replace_retries(tmp_path):
+    """The same holds for results written without following links (a private folder)."""
+    import time_machine
+
+    from emhass import state_files
+
+    class WindowsOs:  # state_files' view of os: Windows, otherwise the real module
+        name = "nt"
+
+        def __getattr__(self, attribute):
+            return getattr(os, attribute)
+
+    effective = datetime(2026, 2, 1, 12, 1, 0, tzinfo=UTC)
+    results = tmp_path / "opt_res_latest.csv"
+    results.write_text("previous plan")
+    frame = pd.DataFrame({"P_grid": [1.0]}, index=pd.Index(["t"], name="timestamp"))
+    attempts = []
+    with time_machine.travel(effective - pd.Timedelta(seconds=10), tick=False) as clock:
+
+        def busy(source, destination):
+            attempts.append(1)
+            raise PermissionError  # a reader holds the destination
+
+        def sleep(seconds):
+            clock.shift(seconds + 11)
+
+        windows_os = WindowsOs()
+        windows_os.replace = busy
+        with (
+            patch.object(state_files, "writes_without_following", return_value=True),
+            patch.object(state_files, "os", windows_os),
+            patch.object(state_files.time, "sleep", sleep),
+            pytest.raises(utils.RuntimeParamError, match="passed before optimization"),
+        ):
+            command_line._write_results(
+                {"emhass_conf": {"data_path": tmp_path}, "params": {}},
+                frame,
+                results.name,
+                effective.isoformat(),
+            )
+    assert len(attempts) == 1  # refused at the second attempt, before replacing
+    assert results.read_text() == "previous plan"
+    assert not list(tmp_path.glob(".*.tmp"))

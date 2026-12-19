@@ -611,11 +611,12 @@ def input_file_exists(emhass_conf: dict, path) -> bool:
 SHARED_MODE = 0o666
 
 
-def replace_whole_sync(path, content: bytes, mode: int = 0o600) -> None:
+def replace_whole_sync(path, content: bytes, mode: int = 0o600, before_replace=None) -> None:
     """Write ``content`` to ``path``, replacing it whole: a new temporary file (a random
     name, created exclusively, never through a link), then ``os.replace``, which
     replaces a link in place of the file rather than following it. The temporary file
-    is removed when anything fails."""
+    is removed when anything fails. ``before_replace`` runs before every replace attempt;
+    raising from it leaves ``path`` as it was."""
     path = pathlib.Path(path)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
     fd = os.open(
@@ -630,7 +631,7 @@ def replace_whole_sync(path, content: bytes, mode: int = 0o600) -> None:
                 os.fchmod(fd, mode)  # owner only, whatever the umask or an inherited ACL
         finally:
             os.close(fd)
-        _replace_retrying(tmp, path)
+        _replace_retrying(tmp, path, before_replace)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -644,8 +645,10 @@ def _write_private_sync(path: pathlib.Path, content: bytes) -> None:
     replace_whole_sync(path, content, 0o600)
 
 
-def _replace_retrying(src, dst) -> None:
+def _replace_retrying(src, dst, before_replace=None) -> None:
     for attempt in range(REPLACE_RETRIES + 1):
+        if before_replace is not None:
+            before_replace()
         try:
             os.replace(src, dst)
             return
