@@ -3066,3 +3066,24 @@ def test_shortened_step_runtime_solve(tmp_path, effective):
         idd["opt"].perform_naive_mpc_optim = slow_solve
         with pytest.raises(utils.RuntimeParamError, match="passed before optimization"):
             asyncio.run(command_line.naive_mpc_optim(idd, logger, save_data_to_file=False))
+
+    with time_machine.travel(now, tick=False) as clock:
+        # A plan that expires while its results file is being staged never replaces the
+        # previous plan.
+        results = utils.data_file_path(data, command_line.default_csv_filename)
+        previous = results.read_bytes()
+        to_csv = pd.DataFrame.to_csv
+
+        def slow_to_csv(self, *args, **kwargs):
+            written = to_csv(self, *args, **kwargs)
+            clock.shift(60)
+            return written
+
+        idd["opt"].perform_naive_mpc_optim = solve  # solves within the deadline again
+        with (
+            patch.object(pd.DataFrame, "to_csv", slow_to_csv),
+            pytest.raises(utils.RuntimeParamError, match="passed before optimization"),
+        ):
+            asyncio.run(command_line.naive_mpc_optim(idd, logger, save_data_to_file=False))
+        assert results.read_bytes() == previous
+        assert not list(data.glob(".*.tmp"))

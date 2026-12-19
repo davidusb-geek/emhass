@@ -904,7 +904,7 @@ A run that does not succeed never becomes the current plan:
 * An `Infeasible` solve replaces the results file: `publish-data` then publishes nothing and
   Home Assistant keeps the last values.
 
-A requirement or window counted in steps still means full native steps of energy:
+A requirement or window counted in steps (see [Step indices and other positional inputs](#step-indices-and-other-positional-inputs)) still means full native steps of energy:
 `operating_timesteps_of_each_deferrable_load: [2]` on a 5 minute grid asks for 10
 minutes at nominal power. A requirement that no longer fits the shortened horizon or
 window gives an `Infeasible` plan, which is not published; the relaxed retry of ordinary

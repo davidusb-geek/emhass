@@ -135,11 +135,36 @@ def _record_optim_snapshot(
     return None
 
 
-def _write_results(input_data_dict: dict, opt_res: pd.DataFrame, filename: str) -> None:
-    """Write the results CSV that publish-data reads, except on a dry run."""
+def _check_first_step_not_expired(effective_time: str | None) -> None:
+    """Refuse a shortened plan whose effective instant has passed (no-op when not shortened)."""
+    # Same parser as validate_first_step_effective_time, so no accepted value fails here.
+    if effective_time is not None and pd.Timestamp(utils._get_now()) > pd.Timestamp(
+        datetime.fromisoformat(effective_time)
+    ):
+        raise utils.RuntimeParamError(
+            "Shortened first timestep effective time passed before optimization completed"
+        )
+
+
+def _write_results(
+    input_data_dict: dict,
+    opt_res: pd.DataFrame,
+    filename: str,
+    first_time_step_effective_time: str | None = None,
+) -> None:
+    """Write the results CSV that publish-data reads, except on a dry run.
+
+    A shortened plan is re-checked just before the atomic replace, so one that expired
+    while being staged leaves the previous plan in place.
+    """
     if not is_dry_run(input_data_dict):
         target = utils.data_file_path(input_data_dict["emhass_conf"]["data_path"], filename)
-        atomic_write(target, lambda stream: opt_res.to_csv(stream, index_label="timestamp"))
+
+        def write(stream) -> None:
+            opt_res.to_csv(stream, index_label="timestamp")
+            _check_first_step_not_expired(first_time_step_effective_time)
+
+        atomic_write(target, write)
 
 
 def _saves_entities(input_data_dict: dict, params: dict) -> bool:
@@ -3681,14 +3706,7 @@ async def naive_mpc_optim(
                 soc_floor=soc_floor,
                 **first_step_kwargs,
             )
-    if first_time_step_effective_time is not None:
-        # Same parser as validate_first_step_effective_time, so no accepted value fails here.
-        if pd.Timestamp(utils._get_now()) > pd.Timestamp(
-            datetime.fromisoformat(first_time_step_effective_time)
-        ):
-            raise utils.RuntimeParamError(
-                "Shortened first timestep effective time passed before optimization completed"
-            )
+    _check_first_step_not_expired(first_time_step_effective_time)
     # Save CSV file for publish_data
     if save_data_to_file:
         today = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -3696,7 +3714,7 @@ async def naive_mpc_optim(
     else:  # Just save the latest optimization results
         filename = default_csv_filename
     if not debug:
-        _write_results(input_data_dict, opt_res_naive_mpc, filename)
+        _write_results(input_data_dict, opt_res_naive_mpc, filename, first_time_step_effective_time)
 
     if not isinstance(input_data_dict["params"], dict):
         params = orjson.loads(input_data_dict["params"])

@@ -11453,10 +11453,10 @@ class Optimization:
         pv_plant_inverters: list | None = None,
         battery_discharge_availability: float | list | None = None,
         soc_floor: list | None = None,
-        first_time_step_effective_time: str | None = None,
-        first_time_step_elapsed_import: float | None = None,
         def_previous_power: list | None = None,
         def_previous_power_valid: list | None = None,
+        first_time_step_effective_time: str | None = None,
+        first_time_step_elapsed_import: float | None = None,
     ) -> pd.DataFrame:
         r"""
         Perform the actual optimization using Convex Programming (CVXPY).
