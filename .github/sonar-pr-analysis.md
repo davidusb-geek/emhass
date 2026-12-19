@@ -23,8 +23,14 @@ Constraints to keep:
 - No per-pull-request locking: a concurrency group keeps one pending job, so it could drop a run's
   report or request. `report` checks for a newer run, writes, re-reads and restores a newer run's
   status if it was overwritten (statuses cannot be written conditionally, so a small window remains).
-  Concurrent requests can still add a duplicate reply or one attempt past the cap; the scan job's
-  cancellation group keeps one scan per pull request.
+  Two requests started within seconds of each other can both pass the "already running" check. The
+  scan job's cancellation group keeps one scan per pull request, but the scan that starts last wins,
+  not the newest run. The other run's report then publishes `superseded`, and the winning run's
+  report can stop without publishing its verdict because a newer run's status exists, which leaves
+  `superseded` in place of a finished result. In the reproduced sequence the cancelled scan's
+  run publishes `superseded`, not a pass. Status writes are not atomic and GitHub offers no
+  conditional write, so other interleavings are not ruled out. Recover by commenting
+  `/sonar review` again. Such requests can also add a duplicate reply or one attempt past the cap.
 - Writes that create something are never retried after an ambiguous failure (only after HTTP 429).
 - The head branch is never sanitised in part: it is passed on exactly or replaced by `pr-<number>`,
   because Sonar settings text is parsed and branch names are contributor-controlled.
