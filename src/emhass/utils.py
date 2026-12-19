@@ -3025,6 +3025,9 @@ async def treat_runtimeparams(
     # passes, makes a dry run. A dry_run left in saved or passed params must
     # not turn a live run into one that writes nothing.
     params["passed_data"].pop("dry_run", None)
+    # Request-specific: params saved from a shortened request must not shorten this one.
+    params["passed_data"].pop("first_time_step_effective_time", None)
+    params["passed_data"].pop("first_time_step_elapsed_import", None)
 
     # Capture defaults for power limits before association loop
     power_limit_defaults = {

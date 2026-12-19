@@ -13738,7 +13738,10 @@ class Optimization:
                         params["q_input_var"] = original_q_input_vars[k]
                     else:
                         params.pop("q_input_var", None)
-        elif solved_prob.status == "user_limit":
+        elif solved_prob.status == "user_limit" and (
+            self._shortened_hours is None or feasible_incumbent
+        ):
+            # A shortened solve skips the retry above, so it must prove the incumbent here.
             extra = getattr(getattr(solved_prob, "solver_stats", None), "extra_stats", None)
             gap = getattr(extra, "mip_gap", None)
             self.logger.info(

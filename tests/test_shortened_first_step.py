@@ -482,3 +482,25 @@ def test_on_state_overhead_is_metered_but_not_counted_toward_the_target(first_st
     metered, useful = run(300)
     assert useful == pytest.approx((3000 - 300) * 3 / 60, abs=1e-3)
     assert metered == pytest.approx(useful + 300 * 4 / 60, abs=1e-3)
+
+
+def test_time_out_without_incumbent_is_not_a_plan(first_step):
+    """A shortened solve is kept out of the relaxed retry, but a time-out without a
+    feasible incumbent (HiGHS: user_limit, value 0.0, every variable 0) must not be
+    promoted to 'Optimal (Incumbent)' and published as an all-zero plan."""
+    opt = build_optimization(
+        {
+            "number_of_deferrable_loads": 1,
+            "nominal_power_of_deferrable_loads": [3000],
+            "treat_deferrable_load_as_semi_cont": [True],
+            "set_deferrable_load_single_constant": [False],
+            "set_deferrable_startup_penalty": [0],
+            "operating_hours_of_each_deferrable_load": [4 / 60],
+            "start_timesteps_of_each_deferrable_load": [0],
+            "end_timesteps_of_each_deferrable_load": [0],
+            "lp_solver_timeout": 1e-6,
+        }
+    )
+    res = solve(opt, first_step, elapsed=0)
+    assert opt.optim_status == "User_Limit"
+    assert "P_grid" not in res.columns

@@ -28,6 +28,7 @@ import pandas as pd
 import pytest
 
 from emhass import command_line, utils
+from emhass.atomic_file import atomic_write
 from emhass.pv_bias_calibration import _widen_mask
 
 TEST_ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -2967,6 +2968,14 @@ def test_shortened_step_runtime_contract():
         assert passed["first_time_step_effective_time"] == payload["first_time_step_effective_time"]
         assert passed["first_time_step_elapsed_import"] == 2000
         assert passed["forecast_start"].startswith("2026-02-01T12:00:00")
+        # Params carried over from a shortened request do not shorten the next one.
+        plain = {k: v for k, v in payload.items() if not k.startswith("first_time_step")}
+        saved = orjson.loads(_params_json())
+        saved["passed_data"] = orjson.loads(params)["passed_data"]
+        reused, *_ = _treat(plain, "naive-mpc-optim", params_json=orjson.dumps(saved).decode())
+        passed = orjson.loads(reused)["passed_data"]
+        assert "first_time_step_effective_time" not in passed
+        assert "first_time_step_elapsed_import" not in passed
         with pytest.raises(utils.RuntimeParamError):
             _treat(payload, "dayahead-optim")
         with pytest.raises(utils.RuntimeParamError):
@@ -3172,3 +3181,38 @@ def test_shortened_plan_expiring_during_private_folder_replace_retries(tmp_path)
     assert len(attempts) == 1  # refused at the second attempt, before replacing
     assert results.read_text() == "previous plan"
     assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_shortened_plan_expiring_before_outside_private_replace_keeps_previous_results(tmp_path):
+    """POSIX shared layout, outside the private folder: the results are serialised, then the
+    deadline is checked immediately before the single replace, which is not reached."""
+    from emhass import state_files
+
+    frame = pd.DataFrame({"P_grid": [1.0]}, index=pd.Index(["t"], name="timestamp"))
+    results = tmp_path / "opt_res_latest.csv"
+    results.write_text("previous plan")
+    events = []
+
+    def replace_outside_private(path, content, keep_owner=True):
+        events.append("replace")
+
+    def expired():
+        events.append("check")
+        raise utils.RuntimeParamError("passed before optimization")
+
+    original_to_csv = pd.DataFrame.to_csv
+
+    def to_csv(self, *args, **kwargs):
+        events.append("serialise")
+        return original_to_csv(self, *args, **kwargs)
+
+    with (
+        patch.object(state_files, "writes_without_following", return_value=False),
+        patch.object(state_files, "guards_outside_writes", return_value=True),
+        patch.object(state_files, "replace_outside_private", replace_outside_private),
+        patch.object(pd.DataFrame, "to_csv", to_csv),
+        pytest.raises(utils.RuntimeParamError, match="passed before optimization"),
+    ):
+        atomic_write(results, lambda stream: frame.to_csv(stream), expired)
+    assert events == ["serialise", "check"]  # checked after staging, replace never reached
+    assert results.read_text() == "previous plan"
