@@ -1073,3 +1073,33 @@ def test_require_usable_inverter_config_logs_and_raises_every_problem(caplog):
         assert name in message
     assert "not supported" not in message
     assert ".." not in message
+
+
+@pytest.mark.parametrize("bad", ["2.0000000000000001", "1.5", "1e-999", "1__0"])
+def test_a_count_text_that_is_not_whole_is_not_rounded_to_a_count(bad):
+    with pytest.raises(_error_class(), match="number_of_inverters must be a positive integer"):
+        _get_func("validate_num_inverters")({"number_of_inverters": bad})
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("2.0", 2), ("1e1", 10), (" 4 ", 4)])
+def test_a_whole_count_text_is_still_accepted(raw, expected):
+    assert _get_func("validate_num_inverters")({"number_of_inverters": raw}) == expected
+
+
+@pytest.mark.parametrize("bad", ["1.0000000000000001", "0.9999999999999999999", "1.5"])
+def test_an_index_text_that_is_not_whole_is_refused(bad):
+    index = _get_func("_inverter_index_values")
+    with pytest.raises(_error_class(), match="must be a whole number"):
+        index({"pv_plant_inverter_index": [bad]}, "pv_plant_inverter_index", 2)
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("1", 1), ("1.0", 1), (" 0 ", 0), ("1e0", 1)])
+def test_a_whole_index_text_is_still_accepted(raw, expected):
+    index = _get_func("_inverter_index_values")
+    assert index({"pv_plant_inverter_index": [raw]}, "pv_plant_inverter_index", 2) == [expected]
+
+
+def test_an_index_that_is_no_number_keeps_its_message():
+    index = _get_func("_inverter_index_values")
+    with pytest.raises(_error_class(), match="must be an inverter number"):
+        index({"pv_plant_inverter_index": ["abc"]}, "pv_plant_inverter_index", 2)

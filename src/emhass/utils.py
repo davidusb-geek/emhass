@@ -9267,6 +9267,9 @@ def validate_num_batteries(plant_conf: dict) -> int:
             )
         if not value.is_integer():  # also false for -inf and nan
             raise invalid
+        # a float rounds "2.0000000000000001" to 2: read a count in range by its decimal value
+        if value <= MAX_BATTERIES and _exact_whole(raw) is None:
+            raise invalid
     if value < 1:
         raise invalid
     if value > MAX_BATTERIES:
@@ -11804,6 +11807,11 @@ def validate_num_inverters(conf: dict) -> int:
     invalid = InverterConfigError(f"number_of_inverters must be a positive integer, got {raw!r}")
     if isinstance(raw, bool) or not isinstance(raw, int | float | str):
         raise invalid
+    if isinstance(raw, str):  # by its decimal value: a float rounds "2.0000000000000001" to 2
+        value = _exact_whole(raw)
+        if value is None or value < 1:
+            raise invalid
+        return value
     try:
         value = float(raw)
     except (ValueError, OverflowError):  # OverflowError: an int too large for a float
@@ -11904,12 +11912,13 @@ def _inverter_index_values(conf: dict, key: str, num_inverters: int) -> list[int
         label = f"{key}[{position}]"
         number = element
         if isinstance(element, str):
-            try:
-                number = float(element)
-            except ValueError:
-                raise InverterConfigError(
-                    f"{label} must be an inverter number, got {element!r}"
-                ) from None
+            number = _exact_whole(element)
+            if number is None:
+                # a number that is not whole is told apart from text that is no number
+                fault = (
+                    "a whole number" if _bound_number(element) is not None else "an inverter number"
+                )
+                raise InverterConfigError(f"{label} must be {fault}, got {element!r}")
         if isinstance(number, bool) or not isinstance(number, int | float):
             raise InverterConfigError(f"{label} must be an inverter number, got {element!r}")
         if isinstance(number, float) and not number.is_integer():
