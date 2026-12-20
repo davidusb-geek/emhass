@@ -60,6 +60,12 @@ class MLForecaster:
     # decide everything. Not for the linear models: the default penalty of Lasso and
     # ElasticNet is sized for a load in W.
     SCALED_MODELS = (KNeighborsRegressor, SVR, MLPRegressor)
+    # Logged when a saved model cannot be unpickled. A pickle names the modules of its
+    # classes, and skforecast has moved them between versions (0.14, 0.23).
+    OTHER_VERSION_TEXT = (
+        "%s was saved with another version of skforecast and cannot be loaded (%s). "
+        "Run forecast-model-fit to fit it again"
+    )
 
     def __init__(
         self,

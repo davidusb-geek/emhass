@@ -81,6 +81,13 @@ class EmhassOptimization(Protocol):
     fed_fallback_reason: str | None
     prob: Any  # the solved problem; its .value is the objective
     _persist_q_input: Callable[..., None]
+    # Set by each build: the semi-continuous loads that may plan a fractional
+    # remainder step (#1105), each semi-continuous load's ON level (W per
+    # slot, a cp.Parameter), and per load whether this run's remainder step is
+    # active (a cp.Parameter, 1 or 0); read by _on_level_excess
+    _semi_cont_remainder: set[int]
+    _semi_cont_on_level: dict[int, Any]
+    param_rem_active: list[Any]
 
     def perform_optimization(
         self,
@@ -673,7 +680,11 @@ class Layout(NamedTuple):
     model holds. `inverter`: the node EMHASS's inverter keys describe (its AC
     power is P_hybrid_inverter), or None. `grid_w`: the main meter's (import,
     export) limits in W from `site`, or None (EMHASS's own keys then).
-    `notes`: things worth a warning that do not stop the plan."""
+    `notes`: things worth a warning that do not stop the plan.
+    `load_budgets`: each deferrable_load_groups max_power held across
+    participants (as a set limit): its `names`, its loads' indices and its
+    max_power in W, checked again with the loads at their ON level
+    (`_on_level_excess`)."""
 
     groups: list[dict[str, Any]]
     submeters: tuple[SubMeter, ...]
@@ -682,6 +693,69 @@ class Layout(NamedTuple):
     inverter: str | None
     grid_w: tuple[float | None, float | None] | None
     notes: tuple[str, ...]
+    load_budgets: tuple[tuple[list[str], tuple[int, ...], float], ...] = ()
+
+
+def _on_level_excess(
+    budgets: Sequence[tuple[list[str], tuple[int, ...], float]],
+    participants: Sequence[Any],
+    plan: Mapping[str, Column],
+) -> tuple[list[str], float] | None:
+    """The first of `budgets` (Layout.load_budgets) that `plan` breaks once
+    each load with a fractional remainder step is counted at its ON level in
+    every step it runs, and by how much (W, in its worst step; None when all
+    of them hold).
+
+    The coordinator holds such a budget on the loads' step-average power. A
+    load's remainder step (#1105) averages below its ON level but draws the
+    ON level while it runs, so it can overlap another member's whole step
+    above max_power (#1398). EMHASS's default solver counts it at its ON level
+    (`Optimization._add_deferrable_group_constraints`), and so does this
+    check; a participant's relaxed solve counts its plain power, as the
+    default solver's relaxed retry does.
+
+    Only what the ON level adds is checked here, in each step: the budget's
+    excess with the ON levels less its excess at plain power (left to the
+    coordinator's breach check, within its 0.001 kWh). That is zero for a
+    plan with whole steps only, so such a plan is never declined here.
+    """
+    from emhass.optimization import FRACTIONAL_STEP_RESOLUTION
+
+    # Running, for a load with a remainder step: at least half the smallest
+    # remainder EMHASS plans (FRACTIONAL_STEP_RESOLUTION of a step at the ON
+    # level). While a remainder is active the solve's integrality tolerance is
+    # 1e-6 or less (HiGHS's own; REMAINDER_INTEGRALITY_TOL for Gurobi and
+    # CPLEX), so an off step leaves well under that. A load whose remainder is
+    # not active this run (param_rem_active) runs whole steps: not promoted.
+    running = 0.5 * FRACTIONAL_STEP_RESOLUTION
+    plain: dict[int, np.ndarray] = {}
+    on_level: dict[int, np.ndarray] = {}
+    for p in participants:
+        if not isinstance(p, EmhassParticipant) or p.key not in plan:
+            continue
+        res = plan[p.key].detail
+        relaxed = "optim_status" in res and (res["optim_status"] == "Optimal (Relaxed)").any()
+        for local, k in enumerate(p.loads):
+            w = np.asarray(res[f"P_deferrable{local}"].values, dtype=float)
+            plain[k] = on_level[k] = w
+            level = p.opt._semi_cont_on_level.get(local)
+            if (
+                relaxed
+                or level is None
+                or local not in p.opt._semi_cont_remainder
+                or not float(p.opt.param_rem_active[local].value or 0.0) > 0.0
+            ):
+                continue
+            on = np.broadcast_to(np.asarray(level.value, dtype=float), w.shape)
+            on_level[k] = np.where(w >= running * on, on, w)
+    for names, loads, max_w in budgets:
+        at_plain = sum((plain[k] for k in loads if k in plain), np.zeros(1))
+        at_on = sum((on_level[k] for k in loads if k in on_level), np.zeros(1))
+        added = np.maximum(at_on - max_w, 0.0) - np.maximum(at_plain - max_w, 0.0)
+        # 1 W: solver rounding on a whole step promoted to its ON level
+        if float(np.max(added)) > 1.0:
+            return names, float(np.max(added))
+    return None
 
 
 def _battery_members(names: list[Any]) -> list[str]:
@@ -861,6 +935,7 @@ def _site(
             )
         )
     group_limits: set[str] = set()
+    budgets: list[tuple[list[str], tuple[int, ...], float]] = []
     repeated: list[str] | None = None
     for dg in optim_conf.get("deferrable_load_groups") or []:
         names = list(dg.get("names") or [])
@@ -893,6 +968,13 @@ def _site(
             repeated = names  # the default solver holds both rows; here they share a name
         group_limits.add(limit_name)
         sets.append(SetLimit(limit_name, keys, max_import_kw=float(max_power) / 1000.0))
+        # a remote whose id the group check reads as a load (deferrable1_0) is no
+        # EMHASS load: no ON-level budget, the set limit holds the group as before
+        if all(nm in devices for nm in names):
+            # every name is one of EMHASS's devices and no battery, so deferrableN
+            budgets.append(
+                (names, tuple(int(nm[len("deferrable") :]) for nm in names), float(max_power))
+            )
     if repeated is not None:
         return (
             empty,
@@ -936,6 +1018,7 @@ def _site(
             "inverter" if subs else None,
             grid_w,
             tuple(notes),
+            tuple(budgets),
         ), None
 
     on: dict[str, list[str]] = {n: [] for n in nodes}
@@ -965,7 +1048,14 @@ def _site(
             )
         )
     return Layout(
-        layout_groups, tuple(subs_out), tuple(sets), own, inverter, grid_w, tuple(notes)
+        layout_groups,
+        tuple(subs_out),
+        tuple(sets),
+        own,
+        inverter,
+        grid_w,
+        tuple(notes),
+        tuple(budgets),
     ), None
 
 
@@ -1798,6 +1888,17 @@ def optimize(
             # meets it (relaxing an on/off load if it must); the coordinator only
             # priced it, and its on/off plans could not fit
             _decline(opt, f"the coordinator's plan exceeds a limit by {breach:.3f} kWh")
+            return None
+        over = _on_level_excess(layout.load_budgets, participants, r.plan)
+        if over is not None:
+            # The default solver holds the budget with a remainder step at its
+            # load's ON level (#1398)
+            names, watts = over
+            _decline(
+                opt,
+                f"the coordinator's plan exceeds the max_power of deferrable_load_groups "
+                f"{names} by {watts:.0f} W with a remainder step at its load's ON level",
+            )
             return None
 
         res = _results(
