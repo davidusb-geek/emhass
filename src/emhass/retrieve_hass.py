@@ -1018,19 +1018,15 @@ class RetrieveHass:
         )
         # Check if we should verify SSL certificates (defaults to True)
         self.ssl_verify = None
-        ssl_no_verify = False
-        if self.params:
-            # The configuration keeps it in retrieve_hass_conf (associations.csv)
-            if self.params.get("retrieve_hass_conf", {}).get("ssl_no_verify") is True:
-                ssl_no_verify = True
-            # Check root params
-            elif self.params.get("ssl_no_verify", False):
-                ssl_no_verify = True
-            # Check passed_data (runtime parameters)
-            elif "passed_data" in self.params and self.params["passed_data"].get(
-                "ssl_no_verify", False
-            ):
-                ssl_no_verify = True
+        # Only a real true turns it off, as the participant API reads it: text such as
+        # "false" keeps verification on. The configuration keeps it in retrieve_hass_conf
+        # (associations.csv); the root and passed_data places are kept for --params.
+        params = self.params or {}
+        ssl_no_verify = (
+            params.get("retrieve_hass_conf", {}).get("ssl_no_verify") is True
+            or params.get("ssl_no_verify") is True
+            or params.get("passed_data", {}).get("ssl_no_verify") is True
+        )
         if ssl_no_verify:
             self.ssl_verify = False
             self.logger.warning("SSL verification is disabled for Home Assistant connection.")
@@ -1365,7 +1361,7 @@ class RetrieveHass:
         hold_unchanged_tail: bool = False,
         record_staleness: bool = False,
         keep_websocket_gaps: bool = False,
-    ) -> None:
+    ) -> bool:
         r"""
         Retrieve the actual data from hass.
 
@@ -1521,7 +1517,7 @@ class RetrieveHass:
         var: str,
         day: pd.Timestamp,
         is_first_day: bool,
-    ) -> list | bool:
+    ) -> list | bool | None:
         """Helper to execute the HTTP request and return the raw JSON list."""
         try:
             async with session.get(
@@ -2178,7 +2174,7 @@ class RetrieveHass:
         keep_partial_days: bool = False,
         hold_unchanged_tail: bool = False,
         record_staleness: bool = False,
-    ) -> None:
+    ) -> bool:
         """Internal method to handle REST API data retrieval."""
         self.logger.info("Retrieve hass get data method initiated...")
         # The history requests go to test_url when one is given, and the live-state check

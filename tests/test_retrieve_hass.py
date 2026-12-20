@@ -4244,7 +4244,7 @@ class TestRestHistoryEpochGrid(unittest.IsolatedAsyncioTestCase):
 class TestSslNoVerify(unittest.IsolatedAsyncioTestCase):
     """ssl_no_verify, saved in the configuration, reaches the Home Assistant calls."""
 
-    async def build(self, ssl_no_verify=None):
+    async def build(self, ssl_no_verify=None, root=None, passed=None):
         environ = self.enterContext(patch.dict(os.environ))
         for name in ("EMHASS_URL", "SUPERVISOR_TOKEN", "TIME_ZONE"):
             environ.pop(name, None)
@@ -4253,9 +4253,24 @@ class TestSslNoVerify(unittest.IsolatedAsyncioTestCase):
             config["ssl_no_verify"] = ssl_no_verify
         _, secrets = await utils.build_secrets(emhass_conf, logger, no_response=True)
         params = await utils.build_params(emhass_conf, secrets, config, logger)
+        # the places a --params file can also set it
+        if root is not None:
+            params["ssl_no_verify"] = root
+        if passed is not None:
+            params.setdefault("passed_data", {})["ssl_no_verify"] = passed
         return RetrieveHass(
             "https://ha.invalid:8123/", "token", 30, "UTC", params, emhass_conf, logger
         )
+
+    async def test_text_in_any_place_keeps_verification_on(self):
+        for text in ("false", "False", "true", "no", 1):
+            with self.subTest(text=text):
+                self.assertIsNone((await self.build(root=text)).ssl_verify)
+                self.assertIsNone((await self.build(passed=text)).ssl_verify)
+
+    async def test_a_real_true_in_any_place_turns_verification_off(self):
+        self.assertIs((await self.build(root=True)).ssl_verify, False)
+        self.assertIs((await self.build(passed=True)).ssl_verify, False)
 
     async def test_default_verifies(self):
         self.assertIsNone((await self.build()).ssl_verify)

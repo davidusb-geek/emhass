@@ -966,20 +966,16 @@ class TestWebServerWiring(AuthTestBase):
             self.dir / "legacy.yaml",
             self.dir,
         )
-        original_secrets = web_server.params_secrets
-        web_server.params_secrets = {}
-        try:
-            with (
-                patch.object(web_server, "_setup_paths", AsyncMock(return_value=paths)),
-                patch.object(
-                    web_server, "_setup_secrets", AsyncMock(side_effect=RuntimeError("HA down"))
-                ),
-                self.assertLogs(web_server.app.logger, level="WARNING") as logs,
-            ):
-                with self.assertRaises(RuntimeError):
-                    await web_server.initialize()
-        finally:
-            web_server.params_secrets = original_secrets
+        with (
+            patch.object(web_server, "params_secrets", {}),
+            patch.object(web_server, "_setup_paths", AsyncMock(return_value=paths)),
+            patch.object(
+                web_server, "_setup_secrets", AsyncMock(side_effect=RuntimeError("HA down"))
+            ),
+            self.assertLogs(web_server.app.logger, level="WARNING") as logs,
+        ):
+            with self.assertRaises(RuntimeError):
+                await web_server.initialize()
         self.assertTrue(any("no emhass_api_token is available" in line for line in logs.output))
 
     async def test_before_serving_keeps_the_token_loaded_at_import(self):

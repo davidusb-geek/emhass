@@ -179,3 +179,16 @@ def test_action_refuses_a_bad_runtime_count_before_anything_runs(web, value):
     assert status == 400
     assert any("number_of_batteries must be" in m for m in records.messages)
     expand.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "count", ["2.0000000000000001", "1.0000000000000001", "100.0000000000000001"]
+)
+def test_a_count_text_that_is_not_whole_is_not_rounded_to_a_count(count):
+    with pytest.raises(ValueError, match="number_of_batteries must be a positive integer"):
+        utils.validate_num_batteries({"number_of_batteries": count})
+
+
+@pytest.mark.parametrize(("count", "expected"), [("2.0", 2), (" 3 ", 3), ("1e1", 10)])
+def test_a_whole_count_text_is_still_accepted(count, expected):
+    assert utils.validate_num_batteries({"number_of_batteries": count}) == expected

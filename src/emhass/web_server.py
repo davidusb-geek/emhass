@@ -630,7 +630,7 @@ def _take_live_optim_slot():
     try:
         slot = open(_live_optim_slot(), "a+")
     except OSError as exc:
-        return "unavailable", str(exc)
+        return "unavailable", type(exc).__name__
     # A participant's own plan stepper holds it a second or two at each slot
     # boundary, when coordinators tend to commit: waited for, briefly; a live
     # optimization holds it for longer, and the commit is refused (429)

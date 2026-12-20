@@ -1289,7 +1289,7 @@ def _read_key(path: pathlib.Path) -> bytes | None:
         raise SigningKeyUnusable(KEY_UNUSABLE_TEXT) from exc
     try:
         key = bytes.fromhex(text.decode("ascii").strip())
-    except (UnicodeDecodeError, ValueError):
+    except ValueError:  # UnicodeDecodeError is one
         key = b""
     if len(key) != 32:
         raise SigningKeyUnusable(KEY_UNUSABLE_TEXT)
@@ -1711,7 +1711,6 @@ def _checked_results_csv(raw: bytes) -> bytes:
         KeyError,
         IndexError,
         OverflowError,
-        pd.errors.ParserError,
     ) as exc:
         raise ImportRefused("not a results table") from exc
     if not 0 < len(frame) <= _IMPORT_ROWS_MAX:  # the columns: _results_header

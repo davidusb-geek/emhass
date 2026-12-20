@@ -201,7 +201,8 @@ def test_a_conf_that_was_never_settled_is_refused(tmp_path, monkeypatch, path):
     response = _run(method(path))
     assert response.status_code == 503
     body = _run(response.get_data(as_text=True))
-    assert state_files.LAYOUT_UNSETTLED_TEXT in body and str(share) not in body
+    assert state_files.LAYOUT_UNSETTLED_TEXT in body
+    assert str(share) not in body
     assert _listing(share) == before
 
 
@@ -229,7 +230,8 @@ def test_before_serving_settles_a_conf_left_unsettled(tmp_path, monkeypatch, rec
     monkeypatch.setattr(web_server, "_resume_participant_steps", resumed)
     monkeypatch.setattr(web_server, "_participant_service_for_params", AsyncMock())
     _run(web_server.before_serving())
-    assert conf["input_path"] == share and conf["data_path"] == private
+    assert conf["input_path"] == share
+    assert conf["data_path"] == private
     assert resumed.await_count == 1
 
 
@@ -399,7 +401,8 @@ def test_the_command_line_without_data_path_keeps_its_files_in_data(tmp_path, mo
         _run(command_line.main())
     assert pathlib.Path(seen["data_path"]) == share
     assert pathlib.Path(seen["private_path"]) == share
-    assert "input_path" not in seen and took == []
+    assert "input_path" not in seen
+    assert took == []
     assert list(private.iterdir()) == []
 
 
@@ -510,11 +513,13 @@ def test_a_results_file_that_is_not_what_emhass_writes_is_refused(
     conf = _shared(tmp_path)
     (conf["input_path"] / name).write_bytes(content)
     imported, refused = state_files.import_previous_results(conf, log)
-    assert refused == [name] and imported == []
+    assert refused == [name]
+    assert imported == []
     assert not (conf["data_path"] / name).exists()
     state_files.warn_leftover_files(conf, log, imported, refused)
     warning = handler.text(logging.WARNING)
-    assert "NOT taken over" in warning and name in warning
+    assert "NOT taken over" in warning
+    assert name in warning
     # publish-data needs the results CSV only
     publish_hint = "Run an optimization before the next publish-data" in warning
     assert publish_hint == (name == "opt_res_latest.csv")
@@ -814,7 +819,8 @@ def test_the_action_route_answers_a_refused_input_file_with_a_400(tmp_path, monk
     response = _run(web_server.app.test_client().post("/action/dayahead-optim"))
     assert response.status_code == 400
     body = _run(response.get_data(as_text=True))
-    assert state_files.INPUT_REFUSED_TEXT in body and "x.csv" not in body
+    assert state_files.INPUT_REFUSED_TEXT in body
+    assert "x.csv" not in body
 
 
 # The Solcast cache after the upgrade
@@ -944,7 +950,8 @@ def test_the_list_of_leftover_files_is_bounded(tmp_path, recorded):
         (conf["input_path"] / f"m{i:02d}_mlf.pkl").write_bytes(b"x")
     state_files.warn_leftover_files(conf, log)
     warning = handler.text(logging.WARNING)
-    assert "m19_mlf.pkl" in warning and "m20_mlf.pkl" not in warning
+    assert "m19_mlf.pkl" in warning
+    assert "m20_mlf.pkl" not in warning
     assert "(and 10 more)" in warning
 
 

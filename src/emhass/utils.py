@@ -4,6 +4,7 @@ import ast
 import asyncio
 import copy
 import csv
+import decimal
 import html
 import itertools
 import logging
@@ -7772,7 +7773,7 @@ async def build_config(
     defaults_path: str,
     config_path: str | None = None,
     legacy_config_path: str | None = None,
-) -> dict:
+) -> dict | bool:
     """
     Retrieve parameters from configuration files.
     priority order (low - high) = defaults_path, config_path legacy_config_path
@@ -7835,7 +7836,7 @@ async def build_legacy_config_params(
     emhass_conf: dict[str, pathlib.Path],
     legacy_config: dict[str, str],
     logger: logging.Logger,
-) -> dict[str, str]:
+) -> dict[str, str] | bool:
     """
     Build a config dictionary with legacy config_emhass.yaml file.
     Uses the associations file to convert parameter naming conventions (to config.json/config_defaults.json).
@@ -8767,6 +8768,13 @@ async def build_params(
     # Call function to check parameter lists that require the same length as deferrable loads
     # If not, set defaults it fill in gaps
     if params["optim_conf"].get("number_of_deferrable_loads", None) is not None:
+        # "2" or 2.0, as a hand-written config.json can hold it, is the whole number 2 for
+        # the arrays below and for every run after; a value that is not one is left as it is
+        params["optim_conf"].update(
+            bounded_value_forms(
+                {"number_of_deferrable_loads": params["optim_conf"]["number_of_deferrable_loads"]}
+            )
+        )
         num_def_loads = params["optim_conf"]["number_of_deferrable_loads"]
         # Looped over DEF_LOAD_ARRAY_PARAMS (name -> default) instead of one
         # call per array (#1040) - same defaults and call signature per entry.
@@ -9337,6 +9345,9 @@ def validate_num_batteries(plant_conf: dict) -> int:
             )
         if not value.is_integer():  # also false for -inf and nan
             raise invalid
+        # a float rounds "2.0000000000000001" to 2: read a count in range by its decimal value
+        if value <= MAX_BATTERIES and _exact_whole(raw) is None:
+            raise invalid
     if value < 1:
         raise invalid
     if value > MAX_BATTERIES:
@@ -9851,14 +9862,34 @@ def _is_finite(number: float) -> bool:
     return isinstance(number, int) or math.isfinite(number)
 
 
+def _exact_whole(value) -> int | None:
+    """``value`` as the whole number it is, or None. A text is read by its decimal
+    value, not through a float, which would round "2.0000000000000001" to 2: a
+    fraction, however small, is not whole. A number as it is: an int, or a float
+    with no fraction. A boolean is not a number here."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    if _bound_number(value) is None:  # the texts a float reads: Decimal also takes "1__0"
+        return None
+    try:
+        exact = decimal.Decimal(value)
+    except decimal.InvalidOperation:
+        return None
+    # adjusted(): the size of the exponent, so no huge int is built for "1e999999999"
+    if exact.is_finite() and (not exact or exact.adjusted() <= 18):
+        if exact == exact.to_integral_value():
+            return int(exact)
+    return None
+
+
 def _whole_in(value, low, high) -> bool:
     """True when ``value`` is a whole number from ``low`` to ``high``."""
-    number = _bound_number(value)
-    return (
-        number is not None
-        and (isinstance(number, int) or number.is_integer())
-        and low <= number <= high
-    )
+    number = _exact_whole(value)
+    return number is not None and low <= number <= high
 
 
 def _number_in(value, low, high) -> bool:
@@ -9914,7 +9945,7 @@ def _bound_form(key: str, value):
         return int(_bound_number(value))
     number = _bound_number(value)
     if kind == "int":
-        return int(number)
+        return _exact_whole(value)
     return float(number)
 
 
@@ -10726,8 +10757,10 @@ def _load_number(entry, whole: bool, low: float = -MAX_LOAD_NUMBER):
         return None
     if isinstance(entry, int | float):
         number = entry
+    elif isinstance(entry, str):
+        number = _exact_whole(entry) if whole else _bound_number(entry)
     else:
-        number = _bound_number(entry) if isinstance(entry, str) else None
+        number = None
     if number is None or not _is_finite(number) or not low <= number <= MAX_LOAD_NUMBER:
         return None
     if whole and not isinstance(number, int):
@@ -10852,15 +10885,9 @@ def stored_load_number_faults(config: dict, unchanged: dict | None) -> tuple[lis
     """
     faults: list[str] = []
     forms: dict = {}
-    number = _bound_number(config.get("number_of_deferrable_loads"))
-    loads = (
-        int(number)
-        if number is not None
-        and _is_finite(number)
-        and float(number).is_integer()
-        and 0 <= number <= MAX_DEFERRABLE_LOADS
-        else None
-    )
+    loads = _exact_whole(config.get("number_of_deferrable_loads"))
+    if loads is not None and not 0 <= loads <= MAX_DEFERRABLE_LOADS:
+        loads = None
     for name in _DEF_LOAD_NUMBER_ARRAYS:
         values = config.get(name)
         if values is None:
@@ -11858,6 +11885,11 @@ def validate_num_inverters(conf: dict) -> int:
     invalid = InverterConfigError(f"number_of_inverters must be a positive integer, got {raw!r}")
     if isinstance(raw, bool) or not isinstance(raw, int | float | str):
         raise invalid
+    if isinstance(raw, str):  # by its decimal value: a float rounds "2.0000000000000001" to 2
+        value = _exact_whole(raw)
+        if value is None or value < 1:
+            raise invalid
+        return value
     try:
         value = float(raw)
     except (ValueError, OverflowError):  # OverflowError: an int too large for a float
@@ -11958,12 +11990,13 @@ def _inverter_index_values(conf: dict, key: str, num_inverters: int) -> list[int
         label = f"{key}[{position}]"
         number = element
         if isinstance(element, str):
-            try:
-                number = float(element)
-            except ValueError:
-                raise InverterConfigError(
-                    f"{label} must be an inverter number, got {element!r}"
-                ) from None
+            number = _exact_whole(element)
+            if number is None:
+                # a number that is not whole is told apart from text that is no number
+                fault = (
+                    "a whole number" if _bound_number(element) is not None else "an inverter number"
+                )
+                raise InverterConfigError(f"{label} must be {fault}, got {element!r}")
         if isinstance(number, bool) or not isinstance(number, int | float):
             raise InverterConfigError(f"{label} must be an inverter number, got {element!r}")
         if isinstance(number, float) and not number.is_integer():

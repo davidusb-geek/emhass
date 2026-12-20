@@ -616,7 +616,8 @@ def _image_env(text: str | None = None) -> dict[str, str]:
             continue
         for token in tokens:
             variable, equals, value = token.partition("=")
-            assert equals and variable, f"an ENV setting this test cannot read: {token!r}"
+            assert equals, f"an ENV setting this test cannot read: {token!r}"
+            assert variable, f"an ENV setting this test cannot read: {token!r}"
             env[variable] = value
     return env
 

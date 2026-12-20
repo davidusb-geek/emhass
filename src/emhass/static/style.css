@@ -941,7 +941,7 @@ table.mystyle tbody tr:nth-child(even) td:first-child {
 .param i {
   font-size: 0.76rem;
   color: var(--accent);
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .param p {

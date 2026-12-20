@@ -199,8 +199,9 @@ def test_a_configured_private_folder_that_is_missing_is_not_replaced(tmp_path):
     with pytest.raises(state_files.SigningKeyUnusable) as caught:
         state_files.dumps_signed({"m": 1}, state_files.KIND_MLFORECASTER, conf)
     assert "private folder" in str(caught.value)
+    foreign = _foreign("m")
     with pytest.raises(state_files.UntrustedPickle):
-        state_files.loads_trusted(_foreign("m"), state_files.KIND_MLFORECASTER, conf, "m")
+        state_files.loads_trusted(foreign, state_files.KIND_MLFORECASTER, conf, "m")
     assert list(tmp_path.iterdir()) == []
 
 
@@ -455,7 +456,8 @@ def test_a_foreign_adjusted_pv_model_is_not_loaded_and_is_fitted_again(tmp_path)
     conf = _split(tmp_path)
     (conf["data_path"] / "adjust_pv_regressor.pkl").write_bytes(_foreign("adjust"))
     refit, out, forecast = _adjust_pv(conf)
-    assert refit.await_count == 1 and out is forecast
+    assert refit.await_count == 1
+    assert out is forecast
     assert MARKER_CALLS == []
 
 
@@ -464,7 +466,8 @@ def test_an_adjusted_pv_model_signed_as_another_kind_is_fitted_again(tmp_path):
     path = conf["data_path"] / "adjust_pv_regressor.pkl"
     path.write_bytes(state_files.dumps_signed({"m": 1}, state_files.KIND_MLFORECASTER, conf))
     refit, out, forecast = _adjust_pv(conf)
-    assert refit.await_count == 1 and out is forecast
+    assert refit.await_count == 1
+    assert out is forecast
 
 
 # The signing key
@@ -491,7 +494,8 @@ def test_a_key_file_that_is_not_a_key_is_refused_without_waiting(tmp_path, conte
             {"m": 1}, state_files.KIND_MLFORECASTER, conf, conf["data_path"] / "m_mlf.pkl", log
         )
     )
-    assert saved is False and not (conf["data_path"] / "m_mlf.pkl").exists()
+    assert saved is False
+    assert not (conf["data_path"] / "m_mlf.pkl").exists()
     assert "Delete the file and restart EMHASS" in handler.text(logging.ERROR)
     assert time.monotonic() - start < 0.5
     assert key.read_bytes() == content  # never replaced
@@ -681,7 +685,8 @@ def test_a_missing_private_folder_is_made_when_data_path_is_moved(tmp_path, monk
     monkeypatch.setattr(web_server.app, "logger", log)
     web_server._validate_data_path(tmp_path)
     assert (tmp_path / "missing").is_dir()
-    assert conf["data_path"] == tmp_path / "missing" and conf["input_path"] == share
+    assert conf["data_path"] == tmp_path / "missing"
+    assert conf["input_path"] == share
     assert "DATA_PATH names did not exist" in handler.text(logging.WARNING)
     if os.name != "nt":
         assert stat.S_IMODE((tmp_path / "missing").stat().st_mode) & 0o077 == 0
@@ -701,7 +706,8 @@ def test_a_private_folder_that_cannot_be_made_stops_start_up_with_its_cause(
     monkeypatch.setattr(web_server.app, "logger", log)
     with pytest.raises(web_server.PrivateFolderUnusable) as caught:
         web_server._validate_data_path(tmp_path)
-    assert "DATA_PATH" in str(caught.value) and str(tmp_path) not in str(caught.value)
+    assert "DATA_PATH" in str(caught.value)
+    assert str(tmp_path) not in str(caught.value)
     assert "input_path" not in conf  # nothing was moved to a folder that is not there
 
 
@@ -769,7 +775,8 @@ def test_foreign_state_files_in_the_shared_folder_are_not_read(split_web):
         return await (await web.client.get(path)).get_data(as_text=True)
 
     index = _run(page("/"))
-    assert "<table>own</table>" in index and "placed" not in index
+    assert "<table>own</table>" in index
+    assert "placed" not in index
     assert "placed" not in _run(page("/configuration"))
 
 
@@ -805,7 +812,8 @@ def test_set_config_takes_back_a_saved_model_type_it_would_refuse_as_new(split_w
     old = b'{"model_type": "Load forecast (house+EV): v2"}'
     assert _post_config(web, old)[0] == 200
     status, body = _post_config(web, b'{"model_type": "x:y"}')
-    assert status == 400 and "model_type" in body
+    assert status == 400
+    assert "model_type" in body
 
 
 # Saves of each kind are signed with their own kind
@@ -965,7 +973,8 @@ def test_the_weather_cache_is_saved_signed_and_a_refused_one_dropped(tmp_path):
     drops: list = []
     forecast = _fake_forecast(conf, drops)
     assert _run(forecast.get_cached_forecast_data(str(cache))) is None
-    assert drops == [str(cache)] and MARKER_CALLS == []
+    assert drops == [str(cache)]
+    assert MARKER_CALLS == []
     assert forecast._weather_cache_refused is True  # the refetched one is saved
 
 
@@ -1135,7 +1144,8 @@ def test_past_the_extra_lines_the_latest_error_takes_the_last_place():
         log.add("INFO", f"INFO - x -  >> step {n}")
     count = len(log.records)
     log.add("ERROR", "ERROR - x - the late error")
-    assert len(log.records) == count and log.extra == ws.REQUEST_LOG_MAX_EXTRA
+    assert len(log.records) == count
+    assert log.extra == ws.REQUEST_LOG_MAX_EXTRA
     assert log.lines()[-1] == "ERROR - x - the late error"
 
 
@@ -1176,7 +1186,8 @@ def test_the_request_log_is_closed_and_unset_when_the_request_ends():
     with patch.object(web_server, "_action_call_logged", inner):
         with pytest.raises(RuntimeError):
             _run(web_server.action_call("publish-data"))
-    assert seen["log"] is not None and seen["log"].closed is True
+    assert seen["log"] is not None
+    assert seen["log"].closed is True
     assert web_server._request_log.get() is None
 
 
@@ -1201,8 +1212,10 @@ def test_credentials_and_the_location_are_masked_in_nested_objects_and_lists():
     text = str(out)
     for secret in ("'S'", "1.5", "h.invalid", "'T'", "'T2'", "'P'", "'K'"):
         assert secret not in text
-    assert out["nested"]["ok"] == 1 and out["listed"][1] == {"ok": 2}
-    assert out["time_zone"] == "Europe/Paris" and out["solar_forecast_kwp"] == 5
+    assert out["nested"]["ok"] == 1
+    assert out["listed"][1] == {"ok": 2}
+    assert out["time_zone"] == "Europe/Paris"
+    assert out["solar_forecast_kwp"] == 5
 
 
 def test_an_authorization_header_value_in_the_runtime_parameters_is_masked():
@@ -1230,7 +1243,8 @@ def test_the_dry_run_route_masks_runtime_secrets_like_the_action_route(caplog, t
     ):
         _run(go())
     assert "Passed runtime parameters" in caplog.text
-    assert "FAKE-SOLCAST-42" not in caplog.text and "FAKE-PW" not in caplog.text
+    assert "FAKE-SOLCAST-42" not in caplog.text
+    assert "FAKE-PW" not in caplog.text
 
 
 # Log files: in the private folder of a shared layout, never through a link
@@ -1252,7 +1266,8 @@ def test_the_action_log_is_not_written_or_emptied_through_a_link(tmp_path, monke
     assert key.read_bytes() == before
     with pytest.raises(state_files.NotARegularFile):
         state_files.DataFolderFileHandler(str(link), True)
-    assert key.read_bytes() == before and link.is_symlink()
+    assert key.read_bytes() == before
+    assert link.is_symlink()
 
 
 @posix
@@ -1330,7 +1345,9 @@ def test_stale_temporary_files_in_the_private_folder_are_removed(tmp_path):
     os.utime(old, (past, past))
     os.utime(other, (past, past))
     state_files.remove_legacy_files(conf, logger)
-    assert not old.exists() and new.exists() and other.exists()
+    assert not old.exists()
+    assert new.exists()
+    assert other.exists()
 
 
 def test_start_up_names_what_the_data_folder_no_longer_holds(tmp_path, recorded):
@@ -1368,8 +1385,11 @@ def test_start_up_names_what_the_data_folder_no_longer_holds(tmp_path, recorded)
     assert names == sorted(expected)
     _with_timeout(lambda: state_files.warn_leftover_files(conf, log))
     text = handler.text(logging.WARNING)
-    assert "old_mlf.pkl" in text and "forecast-model-fit" in text and "entities" in text
-    assert "\x1b" not in text and "data_load_forecast.csv" not in text
+    assert "old_mlf.pkl" in text
+    assert "forecast-model-fit" in text
+    assert "entities" in text
+    assert "\x1b" not in text
+    assert "data_load_forecast.csv" not in text
     handler.records.clear()
     state_files.warn_leftover_files({"data_path": data, "private_path": data}, log)
     assert handler.records == []
@@ -1469,11 +1489,14 @@ def test_a_start_in_the_shared_layout_leaves_the_data_folder_as_it_was(tmp_path,
     assert conf["input_path"] == share
     assert conf["data_path"] == conf["private_path"] == pathlib.Path(str(private) + os.sep)
     assert _listing(share) == before
-    assert (private / state_files.KEY_FILE).exists() and (private / "params.json").exists()
+    assert (private / state_files.KEY_FILE).exists()
+    assert (private / "params.json").exists()
     log = (private / "action_logs.txt").read_text()
     assert "model_type setting is not a plain name" in log
-    assert "old_mlf.pkl" in log and "no longer reads or writes" in log
-    assert "data_load_forecast.csv" not in log and "house+EV" not in log
+    assert "old_mlf.pkl" in log
+    assert "no longer reads or writes" in log
+    assert "data_load_forecast.csv" not in log
+    assert "house+EV" not in log
     if os.name != "nt":
         assert (private / "guarded.txt").read_text() == "keep"
 

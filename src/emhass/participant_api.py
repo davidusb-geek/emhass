@@ -152,10 +152,11 @@ def soc_now(retrieve_hass_conf: dict, logger: logging.Logger) -> float | None:
     root = str(canonical_supervisor_url(base)).rstrip("/")
     path = "/states/" if root in SUPERVISOR_URLS else "/api/states/"
     url = root + path + urllib.parse.quote(sensor)
-    # ssl_no_verify, as the user set it for Home Assistant's other calls
+    # ssl_no_verify, as the user set it for Home Assistant's other calls: only a real
+    # true turns verification off, as RetrieveHass reads it
     context = (
         ssl._create_unverified_context()  # noqa: S323 - the user's own setting
-        if retrieve_hass_conf.get("ssl_no_verify")
+        if retrieve_hass_conf.get("ssl_no_verify") is True
         else None
     )
     from emhass.coordinator.remote import _Call, _HTTPHandler, _HTTPSHandler, _NoRedirect, _Tracked
@@ -1389,6 +1390,7 @@ def make_service(
         token=token,
         begin=begin,
         log=log,
+        logger=logger,
         current=current_slot_check(params),
         active=lambda: _known_active_commit(emhass_conf, log, stepper),
     )

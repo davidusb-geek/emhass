@@ -117,7 +117,8 @@ def test_ordinary_messages_keep_their_wording(logged):
     ):
         _post("naive-mpc-optim")
     failed = [m for m in logged if FAILED.fullmatch(m)]
-    assert len(failed) == 1 and FAILED.fullmatch(failed[0]).group(1) == "RuntimeError"
+    assert len(failed) == 1
+    assert FAILED.fullmatch(failed[0]).group(1) == "RuntimeError"
     assert not any("solver crashed" in m for m in logged)
     logged.clear()
     _post("bogus-action")
@@ -135,7 +136,8 @@ def test_response_body_still_reports_the_failure():
     assert response.status_code == 500
     assert body["status"] == "not-run"
     # The failure is reported with fixed text: its type and place, not its message
-    assert len(body["errors"]) == 1 and FAILED.fullmatch(body["errors"][0])
+    assert len(body["errors"]) == 1
+    assert FAILED.fullmatch(body["errors"][0])
     assert not any("boom" in e for e in body["errors"])
 
 
@@ -210,7 +212,8 @@ def test_ordinary_exception_keeps_type_message_and_frames(formatted):
     assert FAILED.fullmatch(first.removeprefix("ERROR - emhass.web_server - "))
     # The console log keeps the error's text in the traceback
     assert "Traceback (most recent call last):" in text
-    assert "web_server.py" in text and "api_v1_dry_run" in text
+    assert "web_server.py" in text
+    assert "api_v1_dry_run" in text
     assert text.splitlines()[-1] == "KeyError: 'sensor_x'"
     assert len(formatted) == 1
 
@@ -305,7 +308,8 @@ def test_token_in_the_url_action_name_is_masked(logged, formatted, token):
         unknown = _post(token + "x")
         with patch.object(web_server, "_open_lock_slot", side_effect=RuntimeError("disk")):
             failed = _post(token)
-    assert unknown.status_code == 400 and failed.status_code == 500
+    assert unknown.status_code == 400
+    assert failed.status_code == 500
     errors = asyncio.run(unknown.get_json())["errors"] + asyncio.run(failed.get_json())["errors"]
     _assert_no_token_fragment("\n".join([*logged, *formatted, *errors]), token)
 
@@ -321,10 +325,12 @@ def test_ordinary_error_response_is_unchanged():
         response = _post("naive-mpc-optim")
     body = asyncio.run(response.get_json())
     assert response.status_code == 500
-    assert len(body["errors"]) == 1 and FAILED.fullmatch(body["errors"][0])
+    assert len(body["errors"]) == 1
+    assert FAILED.fullmatch(body["errors"][0])
     assert "solver crashed" not in body["errors"][0]
     assert {"dry_run", "action", "status", "plan", "warnings", "errors"} <= set(body)
-    assert body["status"] == "not-run" and body["plan"] is None
+    assert body["status"] == "not-run"
+    assert body["plan"] is None
 
 
 def test_oversized_error_text_is_left_out_of_the_response():
@@ -332,10 +338,13 @@ def test_oversized_error_text_is_left_out_of_the_response():
     with patch.object(web_server, "_dry_run", AsyncMock(side_effect=boom)):
         response = _post("naive-mpc-optim")
     body = asyncio.run(response.get_json())
-    assert response.status_code == 500 and len(body["errors"]) == 1
+    assert response.status_code == 500
+    assert len(body["errors"]) == 1
     message = body["errors"][0]
-    assert FAILED.fullmatch(message) and FAILED.fullmatch(message).group(1) == "ValueError"
-    assert "first line" not in message and "z" * 10 not in message
+    assert FAILED.fullmatch(message)
+    assert FAILED.fullmatch(message).group(1) == "ValueError"
+    assert "first line" not in message
+    assert "z" * 10 not in message
 
 
 @pytest.mark.parametrize(
@@ -492,7 +501,8 @@ def test_an_exception_logged_while_the_inputs_are_built_is_escaped_in_the_traceb
         for special in SPECIALS[:1] + SPECIALS[2:]:
             assert special not in text, repr(special)
         assert not any(line.startswith("ERROR - forged") for line in text.splitlines())
-    assert "Traceback (most recent call last):" in failed and "ValueError: INNER" in failed
+    assert "Traceback (most recent call last):" in failed
+    assert "ValueError: INNER" in failed
     assert "CHAINED-MARKER" not in failed
     assert len(failed) < 3000
     assert "Stack (most recent call last):" in stacked
