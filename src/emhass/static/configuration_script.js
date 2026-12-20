@@ -1417,6 +1417,7 @@ async function saveConfiguration(param_definitions) {
 
   //finally, send built config to emhass
   const timeout = AbortSignal.timeout?.(REQUEST_TIMEOUT_MS);
+  let saved = false;
   try {
     const response = await fetch(`set-config`, {
       method: "POST",
@@ -1426,17 +1427,17 @@ async function saveConfiguration(param_definitions) {
       body: JSON.stringify(config),
       signal: timeout,
     });
-    const saved = response.status === 200 || response.status === 201;
+    saved = response.status === 200 || response.status === 201;
     showChangeStatus(response.status, saved ? [] : await readErrorLog(response));
-    if (saved) {
-      //a saved server change is held until it is confirmed: show it now
-      await loadServerChanges();
-    }
   } catch (error) {
     //a request that timed out may still have been applied by the server (older Chrome aborts with an
     //AbortError rather than a TimeoutError, so ask the signal)
     const outcome = timeout?.aborted ? " The server may still have saved it." : "";
     showChangeStatus(0, [`Unable to save the configuration: ${error.message}.${outcome} Reload the page to check the stored settings.`]);
+  }
+  if (saved) {
+    //a saved server change is held until it is confirmed: show it now, whatever the answer
+    await loadServerChanges();
   }
 }
 
@@ -1598,14 +1599,17 @@ async function loadServerChanges() {
       throw new Error(`HTTP ${response.status}`);
     }
     state = await response.json();
+    if (!state || !Array.isArray(state.items) || !state.items.every((item) => item && typeof item === "object")) {
+      throw new Error("unexpected answer");
+    }
   } catch (_err) {
-    //not answered is not "nothing is held": a notice already shown stays, and the box says so
+    //not answered, or not readable, is not "nothing is held": a notice already shown stays, and the box says so
     markServerChangesUnavailable(box);
     return;
   }
   box.textContent = "";
-  const items = state && Array.isArray(state.items) ? state.items : [];
-  if (!state || (items.length === 0 && !state.record_unreadable)) {
+  const items = state.items;
+  if (items.length === 0 && !state.record_unreadable) {
     box.style.display = "none";
     return;
   }
@@ -1664,7 +1668,7 @@ async function loadServerChanges() {
 //it may be out of date; the next answer replaces the box
 function markServerChangesUnavailable(box) {
   const last = box.lastChild;
-  if (!last || last.className !== "server-changes-unavailable") {
+  if (last?.className !== "server-changes-unavailable") {
     const note = document.createElement("p");
     note.className = "server-changes-unavailable";
     note.textContent =
