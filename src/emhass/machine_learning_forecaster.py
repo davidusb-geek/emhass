@@ -21,6 +21,7 @@ from sklearn.linear_model import ElasticNet, Lasso, LinearRegression, Ridge
 from sklearn.metrics import r2_score
 from sklearn.neighbors import KNeighborsRegressor
 from sklearn.neural_network import MLPRegressor
+from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVR
 from sklearn.tree import DecisionTreeRegressor
 
@@ -54,6 +55,11 @@ class MLForecaster:
 
     """
 
+    # Models that work with distances or gradient descent. The load (in W), its lags and the
+    # other features are standardized for them, or the features with the largest values
+    # decide everything. Not for the linear models: the default penalty of Lasso and
+    # ElasticNet is sized for a load in W.
+    SCALED_MODELS = (KNeighborsRegressor, SVR, MLPRegressor)
     # Logged when a saved model cannot be unpickled. A pickle names the modules of its
     # classes, and skforecast has moved them between versions (0.14, 0.23).
     OTHER_VERSION_TEXT = (
@@ -160,8 +166,40 @@ class MLForecaster:
         return lags
 
     @staticmethod
+    def add_time_features(data: pd.DataFrame) -> pd.DataFrame:
+        """Add the time of the day and the day of the week as periodic features.
+
+        An integer hour puts 23 h and 0 h at the two ends of the scale although they are
+        neighbours, and a linear model can only fit a straight line through the day with it.
+        A sine and cosine pair is continuous across midnight and across the week. The time
+        of the day gets a second pair with a period of 12 h, for the morning and evening
+        peaks of a household load.
+
+        :param data: DataFrame with a DatetimeIndex.
+        :type data: pd.DataFrame
+        :return: A copy of the DataFrame with the time features added.
+        :rtype: pd.DataFrame
+        """
+        df = data.copy()
+        hour = df.index.hour + df.index.minute / 60.0
+        day_of_week = df.index.day_of_week
+        df["hour_sin"] = np.sin(2 * np.pi * hour / 24.0)
+        df["hour_cos"] = np.cos(2 * np.pi * hour / 24.0)
+        df["half_day_sin"] = np.sin(2 * np.pi * hour / 12.0)
+        df["half_day_cos"] = np.cos(2 * np.pi * hour / 12.0)
+        df["day_of_week_sin"] = np.sin(2 * np.pi * day_of_week / 7.0)
+        df["day_of_week_cos"] = np.cos(2 * np.pi * day_of_week / 7.0)
+        df["weekend"] = (day_of_week >= 5).astype(float)
+        return df
+
+    @staticmethod
     async def generate_exog(
-        data_last_window, periods, var_name, weather_features=None, weather_future=None
+        data_last_window,
+        periods,
+        var_name,
+        weather_features=None,
+        weather_future=None,
+        periodic_time_features=True,
     ):
         """Generate the exogenous data for future timestamps.
 
@@ -174,6 +212,8 @@ class MLForecaster:
         :param weather_future: Optional DataFrame holding the future values of the columns named \
             in ``weather_features``. It is aligned onto the generated future date range. Defaults \
             to None.
+        :param periodic_time_features: False for a model fitted before the periodic time \
+            features existed, which expects the integer date features. Defaults to True.
         """
         forecast_dates = pd.date_range(
             start=data_last_window.index[-1] + data_last_window.index.freq,
@@ -181,7 +221,10 @@ class MLForecaster:
             freq=data_last_window.index.freq,
         )
         exog = pd.DataFrame({var_name: [np.nan] * periods}, index=forecast_dates)
-        exog = utils.add_date_features(exog)
+        if periodic_time_features:
+            exog = MLForecaster.add_time_features(exog)
+        else:
+            exog = utils.add_date_features(exog)
         if weather_features:
             exog = MLForecaster._merge_weather_exog(
                 exog, weather_features, weather_future, "future"
@@ -285,7 +328,8 @@ class MLForecaster:
 
             # Preparing the data: adding exogenous features
             self.data_exo = pd.DataFrame(index=self.data.index)
-            self.data_exo = utils.add_date_features(self.data_exo)
+            self.data_exo = MLForecaster.add_time_features(self.data_exo)
+            self.periodic_time_features = True
             # Optional extra exogenous covariates (e.g. weather). They must be present as columns
             # in the training data, aligned to the load history. When weather_features is empty
             # this block is a no-op and the model is date-features-only (historical behaviour).
@@ -312,7 +356,12 @@ class MLForecaster:
             base_model = self._get_sklearn_model(self.sklearn_model)
 
             # Define the forecaster object
-            self.forecaster = ForecasterRecursive(estimator=base_model, lags=self.num_lags)
+            scaling = {}
+            if isinstance(base_model, MLForecaster.SCALED_MODELS):
+                scaling = {"transformer_y": StandardScaler(), "transformer_exog": StandardScaler()}
+            self.forecaster = ForecasterRecursive(
+                estimator=base_model, lags=self.num_lags, **scaling
+            )
 
             # Fit and time it
             self.logger.info("Training a " + self.sklearn_model + " model")
@@ -477,6 +526,9 @@ class MLForecaster:
                 self.var_model,
                 weather_features=weather_features,
                 weather_future=weather_future,
+                # Same fallback: a model saved before the periodic time features existed
+                # was fitted with the integer date features.
+                periodic_time_features=getattr(self, "periodic_time_features", False),
             )
             return await asyncio.to_thread(
                 self.forecaster.predict,
