@@ -18,6 +18,8 @@ SKIP = {
     "/index",
     "/template",
     "/configuration",
+    "/setup",
+    "/ha-entities",
     "/static/{filename}",
     "/login",
     "/logout",

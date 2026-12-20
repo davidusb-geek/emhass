@@ -447,6 +447,12 @@ def _is_history_shape(rows) -> bool:
     )
 
 
+# Attributes only the sensors EMHASS publishes carry (see publish_data).
+EMHASS_SENSOR_ATTRIBUTES = frozenset(
+    {"forecasts", "deferrables_schedule", "battery_scheduled_power", "scheduled_forecast"}
+)
+
+
 def _uses_supervisor_api(url: str | None) -> bool:
     """True when ``url`` is the Supervisor proxy URL.
 
@@ -1327,6 +1333,68 @@ class RetrieveHass:
                 )
 
             return False
+
+    async def list_entities(self, domain: str, unit: str | None = None) -> list[dict] | None:
+        """The entities of one domain (and unit of measurement) in Home Assistant.
+
+        Each is ``{"entity_id", "name"}``, sorted by name. None when Home Assistant cannot
+        be read: no token, a redirect, an error status or a reply that is too big.
+        """
+        if not self.long_lived_token or is_unset_hass_url(self.hass_url):
+            return None
+        if _uses_supervisor_api(self.hass_url):
+            url = hass_url + "/states"
+        else:
+            url = self.hass_url.rstrip("/") + "/api/states"
+        headers = {
+            "Authorization": header_auth + " " + self.long_lived_token,
+            "content-type": header_accept,
+            **NO_COMPRESSION,
+        }
+        try:
+            session = await self._get_session()
+            async with session.get(
+                url,
+                headers=headers,
+                ssl=self.ssl_verify,
+                allow_redirects=False,
+                timeout=HASS_TIMEOUT,
+            ) as response:
+                if _is_redirect(response.status):
+                    self.logger.error(HASS_REDIRECT_REFUSED)
+                    return None
+                if response.status != 200:
+                    self.logger.error(
+                        f"Home Assistant returned HTTP {response.status} for the states."
+                    )
+                    return None
+                body = await read_bounded(response, MAX_HISTORY_REPLY_BYTES)
+                if body is None:
+                    self.logger.error(_reply_too_big("states", MAX_HISTORY_REPLY_BYTES))
+                    return None
+                states = orjson.loads(body)
+        except Exception as e:
+            self.logger.error(f"Unable to read the states from Home Assistant: {type(e).__name__}")
+            return None
+        if not isinstance(states, list):
+            return None
+        found = []
+        for state in states:
+            entity_id = state.get("entity_id") if isinstance(state, dict) else None
+            if not isinstance(entity_id, str) or not entity_id.startswith(domain + "."):
+                continue
+            attributes = state.get("attributes")
+            if not isinstance(attributes, dict):
+                attributes = {}
+            if unit is not None and attributes.get("unit_of_measurement") != unit:
+                continue
+            if EMHASS_SENSOR_ATTRIBUTES & attributes.keys():
+                continue  # one of EMHASS's own forecast sensors, never an input
+            name = attributes.get("friendly_name")
+            found.append(
+                {"entity_id": entity_id, "name": name if isinstance(name, str) else entity_id}
+            )
+        return sorted(found, key=lambda e: e["name"].casefold())
 
     async def get_ha_config_websocket(self) -> dict[str, Any] | bool:
         """Get Home Assistant configuration.

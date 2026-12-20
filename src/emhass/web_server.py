@@ -60,6 +60,7 @@ from emhass.command_line import (
     weather_forecast_cache,
 )
 from emhass.connection_manager import close_global_connection, get_websocket_client, is_connected
+from emhass.retrieve_hass import RetrieveHass
 from emhass.utils import (
     DRY_RUN_ACTIONS,
     DRY_RUN_FLAGS,
@@ -1146,6 +1147,55 @@ async def configuration():
             current_year=datetime.now().year,
         )
     )
+
+
+@app.route("/setup", methods=["GET"])
+async def setup_wizard():
+    """Render the guided setup wizard (it reads and saves the config with get-config/set-config)."""
+    app.logger.info("serving setup.html...")
+    template = templates.get_template("setup.html")
+    return await make_response(
+        template.render(
+            emhass_version=last_run.emhass_version(),
+            current_year=datetime.now().year,
+        )
+    )
+
+
+@app.route("/ha-entities", methods=["GET"])
+async def ha_entities():
+    """The Home Assistant entities of one domain and unit, for the setup wizard's pickers.
+
+    The wizard falls back to typing the name when this answers with an error.
+    """
+    domain = request.args.get("domain", "")
+    unit = request.args.get("unit") or None
+    if not re.fullmatch(r"[a-z_]{1,40}", domain) or (unit is not None and len(unit) > 20):
+        return await make_response({"error": "domain or unit is not valid"}, 400)
+    config = await build_config(
+        emhass_conf,
+        app.logger,
+        str(emhass_conf["defaults_path"]),
+        str(emhass_conf["config_path"]),
+        str(emhass_conf["legacy_config_path"]),
+    )
+    ssl_no_verify = isinstance(config, dict) and config.get("ssl_no_verify") is True
+    rh = RetrieveHass(
+        params_secrets.get("hass_url", ""),
+        params_secrets.get("long_lived_token", ""),
+        pd.Timedelta(minutes=30),
+        UTC,
+        {"retrieve_hass_conf": {"ssl_no_verify": ssl_no_verify}},
+        emhass_conf,
+        app.logger,
+    )
+    try:
+        entities = await rh.list_entities(domain, unit)
+    finally:
+        await rh.close()
+    if entities is None:
+        return await make_response({"error": "Home Assistant could not be read"}, 502)
+    return await make_response({"entities": entities}, 200)
 
 
 @app.route("/template", methods=["GET"])

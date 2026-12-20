@@ -10,6 +10,7 @@ You must follow these steps to make EMHASS work properly:
     - There are multiple methods of installing and Running EMHASS. See [Installation Method](installation_methods) section to pick a method that best suits your use case.
 
 2) Define all the parameters in the configuration file *(`config.json`)* or configuration page *(`YOURIP:5000/configuration`)*.
+    - New to EMHASS? The setup wizard *(`YOURIP:5000/setup`, or the **Setup** button in the web UI)* asks a few plain questions about your solar panels, battery, sensors and prices, and saves the answers for you. You can refine everything on the configuration page afterwards.
     - The default configuration does not need to retrieve any data from Home Assistant! After installing and running the add-on, EMHASS should start and it will be ready to launch an optimization.
     - See the description for each parameter in the [Configuration](config) section. 
     - EMHASS has a default configuration with 2 deferrable loads, no solar PV, no batteries and a basic load power forecasting method.
