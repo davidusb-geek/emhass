@@ -4,6 +4,7 @@ import ast
 import asyncio
 import copy
 import csv
+import decimal
 import html
 import itertools
 import logging
@@ -9780,14 +9781,34 @@ def _is_finite(number: float) -> bool:
     return isinstance(number, int) or math.isfinite(number)
 
 
+def _exact_whole(value) -> int | None:
+    """``value`` as the whole number it is, or None. A text is read by its decimal
+    value, not through a float, which would round "2.0000000000000001" to 2: a
+    fraction, however small, is not whole. A number as it is: an int, or a float
+    with no fraction. A boolean is not a number here."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    if _bound_number(value) is None:  # the texts a float reads: Decimal also takes "1__0"
+        return None
+    try:
+        exact = decimal.Decimal(value)
+    except decimal.InvalidOperation:
+        return None
+    # adjusted(): the size of the exponent, so no huge int is built for "1e999999999"
+    if exact.is_finite() and (not exact or exact.adjusted() <= 18):
+        if exact == exact.to_integral_value():
+            return int(exact)
+    return None
+
+
 def _whole_in(value, low, high) -> bool:
     """True when ``value`` is a whole number from ``low`` to ``high``."""
-    number = _bound_number(value)
-    return (
-        number is not None
-        and (isinstance(number, int) or number.is_integer())
-        and low <= number <= high
-    )
+    number = _exact_whole(value)
+    return number is not None and low <= number <= high
 
 
 def _number_in(value, low, high) -> bool:
@@ -9843,7 +9864,7 @@ def _bound_form(key: str, value):
         return int(_bound_number(value))
     number = _bound_number(value)
     if kind == "int":
-        return int(number)
+        return _exact_whole(value)
     return float(number)
 
 
@@ -10655,8 +10676,10 @@ def _load_number(entry, whole: bool, low: float = -MAX_LOAD_NUMBER):
         return None
     if isinstance(entry, int | float):
         number = entry
+    elif isinstance(entry, str):
+        number = _exact_whole(entry) if whole else _bound_number(entry)
     else:
-        number = _bound_number(entry) if isinstance(entry, str) else None
+        number = None
     if number is None or not _is_finite(number) or not low <= number <= MAX_LOAD_NUMBER:
         return None
     if whole and not isinstance(number, int):
@@ -10781,15 +10804,9 @@ def stored_load_number_faults(config: dict, unchanged: dict | None) -> tuple[lis
     """
     faults: list[str] = []
     forms: dict = {}
-    number = _bound_number(config.get("number_of_deferrable_loads"))
-    loads = (
-        int(number)
-        if number is not None
-        and _is_finite(number)
-        and float(number).is_integer()
-        and 0 <= number <= MAX_DEFERRABLE_LOADS
-        else None
-    )
+    loads = _exact_whole(config.get("number_of_deferrable_loads"))
+    if loads is not None and not 0 <= loads <= MAX_DEFERRABLE_LOADS:
+        loads = None
     for name in _DEF_LOAD_NUMBER_ARRAYS:
         values = config.get(name)
         if values is None:

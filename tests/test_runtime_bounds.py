@@ -175,6 +175,70 @@ def test_values_outside_the_bounds_are_refused_by_key_and_range(key):
     assert str(ODD) not in text
 
 
+@pytest.mark.parametrize("key", _int_keys())
+def test_a_text_with_a_fraction_is_not_a_whole_number_however_small(key):
+    """A float would round these to a whole number; the text is read by its decimal value."""
+    _, low, high = _bounds()[key]
+    text = f"{key} must be a whole number from {low} to {high}"
+    for value in (
+        f"{low}.0000000000000001",
+        f"{high}.0000000000000001",
+        f"{high - 1}.99999999999999999",
+        "1e-999",
+    ):
+        assert _faults({key: value}) == [text], (key, value)
+        assert utils.bounded_value_forms({key: value}) == {}, (key, value)
+
+
+@pytest.mark.parametrize("key", _int_keys())
+def test_a_text_that_is_a_whole_number_is_written_as_an_int(key):
+    _, low, high = _bounds()[key]
+    for value in (str(high), f"{high}.0", f" {low} ", f"{high}.000000000000000000000", float(high)):
+        forms = utils.bounded_value_forms({key: value})
+        assert forms == {key: int(float(value))}, (key, value)
+        assert type(forms[key]) is int
+
+
+def test_the_texts_a_float_reads_are_the_texts_read_as_whole_numbers():
+    for text, whole in (("1_0", 10), ("0e19", 0), ("1.5e1", 15), ("+2", 2)):
+        assert utils._exact_whole(text) == whole
+    for text in ("_1", "1__0", "1_", "1e", "", "nan", "inf", "0x10"):
+        assert utils._exact_whole(text) is None, text
+
+
+def test_a_text_too_large_to_be_a_bound_is_refused_without_building_the_number():
+    value = "1e999999999"
+    assert utils.bounded_value_forms({"number_of_deferrable_loads": value}) == {}
+    assert utils._load_number(value, True, 0) is None
+
+
+@pytest.mark.parametrize(
+    ("entry", "whole", "expected"),
+    [
+        ("2", True, 2),
+        ("2.0", True, 2),
+        (2.0, True, 2),
+        ("2.0000000000000001", True, None),
+        ("1e-999", True, None),
+        ("2.0000000000000001", False, 2.0),  # a continuous number keeps float semantics
+        ("2.5", False, 2.5),
+    ],
+)
+def test_a_per_load_entry_is_whole_only_when_its_text_is(entry, whole, expected):
+    assert utils._load_number(entry, whole, 0) == expected
+
+
+@pytest.mark.parametrize(
+    ("key", "set_type"),
+    [("prediction_horizon", "naive-mpc-optim"), ("number_of_deferrable_loads", "dayahead-optim")],
+)
+def test_a_request_with_a_fractional_text_is_refused(key, set_type):
+    _, low, high = _bounds()[key]
+    with pytest.raises(utils.RuntimeParamError) as caught:
+        _treat({key: f"{high - 1}.99999999999999999"}, set_type)
+    assert str(caught.value) == f"{key} must be a whole number from {low} to {high}"
+
+
 def test_def_load_config_is_a_list_of_at_most_100_entries():
     assert _faults({"def_load_config": [{}] * 100}) == []
     for value in ([{}] * 101, {"a": 1}, "[]"):
@@ -1354,6 +1418,22 @@ def _write_saved(web, tmp_path, **config):
     saved.update(config)
     (tmp_path / "config.json").write_bytes(orjson.dumps(saved))
     return saved
+
+
+def test_a_save_refuses_a_fractional_text_and_writes_a_whole_one_as_an_int(web, tmp_path):
+    saved = _write_saved(web, tmp_path)
+    code, reply = web.post(
+        "/set-config", orjson.dumps({**saved, "number_of_deferrable_loads": "2.0000000000000001"})
+    )
+    assert code == 400, reply
+    assert "number_of_deferrable_loads must be a whole number from 0 to 100" in reply
+    code, reply = web.post(
+        "/set-config", orjson.dumps({**saved, "number_of_deferrable_loads": "3.0"})
+    )
+    assert code == 200, reply
+    written = orjson.loads((tmp_path / "config.json").read_bytes())["number_of_deferrable_loads"]
+    assert written == 3
+    assert type(written) is int
 
 
 def test_an_unchanged_resave_of_a_value_over_a_bound_is_taken(web, tmp_path):
