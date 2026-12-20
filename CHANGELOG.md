@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add optional runtime-only shortened first-step MPC with duration-weighted energy, native demand-interval accounting and optional plan timing metadata (#1445).
+
 ## 0.20.0 - 2026-12-06
 
 Version 0.20.0 focuses on **security hardening**, **resource bounds**, and **container isolation**, alongside behavior changes that may require configuration updates on existing deployments. Check the [published advisories](https://github.com/davidusb-geek/emhass/security/advisories) for full details.

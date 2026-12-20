@@ -761,6 +761,10 @@ class Optimization:
         # Initialize deferrable load parameters (window masks and energy constraints)
         self._init_deferrable_load_params()
 
+        self._shortened_hours = None
+        self._shortened_effective_start = None
+        self._elapsed_import = 0.0
+
         # Initialize Variables & Bound Constraints
         self.vars, self.constraints = self._initialize_decision_variables()
 
@@ -2802,21 +2806,22 @@ class Optimization:
         by the stored energy the PV forecast can provide in each step.
         """
         avail = np.asarray(avail_k[:n_steps], dtype=float)
-        chg_dt = float(batt_conf["charge_power_max"][k]) * self.time_step
+        hours = np.broadcast_to(self._step_hours(), (self.num_timesteps,))[:n_steps]
+        chg_dt = float(batt_conf["charge_power_max"][k]) * hours
         eff = float(batt_conf["eff_chg"][k])
         if solar_power is None:
             step_gain = chg_dt * np.minimum(avail, eff)
         else:
             pv = np.maximum(np.asarray(solar_power[:n_steps], dtype=float), 0.0)
-            step_gain = np.minimum(chg_dt * np.minimum(avail, eff), pv * eff * self.time_step)
+            step_gain = np.minimum(chg_dt * np.minimum(avail, eff), pv * eff * hours)
         derating = batt_conf["charge_derating"][k]
         if not derating:
             return float(start_wh) + float(np.sum(step_gain))
         cap = float(batt_conf["cap"][k])
-        step_drop = float(batt_conf["discharge_power_max"][k]) * self.time_step * avail
+        step_drop = float(batt_conf["discharge_power_max"][k]) * hours * avail
         low = reach = float(start_wh)
         floor_wh = min(low, float(batt_conf["soc_min"][k]) * cap)
-        for gain_max, drop_max in zip(step_gain, step_drop, strict=True):
+        for gain_max, drop_max, power_dt in zip(step_gain, step_drop, chg_dt, strict=True):
             best = reach
             fraction = 1.0
             # Rows ascend by SoC (utils.check_batt_charge_derating).
@@ -2825,9 +2830,9 @@ class Optimization:
                 if threshold_wh > reach:
                     break
                 if threshold_wh > low:
-                    best = max(best, threshold_wh + min(gain_max, chg_dt * fraction))
+                    best = max(best, threshold_wh + min(gain_max, power_dt * fraction))
                 fraction = power_max
-            reach = max(best, reach + min(gain_max, chg_dt * fraction))
+            reach = max(best, reach + min(gain_max, power_dt * fraction))
             low = max(low - drop_max, floor_wh)
         return reach
 
@@ -4910,6 +4915,20 @@ class Optimization:
         empty = np.array([], dtype=float)
         if history is None:
             return empty
+        if self._shortened_hours is not None and (
+            not isinstance(history, (list, tuple, np.ndarray))
+            or len(history) > max_len
+            or any(
+                isinstance(v, bool)
+                or not isinstance(v, (int, float, np.number))
+                or not isfinite(v)
+                or v < 0
+                for v in history
+            )
+        ):
+            raise utils.RuntimeParamError(
+                "Invalid capacity_charge_current_interval_history for shortened first timestep"
+            )
         try:
             hist_arr = np.asarray(history, dtype=float).ravel()
         except (TypeError, ValueError):
@@ -4940,6 +4959,130 @@ class Optimization:
             )
             return empty
         return hist_arr
+
+    def _step_hours(self):
+        """Scalar for the original grid, vector only for a shortened first step."""
+        if self._shortened_hours is None:
+            return self.time_step
+        durations = np.full(self.num_timesteps, self.time_step)
+        durations[0] = self._shortened_hours
+        return durations
+
+    def _step_energy(self, power):
+        """Convert physical W to Wh without changing the power constraints."""
+        return (
+            cp.multiply(power, self._step_hours())
+            if self._shortened_hours is not None
+            else power * self.time_step
+        )
+
+    def _step_energy_sum(self, power):
+        if self._shortened_hours is None:
+            return cp.sum(power) * self.time_step
+        return cp.sum(self._step_energy(power))
+
+    def _capacity_native_import(self, power):
+        """Completed native interval average, including its elapsed import."""
+        if self._shortened_hours is None:
+            return power
+        ratio = self._shortened_hours / self.time_step
+        weights = np.ones(self.num_timesteps)
+        weights[0] = ratio
+        realised = np.zeros(self.num_timesteps)
+        realised[0] = (1 - ratio) * self._elapsed_import
+        return cp.multiply(weights, power) + realised
+
+    def _set_shortened_step(self, data_opt, effective_time, elapsed_import, unsupported_runtime):
+        """Configure only the current solve. Normal calls retain the original model."""
+        hours = None
+        effective = None
+        elapsed = 0.0
+        if effective_time is not None:
+            effective = utils.validate_first_step_effective_time(
+                effective_time, data_opt.index[0], self.freq, utils._get_now()
+            )
+            hours = (data_opt.index[0] + self.freq - effective).total_seconds() / 3600
+            # These features depend on equal-length steps or have not yet been
+            # qualified. Do not silently weaken their constraints.
+            unsupported = []
+            use_battery = bool(self.optim_conf.get("set_use_battery"))
+            battery_keys = {
+                "set_battery_dynamic",
+                "set_battery_first_priority",
+                "battery_stress_cost",
+                "battery_soc_deficit_cost",
+                "battery_soc_surplus_cost",
+            }
+            if (use_battery and self.n_batt > 1) or self.n_inv > 1:
+                unsupported.append("multiple batteries/inverters")
+            if self.optim_conf.get("optimization_backend") not in (None, "cvxpy"):
+                unsupported.append("coordinated backend")
+            if self._get_shared_thermal_tanks() or any(
+                any(x in c for x in ("thermal_config", "thermal_battery", "thermal_source"))
+                for c in self.optim_conf.get("def_load_config", []) or []
+            ):
+                unsupported.append("thermal loads")
+            if any(
+                isinstance(v, list)
+                for v in self.optim_conf.get("nominal_power_of_deferrable_loads", [])
+            ):
+                unsupported.append("sequence loads")
+            for key in (
+                "set_battery_dynamic",
+                "set_battery_first_priority",
+                "battery_stress_cost",
+                "inverter_stress_cost",
+                "battery_soc_deficit_cost",
+                "battery_soc_surplus_cost",
+                "set_deferrable_load_single_constant",
+                "def_minimum_on_time",
+                "def_minimum_off_time",
+                "set_deferrable_startup_penalty",
+                "deferrable_load_groups",
+                "def_current_operating_timesteps",
+                "def_current_on_timesteps",
+                "set_deferrable_max_startups",
+            ):
+                if key in battery_keys and not use_battery:
+                    continue  # inactive without a battery
+                value = self.optim_conf.get(key, self.plant_conf.get(key))
+                if any(bool(v) for v in (value if isinstance(value, list) else [value])):
+                    unsupported.append(key)
+            unsupported.extend(k for k, v in unsupported_runtime.items() if v is not None)
+            if unsupported:
+                raise utils.RuntimeParamError(
+                    "Shortened first timestep does not support: " + ", ".join(unsupported)
+                )
+            rates = (
+                self._get_capacity_cost_per_kw_list()
+                if self._capacity_multi
+                else [self._get_capacity_cost_per_kw()]
+            )
+            if any(rate > 0 for rate in rates) and elapsed_import is None:
+                raise utils.RuntimeParamError(
+                    "first_time_step_elapsed_import is required with capacity charges"
+                )
+            if elapsed_import is not None:
+                if (
+                    isinstance(elapsed_import, bool)
+                    or not isinstance(elapsed_import, (int, float))
+                    or not isfinite(elapsed_import)
+                    or elapsed_import < 0
+                ):
+                    raise utils.RuntimeParamError(
+                        "first_time_step_elapsed_import must be a finite non-negative number in W"
+                    )
+                elapsed = float(elapsed_import)
+        elif elapsed_import is not None:
+            raise utils.RuntimeParamError(
+                "first_time_step_elapsed_import requires first_time_step_effective_time"
+            )
+        self._shortened_effective_start = effective
+        if (hours, elapsed) != (self._shortened_hours, self._elapsed_import):
+            self._shortened_hours = hours
+            self._elapsed_import = elapsed
+            self.vars, self.constraints = self._initialize_decision_variables()
+            self.prob = None
 
     def _build_capacity_interval_arrays(
         self,
@@ -5033,6 +5176,10 @@ class Optimization:
             if not np.allclose(consideration_mask[start : e + 1], consideration_mask[e]):
                 consideration_misaligned = True
             matrix[row, start : e + 1] = w / interval_n
+            if row == 0 and self._shortened_hours is not None:
+                ratio = self._shortened_hours / self.time_step
+                matrix[row, 0] *= ratio
+                contribution[row] += w * (1 - ratio) * self._elapsed_import / interval_n
             e += interval_n
             row += 1
 
@@ -5484,7 +5631,10 @@ class Optimization:
                 # semantically identical to before this feature existed.
                 constraints.append(
                     vars_dict["peak_import"]
-                    >= cp.multiply(self.param_capacity_window, vars_dict["p_grid_pos"])
+                    >= cp.multiply(
+                        self.param_capacity_window,
+                        self._capacity_native_import(vars_dict["p_grid_pos"]),
+                    )
                 )
             # Floor peak_import at any demand already incurred this billing period
             # (issue #623, Phase 2). With the floor binding, shaving below it has
@@ -5526,7 +5676,10 @@ class Optimization:
                 else:
                     constraints.append(
                         peak_k
-                        >= cp.multiply(self.param_capacity_window_k[k], vars_dict["p_grid_pos"])
+                        >= cp.multiply(
+                            self.param_capacity_window_k[k],
+                            self._capacity_native_import(vars_dict["p_grid_pos"]),
+                        )
                     )
                 constraints.append(peak_k >= self.param_current_period_peak_k[k])
 
@@ -5578,6 +5731,11 @@ class Optimization:
         # or maximize Profit.
         scale = 0.001 * self.time_step
 
+        def energy_cost(term):
+            if self._shortened_hours is None:
+                return scale * cp.sum(term)
+            return 0.001 * self._step_energy_sum(term)
+
         # Initialize objective expression
         objective_terms = []
 
@@ -5593,30 +5751,30 @@ class Optimization:
                 # Cost depends on Total Load (Load + Def)
                 cost_term = cp.multiply(unit_load_cost, p_load + p_def_sum)
                 prod_term = cp.multiply(unit_prod_price, p_grid_neg)
-                objective_terms.append(-scale * cp.sum(cost_term + prod_term))
+                objective_terms.append(-energy_cost(cost_term + prod_term))
             else:
                 # Cost depends on Grid Import
                 cost_term = cp.multiply(unit_load_cost, p_grid_pos)
                 prod_term = cp.multiply(unit_prod_price, p_grid_neg)
-                objective_terms.append(-scale * cp.sum(cost_term + prod_term))
+                objective_terms.append(-energy_cost(cost_term + prod_term))
 
         elif self.costfun == "cost":
             if self.optim_conf["set_total_pv_sell"]:
                 cost_term = cp.multiply(unit_load_cost, p_load + p_def_sum)
-                objective_terms.append(-scale * cp.sum(cost_term))
+                objective_terms.append(-energy_cost(cost_term))
             else:
                 cost_term = cp.multiply(unit_load_cost, p_grid_pos)
-                objective_terms.append(-scale * cp.sum(cost_term))
+                objective_terms.append(-energy_cost(cost_term))
 
         elif self.costfun == "self-consumption":
             if type_self_conso == "bigm":
                 bigm = SELF_CONSUMPTION_BIGM
                 cost_term = bigm * cp.multiply(unit_load_cost, p_grid_pos)
                 prod_term = cp.multiply(unit_prod_price, p_grid_neg)
-                objective_terms.append(-scale * cp.sum(cost_term + prod_term))
+                objective_terms.append(-energy_cost(cost_term + prod_term))
             elif type_self_conso == "maxmin":
                 # Maximize SC
-                objective_terms.append(scale * cp.sum(cp.multiply(unit_load_cost, SC)))
+                objective_terms.append(energy_cost(cp.multiply(unit_load_cost, SC)))
 
         # Battery Cycle Cost and SOC Penalty (#610: summed over every battery
         # k, each with its own weight_dis[k]/weight_chg[k] - a flat scalar or
@@ -5647,7 +5805,7 @@ class Optimization:
                     cp.multiply(np.array(weight_dis_k), p_sto_pos[k])
                     - cp.multiply(np.array(weight_chg_k), p_sto_neg[k])
                 )
-            objective_terms.append(-scale * cp.sum(sum(cycle_cost_terms)))
+            objective_terms.append(-energy_cost(sum(cycle_cost_terms)))
 
             # Multi-battery symmetry-breaking tie-break (#610). Skipped at
             # n_batt == 1, where the k==0 term would be an exact-zero no-op.
@@ -5745,7 +5903,7 @@ class Optimization:
                     else:
                         # Non-electric load - charge directly at its commodity rate
                         per_load_term = cp.multiply(param_cost, p_deferrable[k])
-                    objective_terms.append(-scale * cp.sum(per_load_term))
+                    objective_terms.append(-energy_cost(per_load_term))
 
         # Stress Costs
         # These variables represent a cost to be minimized.
@@ -5885,7 +6043,7 @@ class Optimization:
             for spill in self.vars["p_pv_spill_inv"]:
                 if spill is not None:
                     objective_terms.append(
-                        -scale * cp.sum(cp.multiply(self.param_spill_price, spill))
+                        -energy_cost(cp.multiply(self.param_spill_price, spill))
                         - CURTAILMENT_TIEBREAK_EPS * cp.sum(cp.multiply(tiebreak_weights, spill))
                     )
             # Charging a battery from the AC bus and discharging another one onto it
@@ -6867,7 +7025,11 @@ class Optimization:
             constraints.append(p_sto_neg[k] >= -(1 / eff_chg) * self.param_batt_charge_ceiling[k])
             # Energy delivered by this battery over the horizon (Wh, battery side)
             constraints.append(
-                cp.sum(p_sto_pos[k]) * (self.time_step / eff_dis)
+                (
+                    cp.sum(p_sto_pos[k]) * (self.time_step / eff_dis)
+                    if self._shortened_hours is None
+                    else self._step_energy_sum(p_sto_pos[k]) / eff_dis
+                )
                 <= self.param_batt_discharge_energy_max[k]
             )
 
@@ -6877,7 +7039,7 @@ class Optimization:
             # Energy out = p_sto_pos / eff_dis
             # Energy in  = p_sto_neg * eff_chg  (p_sto_neg is negative, so this adds negative energy)
             power_flow = (p_sto_pos[k] * (1 / eff_dis)) + (p_sto_neg[k] * eff_chg)
-            energy_change = power_flow * self.time_step
+            energy_change = self._step_energy(power_flow)
 
             # Calculate Cumulative Energy used/added
             cumulative_energy = cp.cumsum(energy_change)
@@ -6893,8 +7055,11 @@ class Optimization:
             self_discharge_depleted = None
             self_discharge_floor_shortfall = None
             if self_discharge_power > 0:
-                requested_drain_wh = self_discharge_power * self.time_step
-                self_discharge_energy = np.full(self.num_timesteps, requested_drain_wh)
+                # Per-step drain: a shortened first step drains only for its own duration.
+                requested_drain_wh = np.broadcast_to(
+                    self_discharge_power * self._step_hours(), (self.num_timesteps,)
+                ).astype(float)
+                self_discharge_energy = requested_drain_wh
                 self_discharge_unserved = cp.Variable(
                     self.num_timesteps,
                     nonneg=True,
@@ -6908,7 +7073,8 @@ class Optimization:
                 self.vars.setdefault("battery_self_discharge_unserved", [None] * self.n_batt)
                 self.vars["battery_self_discharge_unserved"][k] = self_discharge_unserved
                 constraints.append(
-                    self_discharge_unserved <= requested_drain_wh * self_discharge_depleted
+                    self_discharge_unserved
+                    <= cp.multiply(requested_drain_wh, self_discharge_depleted)
                 )
                 self_discharge_floor_shortfall = cp.Variable(
                     self.num_timesteps,
@@ -9903,14 +10069,25 @@ class Optimization:
         n = self.num_timesteps
         remainder = bin2 - bin1
         constraints.append(bin1 <= bin2)
-        constraints.append(cp.sum(remainder) <= self.param_rem_active[k])
-        # Implied by the row above; stated per step so presolve reduces whole-step
-        # requirements (rem_active == 0) to bin1 == bin2 instead of a sum row.
-        constraints.append(remainder <= self.param_rem_active[k])
-        constraints.append(
-            self.vars["p_deferrable"][k]
-            == cp.multiply(on_level, bin1) + self.param_rem_level[k] * remainder
-        )
+        if self._shortened_hours is not None:
+            # The remaining duration changes the size of the final partial step
+            # depending on whether step 0 runs. The weighted energy equality
+            # determines that level; all other ON steps still run at nominal W.
+            constraints.append(cp.sum(remainder) <= 1)
+            # Without an energy target nothing would fix that step's level, so a
+            # load forced ON (def_current_power) could be planned at 0 W.
+            constraints.append(remainder <= self.param_energy_active[k])
+            constraints.append(self.vars["p_deferrable"][k] >= cp.multiply(on_level, bin1))
+            constraints.append(self.vars["p_deferrable"][k] <= cp.multiply(on_level, bin2))
+        else:
+            constraints.append(cp.sum(remainder) <= self.param_rem_active[k])
+            # Implied by the row above; stated per step so presolve reduces whole-step
+            # requirements (rem_active == 0) to bin1 == bin2 instead of a sum row.
+            constraints.append(remainder <= self.param_rem_active[k])
+            constraints.append(
+                self.vars["p_deferrable"][k]
+                == cp.multiply(on_level, bin1) + self.param_rem_level[k] * remainder
+            )
         # done[t] = 1 once the remainder step has happened by t; no full step after it.
         # (A scalar rem_pos ordering row was benchmarked at 48/96/288 steps: same
         # objective, 7% fewer variables, but 2-10x slower solves from the weaker big-M
@@ -10138,15 +10315,15 @@ class Optimization:
 
                 # Energy constraint: sum(p) * dt == target_energy (when active)
                 # Relaxed to: target_energy - M*(1-active) <= sum(p)*dt <= target_energy + M*(1-active)
-                total_energy_expr = cp.sum(p_deferrable[k]) * self.time_step
+                total_energy_expr = self._step_energy_sum(p_deferrable[k])
                 # An on-state overhead (#1254) is metered but does not count toward
                 # the target. It is only set for a load whose minimum power is above
                 # it, so p_def_bin2 is that load's ON binary (p > 0 exactly when ON).
                 overheads = self._deferrable_overhead
                 if k < len(overheads) and overheads[k] > 0:
-                    total_energy_expr = (
-                        cp.sum(p_deferrable[k]) - overheads[k] * cp.sum(p_def_bin2[k])
-                    ) * self.time_step
+                    total_energy_expr = self._step_energy_sum(
+                        p_deferrable[k] - overheads[k] * p_def_bin2[k]
+                    )
 
                 if has_max_cost:
                     # Make energy constraint conditional on load being on
@@ -10960,13 +11137,15 @@ class Optimization:
                 power_flow_k = (p_sto_pos_list[k] * (1 / eff_dis_k)) + (
                     p_sto_neg_list[k] * eff_chg_k
                 )
-                energy_change_k = power_flow_k * self.time_step
+                energy_change_k = power_flow_k * self._step_hours()
                 self_discharge_power = batt_conf["self_discharge_power"][k]
                 if self_discharge_power > 0:
-                    actual_self_discharge = self_discharge_power * self.time_step
+                    actual_self_discharge = self_discharge_power * self._step_hours()
                     if self_discharge_unserved_vars is not None:
-                        actual_self_discharge -= get_val(self_discharge_unserved_vars[k])
-                    energy_change_k += actual_self_discharge
+                        actual_self_discharge = actual_self_discharge - get_val(
+                            self_discharge_unserved_vars[k]
+                        )
+                    energy_change_k = energy_change_k + actual_self_discharge
                 cumulative_change_k = np.cumsum(energy_change_k)
                 soc_init_k = soc_init[k] if isinstance(soc_init, list) else soc_init
                 soc_opt_k = soc_init_k - (cumulative_change_k / cap_k)
@@ -11026,7 +11205,7 @@ class Optimization:
         )
 
         # Cost scaling factor (kW conversion and sign flip for minimization -> profit)
-        scale = -0.001 * self.time_step
+        scale = -0.001 * self._step_hours()
 
         if self.optim_conf["set_total_pv_sell"]:
             cost_profit = scale * (
@@ -11054,6 +11233,12 @@ class Optimization:
                 opt_tp["cost_fun_selfcons"] = scale * unit_load_cost * get_val(self.vars["SC"])
             else:
                 opt_tp["cost_fun_selfcons"] = cost_profit
+
+        if self._shortened_hours is not None:
+            opt_tp["step_duration_seconds"] = self._step_hours() * 3600
+            effective_starts = pd.Series(opt_tp.index, index=opt_tp.index)
+            effective_starts.iloc[0] = self._shortened_effective_start.tz_convert(opt_tp.index.tz)
+            opt_tp["step_effective_start"] = effective_starts
 
         # Optimization Status
         opt_tp["optim_status"] = self.optim_status
@@ -11270,6 +11455,8 @@ class Optimization:
         soc_floor: list | None = None,
         def_previous_power: list | None = None,
         def_previous_power_valid: list | None = None,
+        first_time_step_effective_time: str | None = None,
+        first_time_step_elapsed_import: float | None = None,
     ) -> pd.DataFrame:
         r"""
         Perform the actual optimization using Convex Programming (CVXPY).
@@ -11360,6 +11547,8 @@ class Optimization:
                 pv_plant_inverters=pv_plant_inverters,
                 battery_discharge_availability=battery_discharge_availability,
                 soc_floor=soc_floor,
+                first_time_step_effective_time=first_time_step_effective_time,
+                first_time_step_elapsed_import=first_time_step_elapsed_import,
                 def_previous_power=def_previous_power,
                 def_previous_power_valid=def_previous_power_valid,
             )
@@ -11407,9 +11596,23 @@ class Optimization:
         pv_plant_inverters: list | None = None,
         battery_discharge_availability: float | list | None = None,
         soc_floor: list | None = None,
+        first_time_step_effective_time: str | None = None,
+        first_time_step_elapsed_import: float | None = None,
         def_previous_power: list | None = None,
         def_previous_power_valid: list | None = None,
     ) -> pd.DataFrame:
+        self._set_shortened_step(
+            data_opt,
+            first_time_step_effective_time,
+            first_time_step_elapsed_import,
+            {
+                "soc_floor": soc_floor,
+                "soc_target": soc_target,
+                "def_availability": def_availability,
+                "battery_availability": battery_availability,
+                "battery_discharge_availability": battery_discharge_availability,
+            },
+        )
         _build_start_perf = time.perf_counter() if stage_times is not None else 0.0
         # The coordinator calls this solver with per-participant runtime lists;
         # ordinary command-line solves already normalize these into optim_conf.
@@ -11444,6 +11647,8 @@ class Optimization:
                     "fallback_reason",
                     "p_load_gains",
                     "p_pv_results",
+                    "first_time_step_effective_time",
+                    "first_time_step_elapsed_import",
                 )
             }
             res, fallback_reason = _coordinated_plan(self, **inputs)
@@ -12090,8 +12295,13 @@ class Optimization:
                         - start_wh
                     )
                     dis_reach = float(np.sum(self.param_batt_discharge_ceiling[k].value))
+                    dis_reach *= self.time_step
+                    if self._shortened_hours is not None:
+                        dis_reach = float(
+                            np.sum(self.param_batt_discharge_ceiling[k].value * self._step_hours())
+                        )
                     dis_reach = min(
-                        dis_reach * self.time_step,
+                        dis_reach,
                         float(self.param_batt_discharge_energy_max[k].value),
                     )
                     if low_gap_wh > chg_reach + 1e-6:
@@ -12178,14 +12388,22 @@ class Optimization:
                     def_end_timestep,
                     def_avail_list,
                 )
-                if scalar_load_requirements is None:
+                # The joint estimate assumes equal steps: leave a shortened plan's floors to
+                # the main solver, which relaxes them only if they prove infeasible.
+                if scalar_load_requirements is None or self._shortened_hours is not None:
                     soc_low_unverified_batteries.extend(individually_reachable)
                     for k in individually_reachable:
-                        self.logger.warning(
-                            f"Battery {k}: a load has constraints not represented by the PV "
-                            "recovery estimate; the "
-                            "main optimizer will check recovery feasibility."
-                        )
+                        if self._shortened_hours is not None:
+                            self.logger.warning(
+                                f"Battery {k}: the PV recovery estimate assumes equal step "
+                                "durations; the main optimizer will check recovery feasibility."
+                            )
+                        else:
+                            self.logger.warning(
+                                f"Battery {k}: a load has constraints not represented by the PV "
+                                "recovery estimate; the "
+                                "main optimizer will check recovery feasibility."
+                            )
                 else:
                     shortfalls = (
                         self._joint_pv_recovery_shortfalls(
@@ -13345,8 +13563,10 @@ class Optimization:
         feasible_incumbent = self.prob.status == "user_limit" and self._has_feasible_incumbent(
             self.prob
         )
-        if refined is None and self._needs_relaxed_retry(
-            self.prob.status, self.prob.value, feasible_incumbent
+        if (
+            self._shortened_hours is None
+            and refined is None
+            and self._needs_relaxed_retry(self.prob.status, self.prob.value, feasible_incumbent)
         ):
             self.logger.warning(
                 f"Optimization failed with status: '{self.prob.status}'. "
@@ -13518,7 +13738,10 @@ class Optimization:
                         params["q_input_var"] = original_q_input_vars[k]
                     else:
                         params.pop("q_input_var", None)
-        elif solved_prob.status == "user_limit":
+        elif solved_prob.status == "user_limit" and (
+            self._shortened_hours is None or feasible_incumbent
+        ):
+            # A shortened solve skips the retry above, so it must prove the incumbent here.
             extra = getattr(getattr(solved_prob, "solver_stats", None), "extra_stats", None)
             gap = getattr(extra, "mip_gap", None)
             self.logger.info(
@@ -13551,6 +13774,11 @@ class Optimization:
             "Optimal (Incumbent)",
         ]:
             self.logger.warning("Cost function cannot be evaluated or Infeasible/Unbounded")
+            if self._shortened_hours is not None:
+                self.logger.warning(
+                    "Shortened first timestep: check that each remaining load requirement and "
+                    "window still fits; step 0 covers only the remaining time"
+                )
 
             # Create a DataFrame with the correct index (timestamps)
             opt_tp = pd.DataFrame(index=data_opt.index)
@@ -13797,6 +14025,8 @@ class Optimization:
         pv_plant_inverters: list | None = None,
         battery_discharge_availability: float | list | None = None,
         soc_floor: list | None = None,
+        first_time_step_effective_time: str | None = None,
+        first_time_step_elapsed_import: float | None = None,
     ) -> pd.DataFrame:
         r"""
         Perform a naive approach to a Model Predictive Control (MPC). \
@@ -14019,6 +14249,8 @@ class Optimization:
             pv_plant_inverters=pv_plant_inverters,
             battery_discharge_availability=battery_discharge_availability,
             soc_floor=soc_floor,
+            first_time_step_effective_time=first_time_step_effective_time,
+            first_time_step_elapsed_import=first_time_step_elapsed_import,
         )
         return self.opt_res
 

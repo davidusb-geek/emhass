@@ -298,6 +298,32 @@ def forecast_starts_near(
     }
 
 
+def validate_first_step_effective_time(value, start, freq, now):
+    """Return the effective instant, strictly inside the active grid step."""
+    message = "first_time_step_effective_time must be a timezone-aware ISO 8601 timestamp inside the active first step and not in the past"
+    if not isinstance(value, str) or len(value) > 64:
+        raise RuntimeParamError(message)
+    try:
+        effective = pd.Timestamp(datetime.fromisoformat(value))
+        start = pd.Timestamp(start)
+        now = pd.Timestamp(now)
+        if (
+            effective.tzinfo is None
+            or start.tzinfo is None
+            or not start < effective < start + freq
+            or not start <= now <= effective
+        ):
+            if effective.tzinfo is not None and now < start:
+                message += (
+                    "; the first step has not started yet, set method_ts_round to 'first' "
+                    "so that it is the running one"
+                )
+            raise ValueError(message)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RuntimeParamError(message) from exc
+    return effective
+
+
 def get_forecast_start(
     now: pd.Timestamp | datetime,
     freq: pd.Timedelta,
@@ -2892,6 +2918,8 @@ async def treat_runtimeparams(
     params["retrieve_hass_conf"].update(retrieve_hass_conf)
     params["optim_conf"].update(optim_conf)
     params["plant_conf"].update(plant_conf)
+    # Read before the request overrides it: the web server's loop follows the saved value.
+    saved_continual_publish = params["retrieve_hass_conf"].get("continual_publish")
 
     # Check defaults on HA retrieved config
     default_currency_unit = "€"
@@ -2997,6 +3025,9 @@ async def treat_runtimeparams(
     # passes, makes a dry run. A dry_run left in saved or passed params must
     # not turn a live run into one that writes nothing.
     params["passed_data"].pop("dry_run", None)
+    # Request-specific: params saved from a shortened request must not shorten this one.
+    params["passed_data"].pop("first_time_step_effective_time", None)
+    params["passed_data"].pop("first_time_step_elapsed_import", None)
 
     # Capture defaults for power limits before association loop
     power_limit_defaults = {
@@ -3337,6 +3368,34 @@ async def treat_runtimeparams(
             now=request_now,
         )
         params["passed_data"]["forecast_start"] = forecast_dates[0]
+        effective = runtimeparams.get("first_time_step_effective_time")
+        elapsed_import = runtimeparams.get("first_time_step_elapsed_import")
+        if effective is not None or elapsed_import is not None:
+            if set_type != "naive-mpc-optim":
+                raise RuntimeParamError(
+                    "Shortened first timestep is only available for naive-mpc-optim"
+                )
+            if effective is None:
+                raise RuntimeParamError(
+                    "first_time_step_elapsed_import requires first_time_step_effective_time"
+                )
+            validate_first_step_effective_time(
+                effective,
+                forecast_dates[0],
+                pd.Timedelta(minutes=optimization_time_step),
+                request_now,
+            )
+            if (
+                saved_continual_publish
+                or params["retrieve_hass_conf"].get("continual_publish")
+                or runtimeparams.get("entity_save")
+                or runtimeparams.get("publish_prefix")
+            ):
+                raise RuntimeParamError(
+                    "Shortened first timestep does not yet support continual_publish, entity_save or publish_prefix"
+                )
+            params["passed_data"]["first_time_step_effective_time"] = effective
+            params["passed_data"]["first_time_step_elapsed_import"] = elapsed_import
 
         # Add runtime exclusive (not in config) parameters to params
         # regressor-model-fit
@@ -4842,6 +4901,22 @@ def _fig_to_html(fig: go.Figure, *, include_plotlyjs: bool = False) -> str:
     )
 
 
+def _step_hours_weights(df: pd.DataFrame, ui_meta: dict | None = None) -> float | pd.Series:
+    """Hours per row: the per-row durations of a shortened plan, else one inferred scalar."""
+    if "step_duration_seconds" in df.columns:
+        seconds = pd.to_numeric(df["step_duration_seconds"], errors="coerce")
+        if seconds.notna().all() and (seconds > 0).all():
+            return seconds / 3600.0
+    return _infer_timestep_hours(df.index, ui_meta)
+
+
+def _weighted_kwh(series: pd.Series, dt_h: float | pd.Series) -> float:
+    """Sum W over steps of dt_h hours, in kWh."""
+    if isinstance(dt_h, pd.Series):
+        return float((series.fillna(0.0) * dt_h).sum() / W_TO_KW)
+    return float(series.sum() * dt_h / W_TO_KW)
+
+
 def _infer_timestep_hours(index: pd.Index, ui_meta: dict | None = None) -> float:
     """Infer timestep length in hours from index diffs, index freq, or UI metadata (default 0.5h)."""
     if len(index) >= 2:
@@ -5269,10 +5344,10 @@ def _build_battery_sources_figure(df: pd.DataFrame, ui_meta: dict | None = None)
         # Any residual above grid_export_w (e.g. inverter/conversion losses) stays with loads
         discharge_to_loads = (discharge_w - discharge_to_grid).clip(lower=0.0)
 
-    dt_h = _infer_timestep_hours(df.index, ui_meta)
+    dt_h = _step_hours_weights(df, ui_meta)
 
     def _kwh(series: pd.Series) -> float:
-        return float(series.sum() * dt_h / W_TO_KW)
+        return _weighted_kwh(series, dt_h)
 
     fig = go.Figure()
     fig.add_trace(
@@ -5329,17 +5404,17 @@ def _build_battery_sources_figure(df: pd.DataFrame, ui_meta: dict | None = None)
 
 
 def _append_positive_kwh(
-    labels: list[str], values: list[float], label: str, series: pd.Series, dt_h: float
+    labels: list[str], values: list[float], label: str, series: pd.Series, dt_h: float | pd.Series
 ) -> None:
     """Append rounded positive kWh energy total to label/value lists if > 1e-4 kWh."""
-    kwh = float(series.fillna(0.0).sum() * dt_h / W_TO_KW)
+    kwh = _weighted_kwh(series.fillna(0.0), dt_h)
     if kwh > 1e-4:
         labels.append(label)
         values.append(round(kwh, 3))
 
 
 def _collect_energy_supply_and_demand(
-    df: pd.DataFrame, dt_h: float, ui_meta: dict | None
+    df: pd.DataFrame, dt_h: float | pd.Series, ui_meta: dict | None
 ) -> tuple[list[str], list[float], list[str], list[float]]:
     """Aggregate energy supply and allocation kWh buckets from an optimization result DataFrame."""
     supply_labels: list[str] = []
@@ -5393,7 +5468,7 @@ def _collect_energy_supply_and_demand(
 
 def _build_energy_pie_figure(df: pd.DataFrame, ui_meta: dict | None = None) -> str | None:
     """Build side-by-side kWh supply vs demand donut charts."""
-    dt_h = _infer_timestep_hours(df.index, ui_meta)
+    dt_h = _step_hours_weights(df, ui_meta)
     present_core = [c for c in ("P_PV", "P_Load", "P_grid") if c in df.columns]
     if len(present_core) < 2:
         return None
@@ -5859,6 +5934,9 @@ def get_injection_dict(df: pd.DataFrame, plot_size: int | None = 1366) -> dict:
     # Keep unrounded float powers for analytical figures while rounding integer Watts for main display/table.
     df_num = df.copy()
     df_num[cols_else] = df_num[cols_else].round(3)
+    if "step_duration_seconds" in df_num.columns:
+        # Energy weights need the exact duration; only the displayed table is rounded.
+        df_num["step_duration_seconds"] = df["step_duration_seconds"]
     all_power_cols = [i for i in df.columns.to_list() if "P_" in i]
     df[all_power_cols] = df[all_power_cols].round().astype("Int64")
     df[cols_else] = df[cols_else].round(3)

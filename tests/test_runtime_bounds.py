@@ -24,6 +24,7 @@ from unittest.mock import patch
 
 import numpy as np
 import orjson
+import pandas as pd
 import pytest
 
 from emhass import command_line, utils
@@ -2949,3 +2950,275 @@ def test_a_boolean_is_not_a_per_load_number(web, key, value):
     assert code == 400, reply
     assert utils.load_numbers_text(key) in reply
     assert web.files() == before
+
+
+def test_shortened_step_runtime_contract():
+    now = datetime(2026, 2, 1, 12, 0, 30, tzinfo=UTC)
+    payload = {
+        "time_zone": "UTC",
+        "optimization_time_step": 5,
+        "prediction_horizon": 6,
+        "first_time_step_effective_time": "2026-02-01T12:01:00Z",
+        "first_time_step_elapsed_import": 2000,
+    }
+    with patch.object(utils, "_get_now", return_value=now):
+        params, *_ = _treat(payload, "naive-mpc-optim")
+        passed = orjson.loads(params)["passed_data"]
+        assert passed["first_time_step_effective_time"] == payload["first_time_step_effective_time"]
+        assert passed["first_time_step_elapsed_import"] == 2000
+        assert passed["forecast_start"].startswith("2026-02-01T12:00:00")
+        # Params carried over from a shortened request do not shorten the next one.
+        plain = {k: v for k, v in payload.items() if not k.startswith("first_time_step")}
+        saved = orjson.loads(_params_json())
+        saved["passed_data"] = orjson.loads(params)["passed_data"]
+        reused, *_ = _treat(plain, "naive-mpc-optim", params_json=orjson.dumps(saved).decode())
+        passed = orjson.loads(reused)["passed_data"]
+        assert "first_time_step_effective_time" not in passed
+        assert "first_time_step_elapsed_import" not in passed
+        with pytest.raises(utils.RuntimeParamError):
+            _treat(payload, "dayahead-optim")
+        with pytest.raises(utils.RuntimeParamError):
+            _treat(
+                {**payload, "first_time_step_effective_time": "2026-02-01T12:00:05Z"},
+                "naive-mpc-optim",
+            )
+        with pytest.raises(utils.RuntimeParamError):
+            _treat({**payload, "publish_prefix": "test"}, "naive-mpc-optim")
+        with pytest.raises(utils.RuntimeParamError):
+            _treat({**payload, "entity_save": True}, "naive-mpc-optim")
+        with pytest.raises(utils.RuntimeParamError):
+            _treat({**payload, "continual_publish": True}, "naive-mpc-optim")
+        # The saved setting counts even when the request switches it off.
+        with pytest.raises(utils.RuntimeParamError):
+            _treat(
+                {**payload, "continual_publish": False},
+                "naive-mpc-optim",
+                params_json=_params_json(continual_publish=True),
+            )
+
+
+@pytest.mark.parametrize("zone", ["Europe/Paris", "Australia/Lord_Howe"])
+def test_shortened_step_across_spring_forward_and_rounding(zone):
+    """The clock jumps over local time; the grid and effective instant are instants.
+    "nearest" starts a later step than the running one, and the refusal says so."""
+    change = {"Europe/Paris": datetime(2026, 3, 29, 1, 0, tzinfo=UTC)}.get(
+        zone, datetime(2026, 10, 3, 15, 30, tzinfo=UTC)
+    )
+    payload = {
+        "time_zone": zone,
+        "optimization_time_step": 30,
+        "prediction_horizon": 6,
+        "method_ts_round": "first",
+        "first_time_step_effective_time": (change + pd.Timedelta(minutes=21)).isoformat(),
+    }
+    with patch.object(utils, "_get_now", return_value=change + pd.Timedelta(minutes=20)):
+        params, *_ = _treat(payload, "naive-mpc-optim")
+        start = pd.Timestamp(orjson.loads(params)["passed_data"]["forecast_start"])
+        assert start == change
+        with pytest.raises(utils.RuntimeParamError, match="set method_ts_round to 'first'"):
+            _treat({**payload, "method_ts_round": "nearest"}, "naive-mpc-optim")
+
+
+@pytest.mark.parametrize(
+    "effective",
+    ["2026-02-01T12:01:00Z", "2026-W05-7T12:01:00Z"],  # ISO week date: same instant
+)
+def test_shortened_step_runtime_solve(tmp_path, effective):
+    import shutil
+
+    import time_machine
+
+    data = tmp_path / "data"
+    shutil.copytree(TEST_ROOT / "data", data)
+    conf = {**CONF, "data_path": data}
+    params_json = _params_json_with_secrets(
+        set_use_battery=False, number_of_deferrable_loads=0, method_ts_round="first"
+    )
+    runtime = {
+        "time_zone": "UTC",
+        "optimization_time_step": 30,
+        "prediction_horizon": 10,
+        "first_time_step_effective_time": effective,
+        "pv_power_forecast": [0.0] * 10,
+        "load_power_forecast": [500.0] * 10,
+        "load_cost_forecast": [0.2] * 10,
+        "prod_price_forecast": [0.1] * 10,
+    }
+    now = datetime(2026, 2, 1, 12, 0, 30, tzinfo=UTC)
+    with time_machine.travel(now, tick=False):
+        idd = asyncio.run(
+            command_line.set_input_data_dict(
+                conf,
+                "profit",
+                params_json,
+                orjson.dumps(runtime).decode(),
+                "naive-mpc-optim",
+                logger,
+                get_data_from_file=True,
+            )
+        )
+        result = asyncio.run(command_line.naive_mpc_optim(idd, logger, save_data_to_file=False))
+    assert result["optim_status"].iloc[0] == "Optimal"
+    assert result["step_duration_seconds"].iloc[0] == pytest.approx(1740)
+    assert result["P_grid_pos"].iloc[0] == pytest.approx(500)
+
+    with time_machine.travel(now, tick=False) as clock:
+        # A solve that finishes after the effective instant is refused.
+        solve = idd["opt"].perform_naive_mpc_optim
+
+        def slow_solve(*args, **kwargs):
+            result = solve(*args, **kwargs)
+            clock.shift(60)
+            return result
+
+        idd["opt"].perform_naive_mpc_optim = slow_solve
+        with pytest.raises(utils.RuntimeParamError, match="passed before optimization"):
+            asyncio.run(command_line.naive_mpc_optim(idd, logger, save_data_to_file=False))
+
+    with time_machine.travel(now, tick=False) as clock:
+        # A plan that expires while its results file is being staged never replaces the
+        # previous plan.
+        results = utils.data_file_path(data, command_line.default_csv_filename)
+        previous = results.read_bytes()
+        to_csv = pd.DataFrame.to_csv
+
+        def slow_to_csv(self, *args, **kwargs):
+            written = to_csv(self, *args, **kwargs)
+            clock.shift(60)
+            return written
+
+        idd["opt"].perform_naive_mpc_optim = solve  # solves within the deadline again
+        with (
+            patch.object(pd.DataFrame, "to_csv", slow_to_csv),
+            pytest.raises(utils.RuntimeParamError, match="passed before optimization"),
+        ):
+            asyncio.run(command_line.naive_mpc_optim(idd, logger, save_data_to_file=False))
+        assert results.read_bytes() == previous
+        assert not list(data.glob(".*.tmp"))
+
+
+def test_shortened_plan_expiring_during_replace_retries_keeps_previous_results(tmp_path):
+    """On Windows a reader holding the results file makes the replace retry for a while:
+    the effective instant is enforced at every attempt, not only before staging."""
+    from types import SimpleNamespace
+
+    import time_machine
+
+    effective = datetime(2026, 2, 1, 12, 1, 0, tzinfo=UTC)
+    results = tmp_path / "opt_res_latest.csv"
+    results.write_text("previous plan")
+    frame = pd.DataFrame({"P_grid": [1.0]}, index=pd.Index(["t"], name="timestamp"))
+    real_replace = os.replace
+    attempts = []
+    with time_machine.travel(effective - pd.Timedelta(seconds=10), tick=False) as clock:
+
+        def busy_then_free(source, destination):
+            attempts.append(1)
+            if len(attempts) < 3:
+                raise PermissionError  # a reader still holds the destination
+            real_replace(source, destination)
+
+        def sleep(seconds):
+            clock.shift(seconds + 6)  # the retries outlast the deadline
+
+        with (
+            patch("emhass.atomic_file.sys", SimpleNamespace(platform="win32")),
+            patch("emhass.atomic_file.os.replace", busy_then_free),
+            patch("emhass.atomic_file.time.sleep", sleep),
+            pytest.raises(utils.RuntimeParamError, match="passed before optimization"),
+        ):
+            command_line._write_results(
+                {"emhass_conf": {"data_path": tmp_path}, "params": {}},
+                frame,
+                results.name,
+                effective.isoformat(),
+            )
+    assert results.read_text() == "previous plan"
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_shortened_plan_expiring_during_private_folder_replace_retries(tmp_path):
+    """The same holds for results written without following links (a private folder)."""
+    import time_machine
+
+    from emhass import state_files
+
+    class WindowsOs:  # state_files' view of os: Windows, otherwise the real module
+        name = "nt"
+
+        def __getattr__(self, attribute):
+            return getattr(os, attribute)
+
+    effective = datetime(2026, 2, 1, 12, 1, 0, tzinfo=UTC)
+    results = tmp_path / "opt_res_latest.csv"
+    results.write_text("previous plan")
+    frame = pd.DataFrame({"P_grid": [1.0]}, index=pd.Index(["t"], name="timestamp"))
+    attempts = []
+    with time_machine.travel(effective - pd.Timedelta(seconds=10), tick=False) as clock:
+
+        def busy(source, destination):
+            attempts.append(1)
+            raise PermissionError  # a reader holds the destination
+
+        def sleep(seconds):
+            clock.shift(seconds + 11)
+
+        windows_os = WindowsOs()
+        windows_os.replace = busy
+        with (
+            patch.object(state_files, "writes_without_following", return_value=True),
+            patch.object(state_files, "os", windows_os),
+            patch.object(state_files.time, "sleep", sleep),
+            pytest.raises(utils.RuntimeParamError, match="passed before optimization"),
+        ):
+            command_line._write_results(
+                {"emhass_conf": {"data_path": tmp_path}, "params": {}},
+                frame,
+                results.name,
+                effective.isoformat(),
+            )
+    assert len(attempts) == 1  # refused at the second attempt, before replacing
+    assert results.read_text() == "previous plan"
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX folder descriptors")
+def test_shortened_plan_expiring_during_outside_private_temp_write_keeps_previous_results(
+    tmp_path,
+):
+    """POSIX shared layout, outside the private folder: the clock passes the deadline while the
+    temporary file is written; the check, immediately before the rename, refuses the plan."""
+    import time_machine
+
+    from emhass import state_files
+
+    effective = datetime(2026, 2, 1, 12, 1, 0, tzinfo=UTC)
+    private = tmp_path / "private"
+    private.mkdir()
+    share = tmp_path / "share"
+    share.mkdir()
+    results = share / "opt_res_latest.csv"
+    results.write_text("previous plan")
+    frame = pd.DataFrame({"P_grid": [1.0]}, index=pd.Index(["t"], name="timestamp"))
+    real_write = os.write
+    with time_machine.travel(effective - pd.Timedelta(seconds=10), tick=False) as clock:
+
+        def slow_write(fd, data):
+            clock.shift(11)  # the clock passes the effective time while writing the file
+            return real_write(fd, data)
+
+        with (
+            patch.object(
+                state_files, "_private_folders", state_files._as_written_and_resolved(private)
+            ),
+            patch.object(state_files.os, "write", slow_write),
+            pytest.raises(utils.RuntimeParamError, match="passed before optimization"),
+        ):
+            command_line._write_results(
+                {"emhass_conf": {"data_path": share}, "params": {}},
+                frame,
+                results.name,
+                effective.isoformat(),
+            )
+    assert results.read_text() == "previous plan"
+    assert not list(share.glob(".*.tmp"))

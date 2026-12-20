@@ -52,7 +52,17 @@
     },
     "plan": {
       "type": ["array", "null"],
-      "items": {"type": "object"},
+      "items": {
+        "type": "object",
+        "properties": {
+          "step_duration_seconds": {"type": "number", "exclusiveMinimum": 0},
+          "step_effective_start": {"type": "string", "format": "date-time"}
+        },
+        "dependentRequired": {
+          "step_duration_seconds": ["step_effective_start"],
+          "step_effective_start": ["step_duration_seconds"]
+        }
+      },
       "description": "Per-timestep records, the same as /api/v1/plan's plan, with each record's optim_status. Returned whatever the status, so a caller can see what an infeasible what-if gave. Null when status is not-run."
     },
     "warnings": {
