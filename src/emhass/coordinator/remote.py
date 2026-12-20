@@ -1249,6 +1249,11 @@ class ParticipantService:
         self._sessions: OrderedDict[PlanWindow, _Session] = OrderedDict()
         self._lock = threading.Lock()
 
+    def _warn(self, what: str) -> None:
+        """A refusal the reply states, for the host's log: a type or a fixed text."""
+        if self._logger is not None:
+            self._logger.warning("participant_api: %s", what)
+
     def _failed(self, what: str, exc: BaseException) -> None:
         """Keep what a reply no longer carries: the error's type for the host's log, and
         where it was raised at DEBUG. Never its text, which can quote what a server sent."""
@@ -1423,6 +1428,7 @@ class ParticipantService:
             try:
                 record, new = self.log.begin(cid, [float(x) for x in plan], window.to_dict())
             except CommitNotRecorded as exc:  # never run: it would be lost to a restart
+                self._warn(f"the commit could not start ({exc})")
                 return _problem(409, "Conflict", f"the commit could not start ({exc})")
             if not new and (problem := _resend_problem(plan, record, window)) is not None:
                 return problem
@@ -1439,6 +1445,7 @@ class ParticipantService:
                 self.log.drop(cid)
                 if taken == "busy":
                     return _problem(429, "Too Many Requests", "a live optimization is running")
+                self._warn(f"the commit could not start ({release})")
                 return _problem(409, "Conflict", f"the commit could not start ({release})")
             try:
                 # again, now it holds the slot: waiting for it may have taken
@@ -1455,6 +1462,7 @@ class ParticipantService:
                 finally:
                     if release is not None:
                         release()
+                self._warn("the commit could not start (not recorded)")
                 return _problem(409, "Conflict", "the commit could not start (not recorded)")
             participant, commit = s.participant, self._commit
             takes_id = _takes_commit_id(commit)

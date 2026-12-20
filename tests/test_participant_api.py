@@ -481,6 +481,57 @@ def test_a_failed_commit_is_logged_by_type_with_its_frames_at_debug(tmp_path, ca
     assert _HOST_TEXT not in caplog.text
 
 
+def test_a_commit_that_could_not_start_is_logged_by_the_reason_its_reply_gives(tmp_path, caplog):
+    """Its reply carries a type or a fixed text, never a path: the host's log has the same."""
+    import logging
+
+    from emhass.coordinator.remote import CommitLog
+
+    logger = logging.getLogger("test_could_not_start")
+    cases = [
+        (
+            {"begin": lambda: ("unavailable", "PermissionError")},
+            "could not start (PermissionError)",
+        ),
+        (
+            {"log": CommitLog(path=tmp_path / "missing" / "commits.json")},
+            "could not start (its record could not be saved)",
+        ),
+    ]
+    for options, reason in cases:
+        service = _service(lambda p, a: ("accepted", ""), **options)
+        service._logger = logger
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger=logger.name):
+            status, seen = _answered(service)
+        assert status == 409
+        assert reason in seen
+        assert [r.getMessage() for r in caplog.records] == [f"participant_api: the commit {reason}"]
+        assert str(tmp_path) not in caplog.text
+
+
+def test_the_service_made_for_the_host_logs_a_failed_request_to_its_logger(data_path, caplog):
+    """make_service gives the service the host's logger: without it the type a reply no
+    longer carries would reach no log."""
+    import logging
+
+    logger = logging.getLogger("test_made_service")
+    params = _params(_conf(data_path), **GARAGE)
+
+    async def build(*args, **kwargs):
+        raise RuntimeError(_HOST_TEXT)
+
+    with mock.patch.object(participant_api, "build_session", build):
+        service = participant_api.make_service(_conf(data_path), params, "t", logger)
+        with caplog.at_level(logging.WARNING, logger=logger.name):
+            status, *_ = service.handle("GET", "/v1/describe", {"Authorization": "Bearer t"}, None)
+    assert status == 503
+    assert [r.getMessage() for r in caplog.records if r.name == logger.name] == [
+        "participant_api: a request failed (RuntimeError)"
+    ]
+    assert _HOST_TEXT not in caplog.text
+
+
 def test_a_slot_that_cannot_be_taken_says_what_failed_not_its_text():
     def begin():
         raise OSError(_HOST_TEXT)
