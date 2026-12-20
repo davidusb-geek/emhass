@@ -7,8 +7,8 @@ import unittest
 import numpy as np
 import orjson
 import pandas as pd
-from skforecast.recursive import ForecasterRecursive
 import pytest
+from skforecast.recursive import ForecasterRecursive
 from sklearn.neighbors import KNeighborsRegressor
 from sklearn.preprocessing import StandardScaler
 
@@ -523,6 +523,20 @@ class TestMLForecasterAsync(unittest.IsolatedAsyncioTestCase):
         mlf.forecaster = ForecasterRecursive(estimator=KNeighborsRegressor(), lags=48)
         mlf.forecaster.fit(y=mlf.data_train[mlf.var_model], exog=old_exog)
         del mlf.periodic_time_features
+        pred = await mlf.predict(data_last_window=self.data)
+        self.assertEqual(len(pred), 48)
+        self.assertFalse(pred.isna().any())
+
+    async def test_failed_fit_keeps_model_saved_with_integer_date_features_usable(self):
+        """A fit that fails before replacing the model leaves the old one able to predict."""
+        mlf = self._get_standard_mlf()
+        await self._fit_standard_mlf(mlf)
+        old_exog = utils.add_date_features(pd.DataFrame(index=mlf.data_train.index))
+        mlf.forecaster = ForecasterRecursive(estimator=KNeighborsRegressor(), lags=48)
+        mlf.forecaster.fit(y=mlf.data_train[mlf.var_model], exog=old_exog)
+        del mlf.periodic_time_features
+        with self.assertRaises(ValueError):
+            await mlf.fit(split_date_delta="not-a-duration")
         pred = await mlf.predict(data_last_window=self.data)
         self.assertEqual(len(pred), 48)
         self.assertFalse(pred.isna().any())

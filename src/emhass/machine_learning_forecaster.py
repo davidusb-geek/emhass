@@ -329,7 +329,6 @@ class MLForecaster:
             # Preparing the data: adding exogenous features
             self.data_exo = pd.DataFrame(index=self.data.index)
             self.data_exo = MLForecaster.add_time_features(self.data_exo)
-            self.periodic_time_features = True
             # Optional extra exogenous covariates (e.g. weather). They must be present as columns
             # in the training data, aligned to the load history. When weather_features is empty
             # this block is a no-op and the model is date-features-only (historical behaviour).
@@ -362,6 +361,9 @@ class MLForecaster:
             self.forecaster = ForecasterRecursive(
                 estimator=base_model, lags=self.num_lags, **scaling
             )
+            # Set together with the forecaster it describes: if the preparation above
+            # fails, a model saved with the integer date features is still in place.
+            self.periodic_time_features = True
 
             # Fit and time it
             self.logger.info("Training a " + self.sklearn_model + " model")
