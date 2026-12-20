@@ -82,6 +82,14 @@ Here are the guides for:
 - [📖 Usage](/docs/usage_guide.md)
 - [🤖 Home Assistant Automations](/docs/automations.md)
 
+## Video tutorial
+
+Prefer to watch? There is a video tutorial on setting up EMHASS: [watch it on YouTube](https://youtu.be/vUcSQza2PVk).
+
+<a href="https://youtu.be/vUcSQza2PVk">
+  <img src="https://img.youtube.com/vi/vUcSQza2PVk/mqdefault.jpg" alt="EMHASS setup video tutorial" width="320px">
+</a>
+
 ## Development
 
 Pull requests are very much accepted on this project. For development, you can find some instructions here [Development](/docs/develop.md).
