@@ -26,28 +26,32 @@
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;
+  --on-accent: #ffffff;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0b1120;
-    --surface: #111827;
-    --surface-2: #1e293b;
-    --border: #334155;
-    --border-soft: #1f2937;
-    --text: #f1f5f9;
-    --text-muted: #94a3b8;
-    --accent: #38bdf8;
-    --accent-hover: #0ea5e9;
-    --accent-soft: rgba(56, 189, 248, 0.16);
-    --teal: #2dd4bf;
-    --teal-soft: rgba(45, 212, 191, 0.16);
-    --success: #4ade80;
-    --success-soft: rgba(74, 222, 128, 0.15);
-    --warning: #fbbf24;
-    --warning-soft: rgba(251, 191, 36, 0.15);
-    --danger: #f87171;
-    --danger-soft: rgba(248, 113, 113, 0.15);
+    --bg: #050b1a;
+    --surface: #0a1530;
+    --surface-2: #0f1e3f;
+    --border: #1e3560;
+    --border-soft: #152a4e;
+    --text: #eaf1ff;
+    --text-muted: #8fa3c7;
+    --accent: #3b9cff;
+    --accent-hover: #6cb6ff;
+    --accent-soft: rgba(59, 156, 255, 0.16);
+    --on-accent: #04101f;
+    --teal: #2ee6a6;
+    --teal-soft: rgba(46, 230, 166, 0.16);
+    --success: #34e08a;
+    --success-soft: rgba(52, 224, 138, 0.15);
+    --warning: #ffc233;
+    --warning-soft: rgba(255, 194, 51, 0.15);
+    --danger: #ff6b7a;
+    --danger-soft: rgba(255, 107, 122, 0.15);
+    --glow: 0 0 0 1px rgba(59, 156, 255, 0.12), 0 8px 28px rgba(0, 0, 0, 0.5),
+      0 0 24px rgba(59, 156, 255, 0.08);
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
     --shadow-md: 0 6px 16px rgba(0, 0, 0, 0.45);
   }
@@ -346,7 +350,7 @@ code {
 .config-tab-btn.active {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 
 .tab-count:empty {
@@ -413,19 +417,19 @@ button.tool-btn:active {
 button.primary-action {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 
 button.primary-action:hover {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 
 button.accent-action {
   background: var(--teal);
   border-color: var(--teal);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 
 button.accent-action:hover {
@@ -1345,5 +1349,113 @@ table.mystyle tbody tr:nth-child(even) td:first-child {
   .sys-badge {
     font-size: 0.73rem;
     padding: 0.2rem 0.5rem;
+  }
+}
+
+/* ==========================================================================
+   Dark theme "control room" look: glowing cards, neon accents.
+   Colours come from the dark variables above; this block only adds the effects.
+   ========================================================================== */
+
+@media (prefers-color-scheme: dark) {
+  body {
+    background: radial-gradient(1200px 600px at 15% -10%, rgba(59, 156, 255, 0.13), transparent 60%),
+      radial-gradient(900px 500px at 100% 0%, rgba(46, 230, 166, 0.07), transparent 55%), var(--bg);
+    background-attachment: fixed;
+  }
+
+  .app-header {
+    background: linear-gradient(180deg, rgba(15, 30, 63, 0.92), rgba(10, 21, 48, 0.92));
+    border-bottom-color: var(--border);
+    box-shadow: 0 1px 0 rgba(59, 156, 255, 0.18), 0 10px 30px rgba(0, 0, 0, 0.4);
+    backdrop-filter: blur(8px);
+  }
+
+  .app-title {
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+  }
+
+  .card,
+  .section-card {
+    background: linear-gradient(180deg, rgba(15, 30, 63, 0.55), var(--surface) 38%);
+    border-color: var(--border);
+    box-shadow: var(--glow);
+    border-radius: var(--radius-lg);
+  }
+
+  .badge {
+    background: rgba(15, 30, 63, 0.8);
+    border-color: var(--border);
+  }
+
+  .version-badge,
+  .status-badge.status-ok,
+  .status-badge.status-warn,
+  .status-badge.status-error {
+    border: 1px solid currentColor;
+  }
+
+  .top-links .icon,
+  .icon-btn,
+  button.action-btn,
+  button.tool-btn {
+    background: rgba(15, 30, 63, 0.8);
+    border-color: var(--border);
+  }
+
+  .icon-btn:hover,
+  .top-links .icon:hover,
+  button.action-btn:hover,
+  button.tool-btn:hover {
+    box-shadow: 0 0 14px rgba(59, 156, 255, 0.35);
+  }
+
+  button.primary-action {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+
+  button.accent-action {
+    background: var(--teal);
+    border-color: var(--teal);
+  }
+
+  button.primary-action,
+  button.accent-action,
+  .action-tab-btn.active,
+  .results-tab-btn.active,
+  .config-tab-btn.active {
+    box-shadow: 0 0 18px rgba(59, 156, 255, 0.45);
+  }
+
+  button.accent-action {
+    box-shadow: 0 0 18px rgba(46, 230, 166, 0.4);
+  }
+
+  .action-tab-btn.active .tab-count,
+  .results-tab-btn.active .tab-count,
+  .config-tab-btn.active .tab-count {
+    background: rgba(4, 16, 31, 0.25);
+  }
+
+  /* Plotly paints its paper white; transparent lets the card show through the invert filter. */
+  svg.main-svg {
+    background: transparent !important;
+    /* Same invert as above, plus saturation and brightness so traces read as neon on navy. */
+    filter: invert(0.9) hue-rotate(180deg) saturate(1.6) brightness(1.12);
+  }
+
+  .js-plotly-plot .plotly .modebar,
+  .js-plotly-plot .plotly .modebar-group {
+    background-color: transparent !important;
+  }
+
+  .table_div[data-plot-key^="figure_"] {
+    padding: 0.4rem 0.75rem 0.25rem;
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-md);
+    background: linear-gradient(180deg, rgba(15, 30, 63, 0.45), rgba(10, 21, 48, 0.2));
+    box-shadow: inset 0 1px 0 rgba(59, 156, 255, 0.14);
   }
 }
