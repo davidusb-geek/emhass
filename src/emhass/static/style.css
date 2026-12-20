@@ -1404,6 +1404,17 @@ table.mystyle tbody tr:nth-child(even) td:first-child {
     border-color: var(--border);
   }
 
+  /* Keep the destructive outline style when combined with .action-btn. */
+  button.danger-outline {
+    background: transparent;
+    border-color: var(--danger);
+  }
+
+  button.danger-outline:hover {
+    background: var(--danger-soft);
+    box-shadow: 0 0 14px rgba(255, 107, 122, 0.35);
+  }
+
   .icon-btn:hover,
   .top-links .icon:hover,
   button.action-btn:hover,
@@ -1452,7 +1463,8 @@ table.mystyle tbody tr:nth-child(even) td:first-child {
   }
 
   .table_div[data-plot-key^="figure_"] {
-    padding: 0.4rem 0.75rem 0.25rem;
+    /* No horizontal padding: the chart resize helper measures wrapper.clientWidth. */
+    padding: 0.4rem 0 0.25rem;
     border: 1px solid var(--border-soft);
     border-radius: var(--radius-md);
     background: linear-gradient(180deg, rgba(15, 30, 63, 0.45), rgba(10, 21, 48, 0.2));
