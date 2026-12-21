@@ -376,7 +376,8 @@ function priceMethodPatch(answers, config) {
     if (answers.feed_in_from_sensor === true) {
       patch.production_price_forecast_method = "sensor";
       patch.production_price_forecast_sensor = sensor;
-    } else if (config.production_price_forecast_method === "sensor") {
+    } else {
+      // The fixed sell price asked for in the prices step is only used with the constant method
       patch.production_price_forecast_method = "constant";
     }
     return patch;

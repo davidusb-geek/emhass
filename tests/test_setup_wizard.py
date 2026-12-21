@@ -151,7 +151,11 @@ def test_dynamic_contract_with_a_fixed_sell_price_still_asks_for_it():
     ]
     patch = _run(f"w.buildConfigPatch({answers}, config)")
     assert patch["load_cost_forecast_method"] == "sensor"
-    assert "production_price_forecast_method" not in patch
+    # the fixed sell price only counts with the constant method, whatever the saved one is
+    assert patch["production_price_forecast_method"] == "constant"
+    csv_config = "{...config, production_price_forecast_method: 'csv'}"
+    csv_patch = _run(f"w.buildConfigPatch({answers}, {csv_config})")
+    assert csv_patch["production_price_forecast_method"] == "constant"
     assert "photovoltaic_production_sell_price" in patch
     assert "load_peak_hours_cost" not in patch
 
