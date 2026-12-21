@@ -2838,6 +2838,8 @@ _PRICE_SENSORS = (
 
 _PRICE_START_KEYS = ("start", "start_date", "startsAt", "start_time", "from", "datetime")
 _PRICE_VALUE_KEYS = ("value", "price", "electricity_price", "total", "price_per_kwh")
+# A price above this is not currency per kWh (Zonneplan lists 1e-7 euro)
+_PRICE_PLAUSIBLE_MAX = 1000
 
 
 def _price_series(attributes: dict, names: list) -> dict:
@@ -2854,19 +2856,22 @@ def _price_series(attributes: dict, names: list) -> dict:
                 if not isinstance(entry, dict):
                     continue
                 start = next((entry[k] for k in _PRICE_START_KEYS if k in entry), None)
-                value = next((entry[k] for k in _PRICE_VALUE_KEYS if k in entry), None)
-                if start is not None and value is not None:
-                    prices[start] = value
+                price_key = next((k for k in _PRICE_VALUE_KEYS if k in entry), None)
+                # an explicit null price is kept: the validity check then stops the run
+                if start is not None and price_key is not None:
+                    prices[start] = entry[price_key]
         if prices:
             return prices
     return {}
 
 
-def _scale_to_state(prices: dict, state) -> dict:
+def _scale_to_state(prices: dict, state) -> dict | None:
     """Rescale prices that are a power of ten off the sensor's own state.
 
     The sensor state is the price of the current slot, so the slot of the list that covers now must
-    equal it. Zonneplan lists its prices in 1e-7 euro; anything else is left as it is.
+    equal it. Zonneplan lists its prices in 1e-7 euro. When the state cannot tell the scale (a
+    zero price now, an unavailable sensor) the prices are kept only if they are plausible per-kWh
+    prices; otherwise None, so that the run stops instead of using raw values.
     """
     try:
         times = pd.to_datetime(list(prices), format="ISO8601", utc=True)
@@ -2874,11 +2879,13 @@ def _scale_to_state(prices: dict, state) -> dict:
         current = max((t, v) for t, v in zip(times, prices.values(), strict=True) if t <= now)[1]
         exponent = math.log10(abs(float(state) / current))
     except (ValueError, TypeError, ZeroDivisionError):
-        return prices
-    power = round(exponent)
-    if power == 0 or abs(exponent - power) > 0.05:
-        return prices
-    return {start: round(value * 10.0**power, 10) for start, value in prices.items()}
+        exponent = None
+    power = None if exponent is None else round(exponent)
+    if power is not None and abs(exponent - power) <= 0.05:
+        return {start: round(value * 10.0**power, 10) for start, value in prices.items()}
+    if max(abs(value) for value in prices.values()) > _PRICE_PLAUSIBLE_MAX:
+        return None
+    return prices
 
 
 async def _apply_sensor_prices(ctx: SetupContext) -> bool:
@@ -2909,8 +2916,14 @@ async def _apply_sensor_prices(ctx: SetupContext) -> bool:
                 "with a start time and a price"
             )
             return False
+        prices = _scale_to_state(prices, live.get("state"))
+        if prices is None:
+            ctx.logger.error(
+                f"The scale of the prices of {entity_id} cannot be told from its state "
+                f"{live.get('state')!r}, and they are not plausible prices per kWh"
+            )
+            return False
         try:
-            prices = _scale_to_state(prices, live.get("state"))
             fcst.params["passed_data"][key] = utils._align_runtime_forecast_mapping(
                 prices,
                 fcst.forecast_dates,

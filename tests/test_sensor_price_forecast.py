@@ -37,6 +37,10 @@ def _entry(hour, value):
     return {"start": f"2026-01-01T{hour:02d}:00:00+01:00", "value": value}
 
 
+def _zonneplan(hour, price):
+    return {"start_date": f"2026-01-01T{hour:02d}:00:00+01:00", "electricity_price": price}
+
+
 class TestSensorPrices(unittest.IsolatedAsyncioTestCase):
     async def test_sensor_prices_become_the_list_path(self):
         ctx = _ctx(
@@ -56,6 +60,19 @@ class TestSensorPrices(unittest.IsolatedAsyncioTestCase):
         ctx = _ctx({"forecast": forecast, "unit_of_measurement": "EUR/kWh"}, state="3.0")
         self.assertTrue(await _apply_sensor_prices(ctx))
         self.assertEqual(ctx.fcst.params["passed_data"]["load_cost_forecast"], [1.0, 1.0, 2.0, 3.0])
+
+    async def test_an_explicit_null_price_stops_the_run(self):
+        ctx = _ctx({"raw_today": [_entry(0, 0.2), _entry(1, None), _entry(2, 0.4)]})
+        self.assertFalse(await _apply_sensor_prices(ctx))
+
+    async def test_zero_price_now_keeps_plausible_prices_but_refuses_unscaled_ones(self):
+        # Nordpool at a zero price: nothing to rescale, the prices are plausible per kWh
+        ctx = _ctx({"raw_today": [_entry(0, 0.2), _entry(1, 0.0)]}, state="0.0")
+        self.assertTrue(await _apply_sensor_prices(ctx))
+        self.assertEqual(ctx.fcst.params["passed_data"]["load_cost_forecast"], [0.2, 0.0, 0.0, 0.0])
+        # Zonneplan at a zero price: the scale cannot be told and 3000000 is not a price
+        zero = {"forecast": [_zonneplan(0, 3 * 10**6), _zonneplan(1, 0)]}
+        self.assertFalse(await _apply_sensor_prices(_ctx(zero, state="0.0")))
 
     async def test_other_methods_are_untouched(self):
         ctx = _ctx(None, load="hp_hc_periods")
