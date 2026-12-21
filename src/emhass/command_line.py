@@ -3816,7 +3816,7 @@ async def forecast_calibration(input_data_dict: dict, logger: logging.Logger) ->
     """Compute an on-demand load forecast calibration report from HA history.
 
     Retrieves the load history, then compares the built-in load forecast methods
-    (naive, typical, mlforecaster) against the realised load over held-out
+    (naive, week_mean, typical, mlforecaster) against the realised load over held-out
     test/val windows. Reporting only: no model or artifact is saved and no
     optimization is affected.
 

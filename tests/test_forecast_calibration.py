@@ -44,12 +44,12 @@ def run(coro):
 
 def test_calibration_capability_red_proof():
     """RED contract proof: on base master the module is absent, so this fails on a
-    behavioural assertion; on this branch the report has all three method rows."""
+    behavioural assertion; on this branch the report has all four method rows."""
     assert fc is not None, "forecast_calibration capability is missing"
     load = build_load(days=80)
     res = run(fc.compute_forecast_calibration(load, FREQ, EMHASS_CONF, logger))
     assert "error" not in res
-    assert set(res["table"]["method"]) == {"naive", "typical", "mlforecaster"}
+    assert set(res["table"]["method"]) == {"naive", "week_mean", "typical", "mlforecaster"}
 
 
 class TestComputeForecastMetrics(unittest.TestCase):
@@ -94,7 +94,7 @@ class TestComputeForecastMetrics(unittest.TestCase):
 @unittest.skipIf(fc is None, "forecast_calibration module not present (base branch)")
 class TestForecastCalibration(unittest.TestCase):
     def test_report_has_all_methods_and_val_metrics(self):
-        """RED contract: report has naive+typical+mlforecaster rows with a val MAE."""
+        """RED contract: report has naive+week_mean+typical+mlforecaster rows with a val MAE."""
         load = build_load(days=80)
         res = run(
             fc.compute_forecast_calibration(
@@ -103,8 +103,8 @@ class TestForecastCalibration(unittest.TestCase):
         )
         self.assertNotIn("error", res)
         table = res["table"]
-        self.assertEqual(set(table["method"]), {"naive", "typical", "mlforecaster"})
-        for method in ("naive", "typical", "mlforecaster"):
+        self.assertEqual(set(table["method"]), {"naive", "week_mean", "typical", "mlforecaster"})
+        for method in ("naive", "week_mean", "typical", "mlforecaster"):
             val_mae = table.loc[table["method"] == method, "val_mae"].iloc[0]
             self.assertNotEqual(val_mae, "N/A", f"{method} produced no val MAE")
 
@@ -113,6 +113,7 @@ class TestForecastCalibration(unittest.TestCase):
         res = run(fc.compute_forecast_calibration(load, FREQ, EMHASS_CONF, logger))
         table = res["table"].set_index("method")
         self.assertEqual(table.loc["naive", "train_mae"], "N/A")
+        self.assertEqual(table.loc["week_mean", "train_mae"], "N/A")
         self.assertEqual(table.loc["typical", "train_mae"], "N/A")
         # mlforecaster has an in-sample train metric
         self.assertNotEqual(table.loc["mlforecaster", "train_mae"], "N/A")
@@ -133,7 +134,11 @@ class TestForecastCalibration(unittest.TestCase):
         day_list = sorted({ts.normalize() for ts in load.index})
         target_day = day_list[-1]
         day_mask = load.index.normalize() == pd.Timestamp(target_day)
-        for predict_day in (fc._naive_predict_day, fc._typical_predict_day):
+        for predict_day in (
+            fc._naive_predict_day,
+            fc._week_mean_predict_day,
+            fc._typical_predict_day,
+        ):
             p1 = fc._walk_forward(load, predict_day, [target_day])["pred"]
             spiked = load.copy()
             spiked.loc[day_mask] = spiked.loc[day_mask] * 5 + 10000
@@ -154,6 +159,28 @@ class TestForecastCalibration(unittest.TestCase):
         expected = history_before.iloc[-len(target_dates) :].to_numpy()
         got = fc._naive_predict_day(history_before, target_dates).to_numpy()
         np.testing.assert_allclose(got, expected)
+
+    def test_week_mean_is_the_mean_of_the_seven_days_before(self):
+        """week_mean walk-forward on a full day == the mean of the seven days before it."""
+        load = build_load(days=80)
+        day_list = sorted({ts.normalize() for ts in load.index})
+        target_dates = load.index[load.index.normalize() == pd.Timestamp(day_list[-1])]
+        history_before = load.loc[load.index < target_dates[0]]
+        expected = history_before.iloc[-7 * STEPS_PER_DAY :].to_numpy().reshape(7, -1).mean(axis=0)
+        got = fc._week_mean_predict_day(history_before, target_dates).to_numpy()
+        np.testing.assert_allclose(got, expected)
+
+    def test_week_mean_beats_naive_on_a_noisy_daily_load(self):
+        """Averaging seven days removes most of the day-to-day noise that naive copies."""
+        load = build_load(days=80)
+        res = run(
+            fc.compute_forecast_calibration(
+                load, FREQ, EMHASS_CONF, logger, methods=["naive", "week_mean"]
+            )
+        )
+        table = res["table"].set_index("method")
+        self.assertLess(table.loc["week_mean", "val_mae"], table.loc["naive", "val_mae"])
+        self.assertGreater(table.loc["week_mean", "val_skill"], 0.0)
 
     def test_insufficient_history_returns_error(self):
         load = build_load(days=20)  # below CALIBRATION_MIN_DAYS

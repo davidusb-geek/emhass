@@ -4,7 +4,7 @@
 On-demand forecast calibration for the load forecast methods.
 
 This module computes an accuracy report that compares the built-in load
-forecast methods (``naive``, ``typical`` and ``mlforecaster``) against the
+forecast methods (``naive``, ``week_mean``, ``typical`` and ``mlforecaster``) against the
 realised load, using only the history retrieved from Home Assistant. It is a
 reporting tool with no side effects on any optimization: it lets a user see
 which load forecaster tracks their own consumption best.
@@ -14,8 +14,8 @@ The realised history is split chronologically into three windows
 ``test`` and ``val`` windows with a day-ahead walk-forward: to predict a given
 day a method may only see history strictly before that day, which is what keeps
 the numbers honest (no look-ahead). ``mlforecaster`` is additionally scored
-in-sample on the ``train`` window; ``naive`` and ``typical`` have no fit step so
-their ``train`` cell is reported as ``N/A``.
+in-sample on the ``train`` window; ``naive``, ``week_mean`` and ``typical`` have no
+fit step so their ``train`` cell is reported as ``N/A``.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ CALIBRATION_DEFAULT_DAYS = 90
 CALIBRATION_VAL_DAYS = 14
 CALIBRATION_TEST_DAYS = 14
 
-DEFAULT_METHODS = ["naive", "typical", "mlforecaster"]
+DEFAULT_METHODS = ["naive", "week_mean", "typical", "mlforecaster"]
 _NA = "N/A"
 
 
@@ -95,6 +95,15 @@ def _naive_predict_day(history_before: pd.Series, target_dates: pd.DatetimeIndex
     if len(history_before) < len(target_dates):
         return pd.Series(np.nan, index=target_dates)
     return Forecast.get_naive_load_forecast(history_before, target_dates)
+
+
+def _week_mean_predict_day(history_before: pd.Series, target_dates: pd.DatetimeIndex) -> pd.Series:
+    """Mean of the same time of day over the last 7 days, with the production rule."""
+    if len(history_before) < len(target_dates):
+        return pd.Series(np.nan, index=target_dates)
+    return Forecast.get_naive_load_forecast(
+        history_before, target_dates, n_days=Forecast.WEEK_MEAN_DAYS
+    )
 
 
 def _typical_predict_day(history_before: pd.Series, target_dates: pd.DatetimeIndex) -> pd.Series:
@@ -229,7 +238,7 @@ async def compute_forecast_calibration(
 
     :param load: The realised load history (tz-aware DatetimeIndex at ``freq``).
     :param freq: The time step of the history.
-    :param methods: Subset of {naive, typical, mlforecaster}; default all three.
+    :param methods: Subset of {naive, week_mean, typical, mlforecaster}; default all four.
     :param var_model: The load column name (only a fallback for direct callers;
         the endpoint always passes the configured load sensor).
     :return: dict with keys ``table`` (metrics DataFrame), ``plot`` (val-window
@@ -256,6 +265,8 @@ async def compute_forecast_calibration(
     predictors = {}
     if "naive" in methods:
         predictors["naive"] = _naive_predict_day
+    if "week_mean" in methods:
+        predictors["week_mean"] = _week_mean_predict_day
     if "typical" in methods:
         predictors["typical"] = _typical_predict_day
     if "mlforecaster" in methods:
@@ -309,8 +320,8 @@ async def compute_forecast_calibration(
         "same-weekday history so it may cover fewer days than the other methods on "
         "a short window (compare the n columns). The skill score compares each "
         "method against naive on the days they both cover. The train column is "
-        "in-sample for mlforecaster and not applicable (no fit step) for naive and "
-        "typical. Mlforecaster is fit fresh with a LinearRegression baseline."
+        "in-sample for mlforecaster and not applicable (no fit step) for naive, "
+        "week_mean and typical. Mlforecaster is fit fresh with a LinearRegression baseline."
     )
     return {
         "table": table,

@@ -6429,6 +6429,143 @@ class TestNaiveLoadForecast(unittest.IsolatedAsyncioTestCase):
             yhat[wanted].to_numpy(), 10000.0 * 28 + self._daily_profile(forecast_dates[wanted])
         )
 
+    # --- Mean of several days (the week_mean method) -----------------------------------
+
+    def _tagged_history(self, tz, start, end, freq):
+        """The daily profile plus 10000 x the day of the month, to tell the days apart."""
+        history = self._history(tz, start, end, freq)
+        return history + 10000.0 * history.index.day.to_numpy()
+
+    def test_week_mean_is_the_mean_of_the_last_seven_days(self):
+        import pytz
+
+        tz = pytz.timezone("Europe/Tallinn")
+        freq = pd.Timedelta("15min")
+        # The history ends on the 21st at 13:45. Times of day up to 13:45 are known
+        # for the 15th to the 21st (mean 18), later ones for the 14th to the 20th
+        # (mean 17), whatever the horizon.
+        history = self._tagged_history(tz, "2026-09-10", "2026-09-21 13:45", freq)
+        for horizon in (10, 96, 151):
+            forecast_dates = pd.date_range(history.index[-1] + freq, periods=horizon, freq=freq)
+            yhat = Forecast.get_naive_load_forecast(history, forecast_dates, freq / 2, n_days=7)
+            mean_day = np.where(forecast_dates.hour >= 14, 17.0, 18.0)
+            np.testing.assert_allclose(
+                yhat.to_numpy(), 10000.0 * mean_day + self._daily_profile(forecast_dates)
+            )
+            self.assertTrue(yhat.index.equals(forecast_dates))
+
+    def test_week_mean_matches_skforecast_equivalent_date(self):
+        # On a regular history with no gap and no DST change, and a forecast that
+        # starts right after it, this is skforecast's ForecasterEquivalentDate.
+        import pytz
+        from skforecast.recursive import ForecasterEquivalentDate
+
+        tz = pytz.timezone("Europe/Tallinn")
+        rng = np.random.default_rng(7)
+        for step in ("15min", "30min"):
+            freq = pd.Timedelta(step)
+            index = pd.date_range("2026-09-01", "2026-09-12 13:45", freq=freq, tz=tz)
+            history = pd.Series(rng.uniform(200, 3000, len(index)), index=index, name="load")
+            steps_per_day = int(pd.Timedelta(days=1) / freq)
+            forecast_dates = pd.date_range(index[-1] + freq, periods=steps_per_day, freq=freq)
+            forecaster = ForecasterEquivalentDate(
+                offset=steps_per_day, n_offsets=7, agg_func=np.mean
+            )
+            forecaster.fit(y=history)
+            expected = forecaster.predict(steps=steps_per_day)
+            yhat = Forecast.get_naive_load_forecast(history, forecast_dates, freq / 2, n_days=7)
+            self.assertTrue(expected.index.equals(forecast_dates))
+            np.testing.assert_allclose(yhat.to_numpy(), expected.to_numpy())
+
+    def test_week_mean_gap_uses_one_more_day(self):
+        import pytz
+
+        tz = pytz.timezone("Europe/Tallinn")
+        freq = pd.Timedelta("15min")
+        history = self._tagged_history(tz, "2026-09-10", "2026-09-21 23:45", freq)
+        forecast_dates = pd.date_range(history.index[-1] + freq, periods=96, freq=freq)
+        # One slot is missing three days back, another one is NaN yesterday.
+        history = history.drop(forecast_dates[3] - pd.Timedelta(days=3))
+        history.loc[forecast_dates[50] - pd.Timedelta(days=1)] = np.nan
+        yhat = Forecast.get_naive_load_forecast(history, forecast_dates, freq / 2, n_days=7)
+        # Days 15 to 21 (mean 18); the two slots use day 14 for the missing one.
+        mean_day = np.full(96, 18.0)
+        mean_day[3] = (14 + 15 + 16 + 17 + 18 + 20 + 21) / 7
+        mean_day[50] = (14 + 15 + 16 + 17 + 18 + 19 + 20) / 7
+        np.testing.assert_allclose(
+            yhat.to_numpy(), 10000.0 * mean_day + self._daily_profile(forecast_dates)
+        )
+
+    def test_week_mean_short_history_uses_the_days_there_are(self):
+        import pytz
+
+        tz = pytz.timezone("Europe/Tallinn")
+        freq = pd.Timedelta("15min")
+        history = self._tagged_history(tz, "2026-09-19", "2026-09-21 23:45", freq)
+        forecast_dates = pd.date_range(history.index[-1] + freq, periods=96, freq=freq)
+        with self.assertNoLogs(logger, level="WARNING"):
+            yhat = Forecast.get_naive_load_forecast(
+                history, forecast_dates, freq / 2, logger=logger, n_days=7
+            )
+        np.testing.assert_allclose(
+            yhat.to_numpy(), 10000.0 * 20 + self._daily_profile(forecast_dates)
+        )
+
+    def test_week_mean_dst_keeps_wall_clock(self):
+        # Europe/Tallinn: summer time ends on 2026-10-25 and starts on 2026-03-29.
+        # During the week after either change the seven days are on both sides of
+        # it, and a load that repeats every day is still forecast exactly.
+        import pytz
+
+        tz = pytz.timezone("Europe/Tallinn")
+        freq = pd.Timedelta("15min")
+        for start, lasts in (
+            ("2026-10-14", ("2026-10-24 11:45", "2026-10-25 23:45", "2026-10-28 11:45")),
+            ("2026-03-18", ("2026-03-28 11:45", "2026-03-29 23:45", "2026-04-01 11:45")),
+        ):
+            for last in lasts:
+                history = self._history(tz, start, last, freq)
+                forecast_dates = pd.date_range(history.index[-1] + freq, periods=151, freq=freq)
+                yhat = Forecast.get_naive_load_forecast(history, forecast_dates, freq / 2, n_days=7)
+                np.testing.assert_allclose(yhat.to_numpy(), self._daily_profile(forecast_dates))
+
+    async def test_get_load_forecast_week_mean(self):
+        # End to end through get_load_forecast: 8 days of history are asked for,
+        # whatever delta_forecast_daily is, and the forecast is the mean of 7.
+        params = await TestForecast.get_test_params()
+        params_json = orjson.dumps(params).decode("utf-8")
+        retrieve_hass_conf, optim_conf, plant_conf = utils.get_yaml_parse(params_json, logger)
+        fcst = Forecast(
+            retrieve_hass_conf,
+            optim_conf,
+            plant_conf,
+            params_json,
+            emhass_conf,
+            logger,
+            get_data_from_file=True,
+        )
+        freq = fcst.freq
+        steps_per_day = int(pd.Timedelta(days=1) / freq)
+        index = pd.date_range(
+            end=fcst.forecast_dates[0] - freq, periods=9 * steps_per_day, freq=freq
+        )
+        rng = np.random.default_rng(3)
+        history = pd.DataFrame({fcst.var_load_new: rng.uniform(200, 3000, len(index))}, index=index)
+        fcst.forecast_dates = pd.date_range(index[-1] + freq, periods=steps_per_day, freq=freq)
+        prepare = unittest.mock.AsyncMock(return_value=history)
+        with unittest.mock.patch.object(fcst, "_prepare_hass_load_data", prepare):
+            p_load = await fcst.get_load_forecast(days_min_load_forecast=1, method="week_mean")
+        prepare.assert_awaited_once_with(8, "week_mean")
+        expected = np.mean(
+            [
+                history.iloc[:, 0].reindex(fcst.forecast_dates - pd.Timedelta(days=k)).to_numpy()
+                for k in range(1, 8)
+            ],
+            axis=0,
+        )
+        np.testing.assert_allclose(p_load.to_numpy(), expected)
+        self.assertTrue(p_load.index.equals(fcst.forecast_dates))
+
     async def test_get_load_forecast_naive_alignment(self):
         # End to end through get_load_forecast with the test history file.
         params = await TestForecast.get_test_params()

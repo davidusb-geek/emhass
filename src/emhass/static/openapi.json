@@ -1211,12 +1211,13 @@
             "enum": [
               "typical",
               "naive",
+              "week_mean",
               "mlforecaster",
               "csv"
             ],
             "default": "typical",
             "title": "Load forecast method",
-            "description": "The load forecast method that will be used. The options are ‘csv’ to load a CSV file or ‘naive’ for a simple 1-day persistence model."
+            "description": "The load forecast method that will be used. The options are ‘csv’ to load a CSV file, ‘naive’ for a simple 1-day persistence model or ‘week_mean’ for the mean of the last 7 days at the same time of day."
           },
           "mlforecaster_weather_features": {
             "type": "array",
