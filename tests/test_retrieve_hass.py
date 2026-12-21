@@ -1947,6 +1947,9 @@ class TestRetrieveHass(unittest.IsolatedAsyncioTestCase):
     # -- #1360: websocket statistics gaps for battery identification ----------------
 
     _WS_A, _WS_B = "sensor.ws_power_a", "sensor.ws_power_b"
+    # The fake statistics are one day of 2024-01-01; the clock is pinned just after it, so
+    # the reply-size check of the last 30-day span does not depend on the date of the run.
+    _WS_NOW = datetime.datetime(2024, 1, 2, 0, 30, tzinfo=datetime.UTC)
 
     def _ws_gap_stats(self):
         """
@@ -2015,6 +2018,7 @@ class TestRetrieveHass(unittest.IsolatedAsyncioTestCase):
         self.rh.use_websocket = True
         try:
             with (
+                time_machine.travel(self._WS_NOW, tick=False),
                 patch(
                     "emhass.retrieve_hass.get_websocket_client",
                     new=AsyncMock(return_value=client),
@@ -2167,6 +2171,7 @@ class TestRetrieveHass(unittest.IsolatedAsyncioTestCase):
         client = MagicMock()
         client.get_statistics = AsyncMock(return_value=stats)
         with (
+            time_machine.travel(self._WS_NOW, tick=False),
             patch("emhass.retrieve_hass.get_websocket_client", new=AsyncMock(return_value=client)),
             patch.object(
                 RetrieveHass, "_get_data_rest_api", new=AsyncMock(return_value=False)
