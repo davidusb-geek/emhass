@@ -262,7 +262,7 @@ function optimizationHints(lines) {
 // The text of the connection banner on the first step, from the /ha-status answer
 // (null when the answer could not be read at all).
 function haStatusMessage(status) {
-  const state = status && status.state;
+  const state = status?.state;
   if (state === "connected") {
     const parts = ["Home Assistant is reachable."];
     if (status.time_zone) parts.push(`Time zone: ${status.time_zone}.`);
@@ -405,12 +405,8 @@ function changedRows(config, patch) {
     .map((key) => {
       const field = fieldByKey(key);
       const unit = field.unit && field.type === "number" ? ` ${field.unit}` : "";
-      const shown = (value) =>
-        field.type === "bool"
-          ? value
-            ? "Yes"
-            : "No"
-          : `${toAnswer(field, value)}${unit}`;
+      const yesNo = (value) => (value ? "Yes" : "No");
+      const shown = (value) => (field.type === "bool" ? yesNo(value) : `${toAnswer(field, value)}${unit}`);
       return { label: field.label, before: shown(config[key]), after: shown(patch[key]) };
     });
   return [...others, ...rows];
@@ -477,6 +473,7 @@ async function readProblem(response) {
     const body = await response.json();
     return Array.isArray(body) ? body.join(" ") : String(body);
   } catch (_) {
+    // the reply was not JSON: say what the status was
     return `The server answered with status ${response.status}.`;
   }
 }
@@ -507,6 +504,7 @@ if (typeof document !== "undefined") {
         await navigator.clipboard.writeText(text);
         status.textContent = "Copied.";
       } catch (_) {
+        // no clipboard access: select the text so Ctrl+C works
         const range = document.createRange();
         range.selectNodeContents(code);
         const selection = window.getSelection();
@@ -524,7 +522,7 @@ if (typeof document !== "undefined") {
   function showAlert(messages, kind) {
     const box = alertBox();
     box.className = `alert wizard-alert wizard-alert-${kind}`;
-    box.replaceChildren(...[].concat(messages).map((message) => el("p", { text: message })));
+    box.replaceChildren(...[messages].flat().map((message) => el("p", { text: message })));
     box.style.display = messages.length ? "block" : "none";
   }
 
@@ -581,7 +579,7 @@ if (typeof document !== "undefined") {
     const unitWarning = el("p", { class: "wizard-warning", role: "status" });
     const checkUnit = (list) => {
       const chosen = list.find((entity) => entity.entity_id === state.answers[field.key]);
-      unitWarning.textContent = chosen && chosen.unit === "kW" ? KW_WARNING : "";
+      unitWarning.textContent = chosen?.unit === "kW" ? KW_WARNING : "";
       unitWarning.style.display = unitWarning.textContent ? "block" : "none";
     };
     const show = (control, ...extra) => {
@@ -706,7 +704,7 @@ if (typeof document !== "undefined") {
       if (field.min !== undefined) input.min = String(field.min);
       if (field.max !== undefined) input.max = String(field.max);
       input.value = value ?? "";
-      input.addEventListener("input", onChange((t) => (t.value === "" ? NaN : Number(t.value))));
+      input.addEventListener("input", onChange((t) => (t.value === "" ? Number.NaN : Number(t.value))));
     } else if (field.entity) {
       input = entityPicker(field, id, helpId);
     } else {
@@ -718,9 +716,10 @@ if (typeof document !== "undefined") {
     const label = el("label", { for: id, text: field.label });
     const tip = field.tip ? tipButton(field, id) : null;
     const labelRow = tip ? el("div", { class: "wizard-label-row" }, [label, tip]) : label;
+    const boolChildren = [input, tip ? labelRow : label];
     const row =
       field.type === "bool"
-        ? el("div", { class: "wizard-field wizard-field-bool" }, tip ? [input, labelRow] : [input, label])
+        ? el("div", { class: "wizard-field wizard-field-bool" }, boolChildren)
         : el("div", { class: "wizard-field" }, [labelRow, el("div", { class: "wizard-control" }, unit ? [input, unit] : [input])]);
     if (field.help) {
       if (!field.entity) input.setAttribute("aria-describedby", helpId);
@@ -911,7 +910,7 @@ if (typeof document !== "undefined") {
       return;
     }
     if (state.index === steps.length - 1) {
-      save();
+      void save();
       return;
     }
     state.index += 1;

@@ -192,7 +192,8 @@ def test_connection_banner_messages():
         "w.haStatusMessage({state:'connected', time_zone:'Europe/Amsterdam', latitude:52.1, longitude:4.5})"
     )
     assert ok["kind"] == "ok"
-    assert "Europe/Amsterdam" in ok["text"] and "52.1, 4.5" in ok["text"]
+    assert "Europe/Amsterdam" in ok["text"]
+    assert "52.1, 4.5" in ok["text"]
     assert _run("w.haStatusMessage({state:'not_configured'})")["kind"] == "warn"
     # an unreadable answer is shown as unreachable, never as connected
     assert "could not be reached" in _run("w.haStatusMessage(null)")["text"]
@@ -202,7 +203,8 @@ def test_power_pickers_list_watts_and_kilowatts_and_say_how_the_sign_works():
     fields = _run(
         "w.STEPS.flatMap(s => s.fields).filter(f => f.entity).map(f => [f.entity.unit, !!f.signNote])"
     )
-    assert fields and all(f == ["W,kW", True] for f in fields)
+    assert fields
+    assert all(f == ["W,kW", True] for f in fields)
 
 
 def test_the_starter_device_changes_only_the_first_device():
@@ -234,7 +236,8 @@ def test_the_starter_automation_calls_the_two_rest_commands():
     assert 'at: "05:30:00"' in _run("w.automationYaml(false)")
     # with dynamic prices: one plan at 13:30 (tomorrow's prices), shared every quarter of an hour
     dynamic = _run("w.automationYaml(true)")
-    assert 'at: "13:30:00"' in dynamic and 'minutes: "/15"' in dynamic
+    assert 'at: "13:30:00"' in dynamic
+    assert 'minutes: "/15"' in dynamic
     # the plan itself is never made more than once a day
     assert dynamic.count("rest_command.emhass_dayahead") == 1
 
@@ -250,7 +253,8 @@ def test_values_kept_per_battery_are_not_asked_nor_replaced():
     answers = f"{{...w.initialAnswers({config}), set_use_battery: true}}"
     step = "w.STEPS.find(s => s.id === 'battery')"
     keys = _run(f"w.visibleFields({step}, {answers}).map(f => f.key)")
-    assert "battery_charge_power_max" not in keys and "battery_nominal_energy_capacity" in keys
+    assert "battery_charge_power_max" not in keys
+    assert "battery_nominal_energy_capacity" in keys
     assert _run(f"w.validateStep({step}, {answers})") == []
     assert "battery_charge_power_max" not in _run(f"w.buildConfigPatch({answers}, {config})")
 
@@ -267,7 +271,8 @@ def test_device_hours_must_fit_the_time_step():
     base = "{...w.initialAnswers(config), starter_load: true, time_step_minutes: 30, starter_hours: %s}"
     assert _run(f"w.validateStep({step}, {base % 1.5})") == []
     problems = _run(f"w.validateStep({step}, {base % 0.25})")
-    assert len(problems) == 1 and "30 minutes" in problems[0]
+    assert len(problems) == 1
+    assert "30 minutes" in problems[0]
 
 
 def test_skipped_device_step_shows_the_devices_already_planned():
@@ -275,7 +280,8 @@ def test_skipped_device_step_shows_the_devices_already_planned():
         "w.deviceNote({number_of_deferrable_loads: 2, nominal_power_of_deferrable_loads: [3000, 750],"
         " operating_hours_of_each_deferrable_load: [4, 0]})"
     )
-    assert "device 0 (3000 W for 4 h)" in note and "device 1" not in note
+    assert "device 0 (3000 W for 4 h)" in note
+    assert "device 1" not in note
     assert "no devices" in _run("w.deviceNote({number_of_deferrable_loads: 0})")
 
 
@@ -300,15 +306,18 @@ def test_failed_first_run_hints_name_the_likely_cause():
         "ERROR - web_server - Unable to obtain configuration from Home Assistant at: http://x/api/config",
         "ERROR - web_server - Error details: ClientConnectorDNSError",
     )
-    assert len(unreachable) == 1 and "cannot reach Home Assistant" in unreachable[0]
+    assert len(unreachable) == 1
+    assert "cannot reach Home Assistant" in unreachable[0]
     # a refused token is not reported as an unreachable Home Assistant
     refused = _hints(
         "ERROR - web_server - Unable to obtain configuration from Home Assistant at: http://x",
         "ERROR - web_server - Error details: ClientResponseError, HTTP 401",
     )
-    assert len(refused) == 1 and "token" in refused[0]
+    assert len(refused) == 1
+    assert "token" in refused[0]
     history = _hints("WARNING - web_server - Skipped 2 of 2 days due to missing history data")
-    assert len(history) == 1 and "history" in history[0]
+    assert len(history) == 1
+    assert "history" in history[0]
     gaps = _hints(
         "WARNING - x - 5 of 9 recorded states of sensor.a are not numbers; read as missing values"
     )
@@ -316,7 +325,8 @@ def test_failed_first_run_hints_name_the_likely_cause():
     number = _hints(
         "ERROR - x - None of the recorded states of sensor.a in the requested days is a number"
     )
-    assert len(number) == 1 and "plain number" in number[0]
+    assert len(number) == 1
+    assert "plain number" in number[0]
     assert "Solcast" in _hints("ERROR - x - Solcast error: Issue with request, check API key")[0]
     assert (
         "weather forecast"
