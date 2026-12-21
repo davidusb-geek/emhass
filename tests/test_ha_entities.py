@@ -87,6 +87,16 @@ class TestListEntities(unittest.IsolatedAsyncioTestCase):
             {("sensor.house", "W"), ("sensor.solar", "W"), ("sensor.house_kw", "kW")},
         )
 
+    async def test_a_unit_that_is_not_text_is_skipped_not_a_crash(self):
+        states = [
+            *STATES,
+            {"entity_id": "sensor.odd", "state": "1", "attributes": {"unit_of_measurement": ["W"]}},
+            {"entity_id": "sensor.odd2", "state": "1", "attributes": {"unit_of_measurement": {}}},
+        ]
+        rh, _ = _hass(_Response(body=orjson.dumps(states)))
+        found = await rh.list_entities("sensor", "W")
+        self.assertEqual([e["entity_id"] for e in found], ["sensor.house", "sensor.solar"])
+
     async def test_without_a_unit_every_entity_of_the_domain_is_listed(self):
         rh, _ = _hass(_Response(body=orjson.dumps(STATES)))
         found = await rh.list_entities("sensor")

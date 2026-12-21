@@ -239,6 +239,58 @@ def test_the_starter_automation_calls_the_two_rest_commands():
     assert dynamic.count("rest_command.emhass_dayahead") == 1
 
 
+def test_prices_may_be_negative():
+    answers = "{...w.initialAnswers(config), load_peak_hours_cost: -0.05, photovoltaic_production_sell_price: -0.01}"
+    step = "w.STEPS.find(s => s.id === 'prices')"
+    assert _run(f"w.validateStep({step}, {answers})") == []
+
+
+def test_values_kept_per_battery_are_not_asked_nor_replaced():
+    config = "{...config, set_use_battery: true, battery_charge_power_max: [1000, 2000]}"
+    answers = f"{{...w.initialAnswers({config}), set_use_battery: true}}"
+    step = "w.STEPS.find(s => s.id === 'battery')"
+    keys = _run(f"w.visibleFields({step}, {answers}).map(f => f.key)")
+    assert "battery_charge_power_max" not in keys and "battery_nominal_energy_capacity" in keys
+    assert _run(f"w.validateStep({step}, {answers})") == []
+    assert "battery_charge_power_max" not in _run(f"w.buildConfigPatch({answers}, {config})")
+
+
+def test_csv_weather_method_has_an_option():
+    step = "w.STEPS.find(s => s.id === 'solar')"
+    assert "csv" in _run(
+        f"{step}.fields.find(f => f.key === 'weather_forecast_method').options.map(o => o.value)"
+    )
+
+
+def test_device_hours_must_fit_the_time_step():
+    step = "w.STEPS.find(s => s.id === 'device')"
+    base = "{...w.initialAnswers(config), starter_load: true, time_step_minutes: 30, starter_hours: %s}"
+    assert _run(f"w.validateStep({step}, {base % 1.5})") == []
+    problems = _run(f"w.validateStep({step}, {base % 0.25})")
+    assert len(problems) == 1 and "30 minutes" in problems[0]
+
+
+def test_skipped_device_step_shows_the_devices_already_planned():
+    note = _run(
+        "w.deviceNote({number_of_deferrable_loads: 2, nominal_power_of_deferrable_loads: [3000, 750],"
+        " operating_hours_of_each_deferrable_load: [4, 0]})"
+    )
+    assert "device 0 (3000 W for 4 h)" in note and "device 1" not in note
+    assert "no devices" in _run("w.deviceNote({number_of_deferrable_loads: 0})")
+
+
+def test_enabling_the_first_device_when_none_are_active_is_a_change():
+    config = (
+        "{number_of_deferrable_loads: 0, nominal_power_of_deferrable_loads: [3000],"
+        " operating_hours_of_each_deferrable_load: [4]}"
+    )
+    assert _run(f"w.starterSummary({config})") == "none"
+    rows = _run(
+        f"w.changedRows({config}, w.starterPatch({{starter_power: 3000, starter_hours: 4}}, {config}))"
+    )
+    assert rows == [{"label": "Device to schedule", "before": "none", "after": "3000 W for 4 h"}]
+
+
 def _hints(*lines):
     return _run(f"w.optimizationHints({json.dumps(list(lines))})")
 

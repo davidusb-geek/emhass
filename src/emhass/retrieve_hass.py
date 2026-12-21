@@ -1384,8 +1384,11 @@ class RetrieveHass:
             attributes = state.get("attributes")
             if not isinstance(attributes, dict):
                 attributes = {}
-            if units is not None and attributes.get("unit_of_measurement") not in units:
-                continue
+            if units is not None:
+                unit = attributes.get("unit_of_measurement")
+                # a state written through the REST API can hold any type here
+                if not isinstance(unit, str) or unit not in units:
+                    continue
             if EMHASS_SENSOR_ATTRIBUTES & attributes.keys():
                 continue  # one of EMHASS's own forecast sensors, never an input
             name = attributes.get("friendly_name")

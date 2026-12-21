@@ -5,11 +5,14 @@
 // asks about change; everything else is sent back as it was read.
 
 const REQUEST_TIMEOUT_MS = 15000;
+// An optimization answers when it is done, which can take minutes on a small computer
+const OPTIMIZATION_TIMEOUT_MS = 300000;
 
 const WEATHER_OPTIONS = [
   { value: "open-meteo", label: "Open-Meteo (free, no account needed)" },
   { value: "solcast", label: "Solcast (needs an API key in the secrets)" },
   { value: "solar.forecast", label: "Forecast.Solar (needs the kWp in the secrets)" },
+  { value: "csv", label: "CSV file (your own forecast file)" },
 ];
 
 // A field is { key, label, help, type: bool | number | text | select, unit, min, max, step, scale,
@@ -121,11 +124,11 @@ const STEPS = [
     intro: "Use the same price for both if you pay a flat rate.",
     visible: (a, config) => config.load_cost_forecast_method === "hp_hc_periods",
     fields: [
-      { key: "load_peak_hours_cost", label: "Price during peak hours", type: "number", unit: "per kWh", min: 0, step: 0.0001, visible: notDynamic,
+      { key: "load_peak_hours_cost", label: "Price during peak hours", type: "number", unit: "per kWh", step: 0.0001, visible: notDynamic,
         tip: "What you pay per kWh during peak hours, including taxes and fees, in your own currency. If you pay one flat rate, use the same price for peak and off-peak." },
-      { key: "load_offpeak_hours_cost", label: "Price during off-peak hours", type: "number", unit: "per kWh", min: 0, step: 0.0001, visible: notDynamic,
+      { key: "load_offpeak_hours_cost", label: "Price during off-peak hours", type: "number", unit: "per kWh", step: 0.0001, visible: notDynamic,
         tip: "What you pay per kWh outside the peak hours, in the same currency. The peak hours themselves are set on the configuration page." },
-      { key: "photovoltaic_production_sell_price", label: "Price you get for energy you send back", type: "number", unit: "per kWh", min: 0, step: 0.0001,
+      { key: "photovoltaic_production_sell_price", label: "Price you get for energy you send back", type: "number", unit: "per kWh", step: 0.0001,
         tip: "What you are paid per kWh for power you send back to the grid, in the same currency. Use 0 if you get nothing for it." },
     ],
   },
@@ -155,13 +158,13 @@ const STEPS = [
       "Add one now and your first optimization gives you a real schedule.",
     fields: [
       { key: "starter_load", label: "Add a device for EMHASS to schedule", type: "bool", uiOnly: true, rerender: true,
-        tip: "Skip this if you only want a forecast. You can add more devices later on the configuration page." },
+        tip: "Leave this off to keep the devices already in your settings (they are listed below). You can add or change devices later on the configuration page." },
       { key: "starter_name", label: "Name of the device", type: "text", uiOnly: true, optional: true, visible: starterOn,
         tip: "Only used in this wizard, to remind you which device you mean. EMHASS numbers its devices instead." },
       { key: "starter_power", label: "Power of the device", type: "number", uiOnly: true, unit: "W", min: 1, max: 100000, step: 1, visible: starterOn,
         tip: "How much power the device uses while it runs, in watts. A dishwasher is about 2000 W, a 16 A single-phase EV charger about 3700 W." },
       { key: "starter_hours", label: "Hours it has to run in total", type: "number", uiOnly: true, unit: "hours", min: 0.25, max: 24, step: 0.25, visible: starterOn,
-        tip: "The total running time EMHASS has to find for it, not necessarily in one go. Use steps of 15 minutes, for example 2.5." },
+        tip: "The total running time EMHASS has to find for it, not necessarily in one go. It must be a multiple of your time step (30 minutes unless you changed it), for example 2.5." },
     ],
     info: [
       "EMHASS plans this device itself, so your home power sensor from the previous step must not include its power.",
@@ -191,7 +194,12 @@ function notDynamic(answers) {
 }
 
 function visibleFields(step, answers) {
-  return step.fields.filter((field) => !field.visible || field.visible(answers));
+  return step.fields.filter((field) => !(answers.kept || []).includes(field.key) && (!field.visible || field.visible(answers)));
+}
+
+// The fields of a step that hold a value per battery, which the wizard leaves alone.
+function keptFields(step, answers) {
+  return step.fields.filter((field) => (answers.kept || []).includes(field.key));
 }
 
 function fieldByKey(key) {
@@ -285,7 +293,16 @@ function initialAnswers(config) {
   answers.starter_name = "";
   answers.starter_power = first("nominal_power_of_deferrable_loads", 3000) || 3000;
   answers.starter_hours = first("operating_hours_of_each_deferrable_load", 2) || 2;
+  answers.time_step_minutes = Number(config.optimization_time_step) || 30;
+  // A number the settings hold per battery (a list) is kept as it is: the wizard asks for one value
+  answers.kept = ALL_FIELDS.filter((field) => field.type === "number" && !field.uiOnly && Array.isArray(config[field.key])).map((field) => field.key);
   return answers;
+}
+
+// Whether a number of hours is a whole number of optimization time steps.
+function isWholeSteps(hours, minutes) {
+  const steps = (hours * 60) / minutes;
+  return Math.abs(steps - Math.round(steps)) < 1e-6;
 }
 
 // Plain-language problems with the answers of one step; an empty list means it is fine.
@@ -300,6 +317,8 @@ function validateStep(step, answers) {
         problems.push(`${field.label}: must be at least ${field.min}.`);
       } else if (field.max !== undefined && value > field.max) {
         problems.push(`${field.label}: must be at most ${field.max}.`);
+      } else if (field.key === "starter_hours" && !isWholeSteps(value, answers.time_step_minutes)) {
+        problems.push(`${field.label}: use a multiple of your time step of ${answers.time_step_minutes} minutes, for example ${(answers.time_step_minutes * 5) / 60}.`);
       }
     } else if (field.type === "text" && !field.optional && !String(value || "").trim()) {
       problems.push(`${field.label}: this cannot be empty.`);
@@ -353,7 +372,23 @@ const STARTER_KEYS = ["number_of_deferrable_loads", "nominal_power_of_deferrable
 function starterSummary(config) {
   const power = (config.nominal_power_of_deferrable_loads || [])[0];
   const hours = (config.operating_hours_of_each_deferrable_load || [])[0];
+  const count = Number(config.number_of_deferrable_loads);
+  if (Number.isFinite(count) && count < 1) return "none";
   return power > 0 && hours > 0 ? `${power} W for ${hours} h` : "none";
+}
+
+// The devices the settings already plan, for the device step when the user adds none.
+function deviceNote(config) {
+  const count = Number(config.number_of_deferrable_loads);
+  const power = config.nominal_power_of_deferrable_loads || [];
+  const hours = config.operating_hours_of_each_deferrable_load || [];
+  const devices = [];
+  for (let i = 0; i < (Number.isFinite(count) ? count : 0); i += 1) {
+    if (power[i] > 0 && hours[i] > 0) devices.push(`device ${i} (${power[i]} W for ${hours[i]} h)`);
+  }
+  return devices.length
+    ? `Your settings already plan ${devices.join(" and ")}. Leaving this off keeps them.`
+    : "Your settings plan no devices at the moment, so the first optimization only plans the battery and the solar power.";
 }
 
 // What the save changes, as rows for the review step.
@@ -432,8 +467,8 @@ function automationYaml(dynamic) {
   ].join("\n");
 }
 
-async function requestJson(url, options) {
-  const response = await fetch(url, { ...options, signal: AbortSignal.timeout?.(REQUEST_TIMEOUT_MS) });
+async function requestJson(url, options, timeoutMs = REQUEST_TIMEOUT_MS) {
+  const response = await fetch(url, { ...options, signal: AbortSignal.timeout?.(timeoutMs) });
   return response;
 }
 
@@ -447,7 +482,7 @@ async function readProblem(response) {
 }
 
 if (typeof document !== "undefined") {
-  const state = { config: null, answers: null, index: 0, saved: false };
+  const state = { config: null, answers: null, index: 0, saved: false, saving: false, typed: new Set() };
 
   const el = (tag, attrs = {}, children = []) => {
     const node = document.createElement(tag);
@@ -528,6 +563,10 @@ if (typeof document !== "undefined") {
   }
 
   const OTHER_ENTITY = "__other__";
+  const LOAD_NEGATIVE_WARNING =
+    "Your settings have load_negative switched on, which means EMHASS expects this sensor to show consumption as a negative number. " +
+    "A sensor that follows the advice above is positive, so switch load_negative off on the configuration page (Advanced settings) when you pick one.";
+
   const KW_WARNING =
     "This sensor reports in kW, but EMHASS expects watts (W). Pick a sensor in W, or make a template sensor that multiplies this one by 1000.";
 
@@ -554,7 +593,10 @@ if (typeof document !== "undefined") {
     const typeIt = (note) => {
       const input = el("input", { type: "text", autocomplete: "off", spellcheck: "false" });
       input.value = state.answers[field.key] ?? "";
-      input.addEventListener("input", (event) => set(event.target.value));
+      input.addEventListener("input", (event) => {
+        state.typed.add(field.key);
+        set(event.target.value);
+      });
       show(input);
       if (note) box.append(el("p", { class: "wizard-help", text: note }));
       return input;
@@ -566,7 +608,12 @@ if (typeof document !== "undefined") {
         return;
       }
       const known = list.some((entity) => entity.entity_id === state.answers[field.key]);
-      // A name that is not among the sensors is most likely the placeholder of a new install
+      // A name typed in this wizard stays; any other name that is not among the sensors is most
+      // likely the placeholder of a new install
+      if (!known && state.typed.has(field.key) && state.answers[field.key]) {
+        typeIt("This sensor is not in the list. Check that the name is right.");
+        return;
+      }
       if (!known) set("");
       const select = el("select");
       // The sensors matching the filter, and always the chosen one
@@ -594,6 +641,7 @@ if (typeof document !== "undefined") {
       filter?.addEventListener("input", (event) => fill(event.target.value));
       select.addEventListener("change", (event) => {
         if (event.target.value === OTHER_ENTITY) {
+          state.typed.add(field.key);
           set("");
           typeIt().focus();
         } else {
@@ -678,6 +726,9 @@ if (typeof document !== "undefined") {
       if (!field.entity) input.setAttribute("aria-describedby", helpId);
       row.append(el("p", { class: "wizard-help", id: helpId, text: field.help }));
       if (field.signNote) row.append(el("p", { class: "wizard-help", text: field.signNote }));
+      if (field.key === "sensor_power_load_no_var_loads" && state.config.load_negative === true) {
+        row.append(el("p", { class: "wizard-warning", role: "status", text: LOAD_NEGATIVE_WARNING }));
+      }
     }
     return row;
   }
@@ -691,6 +742,12 @@ if (typeof document !== "undefined") {
     const head = el("tr", {}, ["Setting", "Now", "After saving"].map((t) => el("th", { text: t })));
     const body = rows.map((r) => el("tr", {}, [r.label, r.before, r.after].map((t) => el("td", { text: t }))));
     return el("table", { class: "mystyle wizard-review" }, [el("thead", {}, [head]), el("tbody", {}, body)]);
+  }
+
+  // Back and Next stay off after saving and while a save is under way.
+  function setNavDisabled() {
+    document.getElementById("wizard-back").disabled = state.index === 0 || state.saved || state.saving;
+    document.getElementById("wizard-next").disabled = state.saved || state.saving;
   }
 
   function render() {
@@ -709,6 +766,11 @@ if (typeof document !== "undefined") {
       content.push(el("div", { class: "wizard-callout", role: "note" }, [el("strong", { text: title }), ...lines.map((line) => el("p", { text: line }))]));
     }
     for (const field of visibleFields(step, state.answers)) content.push(fieldInput(field));
+    const kept = keptFields(step, state.answers);
+    if (kept.length) {
+      content.push(el("p", { class: "wizard-help", text: `Kept as in your settings (they hold a value per battery): ${kept.map((field) => field.label).join(", ")}. Change them on the configuration page.` }));
+    }
+    if (step.id === "device" && !starterOn(state.answers)) content.push(el("p", { text: deviceNote(state.config) }));
     const extra = (step.info || []).map((paragraph) => el("p", { text: paragraph }));
     if (step.example) extra.push(copyBlock(step.example, "Example"));
     // collapse: the extra explanation stays folded until the user asks for it
@@ -731,17 +793,23 @@ if (typeof document !== "undefined") {
     if (last) content.push(reviewTable());
     document.getElementById("wizard-step").replaceChildren(...content);
 
-    document.getElementById("wizard-back").disabled = state.index === 0 || state.saved;
-    const next = document.getElementById("wizard-next");
-    next.textContent = last ? "Save settings" : "Next";
-    next.disabled = state.saved;
+    document.getElementById("wizard-next").textContent = last ? "Save settings" : "Next";
+    setNavDisabled();
     showAlert([], "error");
     document.getElementById("wizard-step").querySelector("input, select")?.focus();
   }
 
   async function save() {
-    const patch = buildConfigPatch(state.answers, state.config);
+    if (state.saving) return;
+    state.saving = true;
+    setNavDisabled();
+    let patch;
     try {
+      // Read the settings again, so a change made elsewhere since the page opened is not undone
+      const current = await requestJson("get-config", { method: "GET" });
+      if (current.status !== 200) throw new Error(await readProblem(current));
+      state.config = await current.json();
+      patch = buildConfigPatch(state.answers, state.config);
       const response = await requestJson("set-config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -754,6 +822,9 @@ if (typeof document !== "undefined") {
     } catch (error) {
       showAlert([`Unable to save the settings: ${error.message}. Reload the page to check what is stored.`], "error");
       return;
+    } finally {
+      state.saving = false;
+      setNavDisabled();
     }
     state.saved = true;
     state.config = { ...state.config, ...patch };
@@ -809,7 +880,7 @@ if (typeof document !== "undefined") {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: "{}",
-      });
+      }, OPTIMIZATION_TIMEOUT_MS);
       if (response.status === 200 || response.status === 201) {
         window.location.href = "./";
         return;
@@ -868,5 +939,5 @@ if (typeof document !== "undefined") {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { emhassBaseUrl, restCommandYaml, SECRETS_YAML, automationYaml, STEPS, visibleSteps, visibleFields, initialAnswers, validateStep, buildConfigPatch, changedRows, haStatusMessage, starterPatch, optimizationHints, logLines };
+  module.exports = { emhassBaseUrl, restCommandYaml, SECRETS_YAML, automationYaml, STEPS, visibleSteps, visibleFields, initialAnswers, validateStep, buildConfigPatch, changedRows, haStatusMessage, starterPatch, optimizationHints, logLines, deviceNote, starterSummary };
 }
