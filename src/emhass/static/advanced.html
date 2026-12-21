@@ -13,6 +13,9 @@
       <button type="button" class="action-tab-btn" data-action-tab="thermal-tuning">
         Thermal Model Tuning
       </button>
+      <button type="button" class="action-tab-btn" data-action-tab="battery-roi">
+        Battery Sizing &amp; ROI
+      </button>
     </div>
     <div class="loader-slot">
       <div id="loader"></div>
@@ -71,11 +74,15 @@
     </div>
 
     <div class="action-tab-panel thermal-tuning-panel" data-action-panel="thermal-tuning" style="display: none">
-      <p class="muted-hint">
-        Compare predicted vs. actual indoor temperatures over historical windows (8h / 12h / 24h+) and fit
-        <code>heating_rate</code>, <code>cooling_constant</code>, and <code>thermal_inertia</code> using your configured
-        InfluxDB or Home Assistant sensors (falls back to an offline synthetic validation demo when no live DB is attached).
-      </p>
+      <div class="tool-callout-box">
+        <span class="tool-callout-badge" aria-hidden="true">i</span>
+        <div class="tool-callout-body">
+          <strong>Thermal Model Auto-Tuning:</strong> Compare predicted vs. actual indoor temperatures over historical
+          windows (8h / 12h / 24h+) and fit <code>heating_rate</code>, <code>cooling_constant</code>, and
+          <code>thermal_inertia</code> using your configured InfluxDB or Home Assistant sensors (falls back to an
+          offline synthetic validation demo when no live DB is attached).
+        </div>
+      </div>
       <div class="thermal-fields-grid">
         <label>Load Index<input id="thermal-tune-load-index" type="number" min="0" step="1" value="0" aria-label="Deferrable load index" /></label>
         <label>Nominal Power (W, optional override)<input id="thermal-tune-p-nom" type="number" min="1" step="any" placeholder="Configured load power" aria-label="Heater nominal power in Watts" /></label>
@@ -102,6 +109,101 @@
       <div class="thermal-tuning-actions">
         <button type="button" id="thermal-model-calibration" class="action-btn primary-action">
           Validate &amp; Auto-Tune Thermal Model
+        </button>
+      </div>
+    </div>
+
+    <div class="action-tab-panel battery-roi-panel" data-action-panel="battery-roi" style="display: none">
+      <div class="tool-callout-box">
+        <span class="tool-callout-badge" aria-hidden="true">i</span>
+        <div class="tool-callout-body">
+          <strong>Home Battery Techno-Economic Calculator:</strong> Replays your historical solar production and home
+          consumption through EMHASS's receding-horizon optimizer to compare candidate battery sizes against a
+          No-Battery baseline. Hover over any <strong>i</strong> icon below (and in the results tables) for plain-English
+          explanations of financial and energy terms.
+        </div>
+      </div>
+      <div class="thermal-fields-grid">
+        <label><span class="field-label-row">History Source <span class="info-tip" tabindex="0" role="note" aria-label="Where EMHASS reads your past PV and load history" data-tip="Where EMHASS reads your past PV production and home load (InfluxDB, VictoriaMetrics, HA statistics, or cached 1-year data). Falls back to a synthetic 5 kWp benchmark if no live DB is connected.">i</span></span>
+          <select id="battery-roi-backend" aria-label="Historical data source">
+            <option value="auto" selected>Auto (Configured DB / HA / Demo)</option>
+            <option value="influxdb">InfluxDB v1</option>
+            <option value="victoriametrics">VictoriaMetrics</option>
+            <option value="websocket">Home Assistant WebSocket Statistics</option>
+            <option value="hass">Home Assistant Recorder (REST)</option>
+            <option value="offline_demo">Offline Synthetic Benchmark</option>
+          </select>
+        </label>
+        <label><span class="field-label-row">History Window <span class="info-tip" tabindex="0" role="note" aria-label="Number of historical days to simulate" data-tip="Length of historical data simulated. Use 365 days (1 full year) to capture both summer solar surplus and winter heating demand accurately.">i</span></span>
+          <select id="battery-roi-days" aria-label="Historical lookback days">
+            <option value="30">Last 30 days (Quick Check)</option>
+            <option value="90">Last 90 days (Quarter)</option>
+            <option value="180">Last 180 days (Half-Year)</option>
+            <option value="365" selected>Last 365 days (Full 1-Year Study)</option>
+            <option value="730">Last 730 days (2 Years)</option>
+          </select>
+        </label>
+        <label><span class="field-label-row">Currency</span><input id="battery-roi-currency" type="text" value="€" maxlength="6" aria-label="Currency symbol" /></label>
+        <label><span class="field-label-row">PV Sell Price (¤/kWh) <span class="info-tip" tabindex="0" role="note" aria-label="Feed-in tariff paid for exported excess solar" data-tip="Feed-in tariff your utility pays per kWh of excess solar exported to the grid (e.g. 0.04 = 4 cents/kWh). Storing solar in a battery forfeits this export credit; set 0 if unpaid.">i</span></span><input id="battery-roi-pv-sell" type="number" step="0.001" value="0.04" placeholder="From config" aria-label="PV surplus sell price per kWh" /></label>
+        <label><span class="field-label-row">Tariff Inflation (%/yr) <span class="info-tip" tabindex="0" role="note" aria-label="Expected annual retail electricity price increase" data-tip="Expected yearly % increase in retail electricity prices. Rising grid tariffs make battery self-consumption more valuable each year.">i</span></span><input id="battery-roi-inflation" type="number" step="0.1" value="2.0" aria-label="Annual electricity price inflation percent" /></label>
+        <label><span class="field-label-row">Discount Rate (%/yr) <span class="info-tip" tabindex="0" role="note" aria-label="Time-value of money discount rate for NPV" data-tip="Opportunity cost of capital (e.g. 3%/yr safe savings return). Used to discount future yearly savings into today's money when computing Net Present Value (NPV).">i</span></span><input id="battery-roi-discount" type="number" step="0.1" value="3.0" aria-label="Annual discount rate percent" /></label>
+        <label><span class="field-label-row">Min Fade (%/yr) <span class="info-tip" tabindex="0" role="note" aria-label="Minimum yearly battery capacity degradation" data-tip="Minimum yearly battery capacity loss from calendar aging (typically 1–2%/yr for LFP). Automatically increases if heavy cycling ages the pack faster.">i</span></span><input id="battery-roi-degradation" type="number" min="0" max="20" step="0.1" value="1.5" aria-label="Minimum annual battery degradation percent" /></label>
+        <label><span class="field-label-row">Warranty Horizon (yr) <span class="info-tip" tabindex="0" role="note" aria-label="Manufacturer warranty period in years" data-tip="Manufacturer warranty duration (typically 10 years). Used to report 10-year NPV and check whether the battery pays back within warranty.">i</span></span><input id="battery-roi-warranty" type="number" min="1" max="25" step="1" value="10" aria-label="Battery warranty horizon in years" /></label>
+        <label><span class="field-label-row">Service Life (yr) <span class="info-tip" tabindex="0" role="note" aria-label="Expected physical battery service life in years" data-tip="Expected real operating lifespan of the LFP battery system (typically 15 years) used for lifetime NPV, IRR, Net Profit, and LCOS.">i</span></span><input id="battery-roi-lifetime" type="number" min="2" max="30" step="1" value="15" aria-label="Battery service life horizon in years" /></label>
+      </div>
+
+      <div class="battery-roi-toggles">
+        <label class="battery-roi-checkbox"><input id="battery-roi-compare-arbitrage" type="checkbox" checked aria-label="Compare PV-only vs TOU grid arbitrage" /> Compare PV-Only vs TOU Grid Arbitrage <span class="info-tip" tabindex="0" role="note" aria-label="Explain TOU grid arbitrage comparison" data-tip="Tests each battery twice: charging strictly from excess solar (PV-Only) vs also charging from off-peak grid electricity to discharge during peak hours (Arbitrage).">i</span></label>
+        <label class="battery-roi-checkbox"><input id="battery-roi-include-deferrables" type="checkbox" aria-label="Include configured deferrable loads" /> Include Configured Deferrable Loads <span class="info-tip" tabindex="0" role="note" aria-label="Explain deferrable loads option" data-tip="Leave unchecked to evaluate the battery purely against your base load sensor, or check to co-optimize your configured EMHASS deferrable loads alongside the battery.">i</span></label>
+        <label class="battery-roi-checkbox"><input id="battery-roi-use-cache" type="checkbox" checked aria-label="Reuse cached historical dataset when available" /> Reuse Cached History <span class="info-tip" tabindex="0" role="note" aria-label="Explain cached history reuse" data-tip="Reuses previously retrieved 1-year history stored in data/battery_techno_economic/ so what-if re-runs finish in seconds without re-querying your database.">i</span></label>
+      </div>
+
+      <div class="battery-roi-candidates-header">
+        <strong>Battery Candidates to Compare (1–6)</strong>
+        <button type="button" id="battery-roi-add-candidate" class="tool-btn" title="Add another battery candidate">
+          + Add Candidate
+        </button>
+      </div>
+
+      <div id="battery-roi-candidates-list" class="battery-roi-candidates-grid">
+        <div class="thermal-load-card battery-roi-candidate-card" data-roi-candidate="1">
+          <div class="thermal-load-card-head">
+            <strong>Candidate 1</strong>
+            <button type="button" class="tool-btn danger-outline battery-roi-remove-btn" title="Remove battery candidate">Remove</button>
+          </div>
+          <div class="thermal-fields-grid">
+            <label><span class="field-label-row">Name</span><input type="text" class="roi-cand-name" value="EcoFlow 5 kWh" aria-label="Candidate 1 battery name" /></label>
+            <label><span class="field-label-row">Capacity (Wh) <span class="info-tip" tabindex="0" role="note" aria-label="Total nameplate capacity in Watt-hours" data-tip="Total nameplate energy capacity in Watt-hours (e.g. 5000 Wh = 5 kWh).">i</span></span><input type="number" class="roi-cand-cap" min="100" step="1" value="5024" aria-label="Candidate 1 nominal capacity in Wh" /></label>
+            <label><span class="field-label-row">CAPEX (¤) <span class="info-tip" tabindex="0" role="note" aria-label="All-in purchase and installation price" data-tip="Total upfront purchase and installation cost of this battery configuration.">i</span></span><input type="number" class="roi-cand-capex" min="1" step="1" value="1699" aria-label="Candidate 1 purchase cost" /></label>
+            <label><span class="field-label-row">Max Power (W) <span class="info-tip" tabindex="0" role="note" aria-label="Maximum AC charge and discharge power in Watts" data-tip="Maximum continuous AC charging/discharging power in Watts (e.g. 2500 W on a dedicated circuit, or 800 W on a shared plug-in circuit).">i</span></span><input type="number" class="roi-cand-power" min="50" step="50" value="2500" aria-label="Candidate 1 max charge and discharge power in W" /></label>
+            <label><span class="field-label-row">AC RTE (%) <span class="info-tip" tabindex="0" role="note" aria-label="AC-to-AC round-trip efficiency percentage" data-tip="AC Round-Trip Efficiency: % of electricity recovered after AC→DC charging and DC→AC discharging (typically 75%–85% for AC-coupled LFP packs).">i</span></span><input type="number" class="roi-cand-rte" min="25" max="100" step="0.5" value="75" aria-label="Candidate 1 AC round-trip efficiency percent" /></label>
+            <label><span class="field-label-row">Min SoC (%) <span class="info-tip" tabindex="0" role="note" aria-label="Minimum state of charge reserve percentage" data-tip="Lowest allowed State of Charge (e.g. 10% factory LFP floor). Protects battery cells from deep discharge.">i</span></span><input type="number" class="roi-cand-soc-min" min="0" max="90" step="1" value="10" aria-label="Candidate 1 minimum state of charge percent" /></label>
+            <label><span class="field-label-row">Max SoC (%) <span class="info-tip" tabindex="0" role="note" aria-label="Maximum state of charge ceiling percentage" data-tip="Highest allowed State of Charge (100% for LFP packs with top-balancing). Usable capacity = Capacity × (Max SoC − Min SoC).">i</span></span><input type="number" class="roi-cand-soc-max" min="10" max="100" step="1" value="100" aria-label="Candidate 1 maximum state of charge percent" /></label>
+            <label><span class="field-label-row">Rated Cycles <span class="info-tip" tabindex="0" role="note" aria-label="Rated full cycles to end-of-life capacity" data-tip="Manufacturer's rated full cycles before capacity drops to ~60% State of Health (typically 6,000–10,000 cycles for LFP).">i</span></span><input type="number" class="roi-cand-cycles" min="200" step="100" value="10000" aria-label="Candidate 1 rated cycle life" /></label>
+          </div>
+        </div>
+
+        <div class="thermal-load-card battery-roi-candidate-card" data-roi-candidate="2">
+          <div class="thermal-load-card-head">
+            <strong>Candidate 2</strong>
+            <button type="button" class="tool-btn danger-outline battery-roi-remove-btn" title="Remove battery candidate">Remove</button>
+          </div>
+          <div class="thermal-fields-grid">
+            <label><span class="field-label-row">Name</span><input type="text" class="roi-cand-name" value="EcoFlow 10 kWh" aria-label="Candidate 2 battery name" /></label>
+            <label><span class="field-label-row">Capacity (Wh)</span><input type="number" class="roi-cand-cap" min="100" step="1" value="10048" aria-label="Candidate 2 nominal capacity in Wh" /></label>
+            <label><span class="field-label-row">CAPEX (¤)</span><input type="number" class="roi-cand-capex" min="1" step="1" value="2798" aria-label="Candidate 2 purchase cost" /></label>
+            <label><span class="field-label-row">Max Power (W)</span><input type="number" class="roi-cand-power" min="50" step="50" value="2500" aria-label="Candidate 2 max charge and discharge power in W" /></label>
+            <label><span class="field-label-row">AC RTE (%)</span><input type="number" class="roi-cand-rte" min="25" max="100" step="0.5" value="75" aria-label="Candidate 2 AC round-trip efficiency percent" /></label>
+            <label><span class="field-label-row">Min SoC (%)</span><input type="number" class="roi-cand-soc-min" min="0" max="90" step="1" value="10" aria-label="Candidate 2 minimum state of charge percent" /></label>
+            <label><span class="field-label-row">Max SoC (%)</span><input type="number" class="roi-cand-soc-max" min="10" max="100" step="1" value="100" aria-label="Candidate 2 maximum state of charge percent" /></label>
+            <label><span class="field-label-row">Rated Cycles</span><input type="number" class="roi-cand-cycles" min="200" step="100" value="10000" aria-label="Candidate 2 rated cycle life" /></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="thermal-tuning-actions">
+        <button type="button" id="battery-techno-economic" class="action-btn primary-action">
+          Run Battery Sizing &amp; ROI Analysis
         </button>
       </div>
     </div>

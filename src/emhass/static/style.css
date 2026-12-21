@@ -1210,9 +1210,240 @@ table.mystyle tbody tr:nth-child(even) td:first-child {
   font-size: 0.8rem;
 }
 
-.thermal-tuning-panel {
+.thermal-tuning-panel,
+.battery-roi-panel {
   display: flex;
   flex-direction: column;
+  gap: 0.85rem;
+}
+
+/* Highlighted callout banner separating tool instructions from parameter labels */
+.tool-callout-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  padding: 0.75rem 1rem;
+  margin: 0.1rem 0 0.25rem;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  color: var(--text);
+  font-size: 0.87rem;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.tool-callout-badge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.35rem;
+  height: 1.35rem;
+  margin-top: 0.08rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-family: Georgia, "Times New Roman", serif;
+  font-style: italic;
+  font-weight: 700;
+  font-size: 0.82rem;
+}
+
+.tool-callout-body strong {
+  color: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  .tool-callout-box {
+    border-color: rgba(59, 156, 255, 0.32);
+    border-left-color: var(--accent);
+  }
+  .tool-callout-body strong {
+    color: var(--accent-hover);
+  }
+}
+
+.field-label-row,
+.th-with-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+}
+
+/* Hover / keyboard-focus info ("i") tooltip badge */
+.info-tip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.05rem;
+  height: 1.05rem;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  font-family: Georgia, "Times New Roman", serif;
+  font-style: italic;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: help;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.info-tip:hover,
+.info-tip:focus-visible {
+  background: var(--accent);
+  color: var(--on-accent);
+  outline: none;
+}
+
+.info-tip::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 265px;
+  padding: 0.5rem 0.7rem;
+  border-radius: var(--radius-sm);
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-style: normal;
+  font-size: 0.77rem;
+  font-weight: 500;
+  line-height: 1.42;
+  text-align: left;
+  white-space: normal;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.14s ease, visibility 0.14s ease;
+  z-index: 120;
+}
+
+.info-tip.info-tip-down::after {
+  bottom: auto;
+  top: calc(100% + 8px);
+}
+
+th:first-child .info-tip::after,
+label:first-child .info-tip::after {
+  left: 0;
+  transform: none;
+}
+
+th:nth-last-child(-n + 3) .info-tip::after {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+.info-tip:hover::after,
+.info-tip:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+}
+
+body.js-floating-tips .info-tip::after {
+  display: none;
+}
+
+.floating-info-tooltip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  max-width: 280px;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
+  font-size: 0.79rem;
+  font-weight: 500;
+  line-height: 1.44;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.12s ease, visibility 0.12s ease;
+  z-index: 9999;
+}
+
+.floating-info-tooltip.visible {
+  opacity: 1;
+  visibility: visible;
+}
+
+.roi-glossary-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.65rem;
+  padding-top: 0.6rem;
+  border-top: 1px dashed var(--border);
+  font-size: 0.8rem;
+}
+
+.roi-glossary-label {
+  color: var(--text-muted);
+  margin-right: 0.2rem;
+}
+
+.glossary-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  padding: 0.18rem 0.5rem;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.battery-roi-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: center;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.battery-roi-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.battery-roi-candidates-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  font-size: 0.88rem;
+}
+
+.battery-roi-candidates-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
   gap: 0.85rem;
 }
 
@@ -1264,6 +1495,7 @@ table.mystyle tbody tr:nth-child(even) td:first-child {
 
   .section-body,
   .thermal-cards-grid,
+  .battery-roi-candidates-grid,
   .action-btn-grid,
   .onboarding-cols {
     grid-template-columns: 1fr;

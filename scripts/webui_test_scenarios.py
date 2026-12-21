@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline local-venv scenario runner and live WebUI launcher for EMHASS.
 
-Runs 9 representative EMHASS documentation / study-case scenarios using the
+Runs 10 representative EMHASS documentation / study-case scenarios using the
 repository's local offline CSV fixtures (no Home Assistant connection or `uv`
 required), builds the full ``injection_dict`` WebUI payloads, writes standalone
 HTML previews under ``data/webui_previews/``, and optionally launches the live
@@ -11,6 +11,7 @@ Examples (using your activated local virtualenv, no ``uv`` needed):
     python scripts/webui_test_scenarios.py --list
     python scripts/webui_test_scenarios.py --all
     python scripts/webui_test_scenarios.py --scenario pv_battery --serve --port 5000
+    python scripts/webui_test_scenarios.py --scenario battery_sizing_roi --serve --port 5000
     python scripts/webui_test_scenarios.py --scenario federated_coordinator --serve
 """
 
@@ -36,7 +37,7 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from emhass import command_line, last_run, state_files, utils  # noqa: E402
+from emhass import command_line, last_run, state_files, techno_economic, utils  # noqa: E402
 
 OFFLINE_CSV_FIXTURES = (
     "data_load_forecast.csv",
@@ -447,6 +448,47 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "current_thermal_inertia": 0.0,
         },
     ),
+    "battery_sizing_roi": ScenarioSpec(
+        name="battery_sizing_roi",
+        title="Home Battery Sizing & Techno-Economic ROI Analysis",
+        description="Chained receding-horizon historical LP comparing No Battery vs 5 kWh and 10 kWh LFP packs (PV-Only & Grid Arbitrage, payback, NPV, IRR, SoC carpet heatmaps).",
+        action="battery-techno-economic",
+        config_overrides={
+            "costfun": "profit",
+            "set_use_pv": True,
+            "set_use_battery": False,
+            "photovoltaic_production_sell_price": 0.04,
+        },
+        runtime_params={
+            "backend": "auto",
+            "historic_days": 365,
+            "use_cached_history": True,
+            "pv_sell_price": 0.04,
+            "compare_grid_arbitrage": True,
+            "batteries": [
+                {
+                    "name": "EcoFlow 5 kWh",
+                    "nominal_capacity_wh": 5024.0,
+                    "capex": 1699.0,
+                    "charge_power_max_w": 2500.0,
+                    "discharge_power_max_w": 2500.0,
+                    "ac_rte": 0.75,
+                    "soc_min": 0.10,
+                    "soc_max": 1.00,
+                },
+                {
+                    "name": "EcoFlow 10 kWh",
+                    "nominal_capacity_wh": 10048.0,
+                    "capex": 2798.0,
+                    "charge_power_max_w": 2500.0,
+                    "discharge_power_max_w": 2500.0,
+                    "ac_rte": 0.75,
+                    "soc_min": 0.10,
+                    "soc_max": 1.00,
+                },
+            ],
+        },
+    ),
 }
 
 
@@ -457,6 +499,12 @@ def _copy_offline_fixtures(target_dir: Path) -> None:
         src = src_data / fname
         if src.exists():
             shutil.copy2(src, target_dir / fname)
+    # Also copy cached 1-year battery techno-economic dataset if present locally
+    roi_cache = src_data / "battery_techno_economic" / "influx_1y_prepared.pkl"
+    if roi_cache.is_file():
+        dst_roi = target_dir / "battery_techno_economic"
+        dst_roi.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(roi_cache, dst_roi / "influx_1y_prepared.pkl")
 
 
 def _build_system_badges_html(config: dict[str, Any]) -> str:
@@ -577,10 +625,10 @@ def _render_standalone_preview(
   <script>
     (function () {{
       var groups = {{
-        schedule: ["title", "subsubtitle0", "figure_0", "figure_pv_forecast", "figure_thermal", "figure_1", "figure_battery_sources", "figure_2", "figure_calibration_metrics", "figure_thermal_lag_comparison", "figure_thermal_scatter"],
-        analytics: ["analytics_intro", "figure_energy_pie", "figure_histograms", "figure_heatmap", "figure_load_effectiveness"],
+        schedule: ["title", "subsubtitle0", "figure_0", "figure_pv_forecast", "figure_thermal", "figure_1", "figure_battery_sources", "figure_2", "figure_calibration_metrics", "figure_thermal_lag_comparison", "figure_thermal_scatter", "figure_roi_monthly", "figure_roi_dispatch"],
+        analytics: ["analytics_intro", "figure_energy_pie", "figure_histograms", "figure_heatmap", "figure_load_effectiveness", "figure_roi_energy", "figure_roi_autarky", "figure_roi_soc_heatmap", "figure_roi_duration", "figure_roi_sensitivity"],
         performance: ["figure_stage_times"],
-        tables: ["subsubtitle1", "table1", "subsubtitle2", "table2"]
+        tables: ["subsubtitle1", "table1", "subsubtitle2", "table2", "subsubtitle3", "table3", "subsubtitle4", "table4"]
       }};
       function tabOf(k) {{
         if (k.indexOf("figure_fed_") === 0) return "federated";
@@ -716,6 +764,22 @@ async def _execute_scenario_action(
         )
         api_auth.provision_token(scen_dir, logger)
         return utils.get_injection_dict_thermal_calibration(calib), optim_status, elapsed
+
+    if spec.action == "battery-techno-economic":
+        has_local_cache = (
+            scen_dir / "battery_techno_economic" / "influx_1y_prepared.pkl"
+        ).is_file()
+        study_out = await techno_economic.compute_battery_techno_economic(
+            emhass_conf,
+            params,
+            spec.runtime_params,
+            logger,
+            get_data_from_file=not has_local_cache,
+        )
+        elapsed = time.perf_counter() - t0
+        optim_status = "Optimal"
+        api_auth.provision_token(scen_dir, logger)
+        return techno_economic.get_injection_dict_battery_roi(study_out), optim_status, elapsed
 
     input_data_dict = await command_line.set_input_data_dict(
         emhass_conf,
@@ -1068,7 +1132,7 @@ def main() -> int:
 
     if args.list:
         for name, spec in SCENARIOS.items():
-            print(f"{name:28s} [{spec.action:14s}] - {spec.title}")
+            print(f"{name:28s} [{spec.action:25s}] - {spec.title}")
         return 0
 
     args.output_dir.mkdir(parents=True, exist_ok=True)

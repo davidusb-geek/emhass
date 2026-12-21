@@ -8,4 +8,6 @@ coordinated_backend
 forecasts
 mlforecaster
 mlregressor
+battery_identification
+battery_techno_economic
 ```
