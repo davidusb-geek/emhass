@@ -298,6 +298,26 @@ def test_values_kept_per_battery_are_not_asked_nor_replaced():
     assert "battery_charge_power_max" not in _run(f"w.buildConfigPatch({answers}, {config})")
 
 
+def test_save_keeps_a_change_made_elsewhere_to_a_field_the_user_left_alone():
+    # The page opened with the default settings; meanwhile another page changed the sell price
+    # and the battery cost. The user only changed the consumption sensor.
+    fresh = "{...config, photovoltaic_production_sell_price: 0.5}"
+    baseline = "w.buildConfigPatch(w.initialAnswers(config), config)"
+    answers = "{...w.initialAnswers(config), sensor_power_load_no_var_loads: 'sensor.new_load'}"
+    patch = _run(f"w.savePatch({answers}, {fresh}, {baseline})")
+    assert patch["sensor_power_load_no_var_loads"] == "sensor.new_load"
+    assert "photovoltaic_production_sell_price" not in patch
+
+
+def test_save_takes_the_price_methods_from_the_fresh_settings():
+    # Another page switched to the sensor method; the user answered "not a dynamic contract"
+    fresh = "{...config, load_cost_forecast_method: 'sensor'}"
+    baseline = "w.buildConfigPatch(w.initialAnswers(config), config)"
+    answers = "{...w.initialAnswers(config), dynamic_contract: false}"
+    patch = _run(f"w.savePatch({answers}, {fresh}, {baseline})")
+    assert patch["load_cost_forecast_method"] == "hp_hc_periods"
+
+
 def test_csv_weather_method_has_an_option():
     step = "w.STEPS.find(s => s.id === 'solar')"
     assert "csv" in _run(
