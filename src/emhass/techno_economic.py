@@ -14,17 +14,19 @@ import logging
 import math
 import pathlib
 import time
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+import orjson
 import pandas as pd
 import plotly.graph_objects as go
+import pytz
 from plotly.subplots import make_subplots
 from scipy.optimize import brentq
 
 from emhass import last_run, state_files
-from emhass.forecast import Forecast
 from emhass.optimization import Optimization
 from emhass.retrieve_hass import RetrieveHass
 from emhass.utils import (
@@ -34,6 +36,15 @@ from emhass.utils import (
     get_days_list,
     get_yaml_parse,
 )
+
+NO_BATTERY_NAME = "No Battery"
+COL_YEAR1_ROI = "Year-1 ROI"
+COL_STATIC_PAYBACK = "Static Payback"
+COL_ESCALATED_PAYBACK = "Escalated Payback"
+COL_DISC_PAYBACK = "Disc. Payback"
+COL_SENSITIVITY_CASE = "Sensitivity Case"
+PLOTLY_LINES_MARKERS = "lines+markers"
+NA_PV_ONLY_SIM = "N/A (PV-only sim)"
 
 # Default study configuration dictionary (reused by CLI and WebUI defaults)
 DEFAULT_STUDY_CONFIG: dict[str, Any] = {
@@ -131,6 +142,21 @@ ALLOWED_WEB_BACKENDS = frozenset(
 MAX_WEB_BATTERY_CANDIDATES = 6
 MAX_WEB_HISTORIC_DAYS = 730
 
+DISALLOWED_WEB_KEYS = frozenset(
+    {
+        "output_subdir",
+        "cache_filename",
+        "results_filename",
+        "influxdb_host",
+        "influxdb_port",
+        "influxdb_username",
+        "influxdb_password",
+        "victoriametrics_host",
+        "hass_url",
+        "long_lived_token",
+    }
+)
+
 # Plain-language hover tooltip explanations for non-specialist users
 HEADER_TOOLTIP_PREFIXES: list[tuple[str, str]] = [
     (
@@ -174,19 +200,19 @@ HEADER_TOOLTIP_PREFIXES: list[tuple[str, str]] = [
         "Upfront purchase / installation price of the battery system (or incremental cost ΔCAPEX on Marginal rows).",
     ),
     (
-        "Year-1 ROI",
+        COL_YEAR1_ROI,
         "First-Year Simple Return: Year-1 electricity bill savings divided by the battery purchase cost (CAPEX).",
     ),
     (
-        "Static Payback",
+        COL_STATIC_PAYBACK,
         "Simple Payback: CAPEX divided by Year-1 bill savings, ignoring future electricity inflation or battery capacity fade.",
     ),
     (
-        "Escalated Payback",
+        COL_ESCALATED_PAYBACK,
         "Realistic Nominal Payback: Years until cumulative bill savings recover CAPEX, factoring in annual tariff inflation and battery fade.",
     ),
     (
-        "Disc. Payback",
+        COL_DISC_PAYBACK,
         "Discounted Payback: Years until future savings—discounted to today's money at your Discount Rate—recover CAPEX.",
     ),
     (
@@ -208,6 +234,13 @@ HEADER_TOOLTIP_PREFIXES: list[tuple[str, str]] = [
 ]
 
 
+def _match_header_tooltip(col_str: str) -> str | None:
+    for prefix, tip in HEADER_TOOLTIP_PREFIXES:
+        if col_str.startswith(prefix) or f" {prefix}" in col_str:
+            return tip
+    return None
+
+
 def render_table_with_header_tooltips(
     df: pd.DataFrame,
     table_class: str = "mystyle",
@@ -216,19 +249,15 @@ def render_table_with_header_tooltips(
     raw_html = df.to_html(classes=table_class, index=False, escape=True, border=0)
     for col in df.columns:
         col_str = str(col)
-        matched_tip: str | None = None
-        for prefix, tip in HEADER_TOOLTIP_PREFIXES:
-            if col_str.startswith(prefix) or f" {prefix}" in col_str:
-                matched_tip = tip
-                break
+        matched_tip = _match_header_tooltip(col_str)
         if matched_tip:
             escaped_col = html.escape(col_str)
             escaped_tip = html.escape(matched_tip, quote=True)
             target_th = f"<th>{escaped_col}</th>"
             replacement_th = (
                 f'<th><span class="th-with-tip">{escaped_col}'
-                f'<span class="info-tip info-tip-down" tabindex="0" role="note" '
-                f'aria-label="{escaped_tip}" data-tip="{escaped_tip}">i</span></span></th>'
+                f'<button type="button" class="info-tip info-tip-down" '
+                f'aria-label="{escaped_tip}" data-tip="{escaped_tip}">i</button></span></th>'
             )
             raw_html = raw_html.replace(target_th, replacement_th, 1)
     return raw_html
@@ -318,37 +347,42 @@ def _require_bool(val: Any, field: str) -> bool:
     return val
 
 
-def validate_and_build_webui_study_config(rt: dict[str, Any]) -> dict[str, Any]:
-    """
-    Validate an untrusted HTTP runtimeparams dictionary for `action/battery-techno-economic`
-    and map it onto a clean `study_cfg` without accepting any filesystem paths or DB hosts.
-    """
-    if not isinstance(rt, dict):
-        raise RuntimeParamError("runtimeparams must be a JSON object")
+def _allocate_unique_candidate_key(base_key: str, seen_keys: set[str]) -> str:
+    """Reserve and return a unique candidate key, trying numeric suffixes until unused."""
+    clean_base = "".join(ch.lower() if ch.isalnum() else "_" for ch in base_key).strip("_")
+    if not clean_base or clean_base == "no_battery":
+        clean_base = "batt"
+    cand_key = clean_base
+    suffix = 2
+    while cand_key in seen_keys:
+        cand_key = f"{clean_base}_{suffix}"
+        suffix += 1
+    seen_keys.add(cand_key)
+    return cand_key
 
-    disallowed_web_keys = {
-        "output_subdir",
-        "cache_filename",
-        "results_filename",
-        "influxdb_host",
-        "influxdb_port",
-        "influxdb_username",
-        "influxdb_password",
-        "victoriametrics_host",
-        "hass_url",
-        "long_lived_token",
-    }
-    bad = [k for k in sorted(disallowed_web_keys) if k in rt]
-    if bad:
-        raise RuntimeParamError(
-            f"Connection and filesystem settings cannot be overridden at runtime ({', '.join(bad)})"
-        )
 
-    cfg = copy.deepcopy(DEFAULT_STUDY_CONFIG)
-    cfg["study_title"] = "Home Battery Sizing & Techno-Economic ROI Analysis"
-    cfg["study_subtitle"] = "EMHASS Historical Chained-LP Simulation & Lifecycle DCF"
-    cfg["data_source"]["backend"] = "auto"
+def _apply_optional_numeric_fields(
+    rt: dict[str, Any],
+    target: dict[str, Any],
+    specs: list[tuple[str, str, float, float, bool]],
+) -> None:
+    for rt_key, dst_key, low, high, as_int in specs:
+        if rt_key in rt and rt[rt_key] is not None:
+            num = _require_finite_number(rt[rt_key], rt_key, low=low, high=high)
+            target[dst_key] = int(num) if as_int else num
 
+
+def _apply_optional_bool_fields(
+    rt: dict[str, Any],
+    target: dict[str, Any],
+    keys: tuple[str, ...],
+) -> None:
+    for key in keys:
+        if key in rt and rt[key] is not None:
+            target[key] = _require_bool(rt[key], key)
+
+
+def _validate_webui_top_level(rt: dict[str, Any], cfg: dict[str, Any]) -> None:
     if "study_title" in rt and rt["study_title"] is not None:
         if not isinstance(rt["study_title"], str) or len(rt["study_title"]) > 120:
             raise RuntimeParamError("study_title must be a string up to 120 characters")
@@ -371,80 +405,153 @@ def validate_and_build_webui_study_config(rt: dict[str, Any]) -> dict[str, Any]:
             )
         cfg["data_source"]["backend"] = backend_lookup[raw_backend]
 
-    if "historic_days" in rt and rt["historic_days"] is not None:
-        days = int(
-            _require_finite_number(
-                rt["historic_days"], "historic_days", low=7, high=MAX_WEB_HISTORIC_DAYS
-            )
-        )
-        cfg["data_source"]["historic_days"] = days
+    _apply_optional_numeric_fields(
+        rt,
+        cfg["data_source"],
+        [("historic_days", "historic_days", 7.0, float(MAX_WEB_HISTORIC_DAYS), True)],
+    )
+    _apply_optional_bool_fields(rt, cfg["data_source"], ("use_cached_history",))
 
-    if "use_cached_history" in rt and rt["use_cached_history"] is not None:
-        cfg["data_source"]["use_cached_history"] = _require_bool(
-            rt["use_cached_history"], "use_cached_history"
+
+def _validate_webui_single_battery(
+    item: Any,
+    idx: int,
+    default_warranty: int,
+    seen_keys: set[str],
+) -> dict[str, Any]:
+    if not isinstance(item, dict):
+        raise RuntimeParamError(f"batteries[{idx}] must be an object")
+    raw_name = str(item.get("name") or f"Battery {idx + 1}").strip()[:60]
+    name = raw_name or f"Battery {idx + 1}"
+    cand_key = _allocate_unique_candidate_key(str(item.get("key") or name), seen_keys)
+
+    cap_wh = _require_finite_number(
+        item.get("nominal_capacity_wh"),
+        f"batteries[{idx}].nominal_capacity_wh",
+        low=100.0,
+        high=500000.0,
+    )
+    capex = _require_finite_number(
+        item.get("capex"), f"batteries[{idx}].capex", low=1.0, high=500000.0
+    )
+    p_chg = _require_finite_number(
+        item.get("charge_power_max_w", 2500.0),
+        f"batteries[{idx}].charge_power_max_w",
+        low=50.0,
+        high=100000.0,
+    )
+    p_dis = _require_finite_number(
+        item.get("discharge_power_max_w", p_chg),
+        f"batteries[{idx}].discharge_power_max_w",
+        low=50.0,
+        high=100000.0,
+    )
+    s_min = _require_finite_number(
+        item.get("soc_min", 0.10), f"batteries[{idx}].soc_min", low=0.0, high=0.95
+    )
+    s_max = _require_finite_number(
+        item.get("soc_max", 1.00), f"batteries[{idx}].soc_max", low=0.05, high=1.0
+    )
+    if s_max <= s_min + 0.02:
+        raise RuntimeParamError(f"batteries[{idx}].soc_max must exceed soc_min by at least 0.02")
+    rte = _require_finite_number(
+        item.get("ac_rte", 0.75), f"batteries[{idx}].ac_rte", low=0.25, high=1.0
+    )
+    w_yr = int(
+        _require_finite_number(
+            item.get("warranty_years", default_warranty),
+            f"batteries[{idx}].warranty_years",
+            low=1,
+            high=30,
+        )
+    )
+    r_cyc = int(
+        _require_finite_number(
+            item.get("rated_cycles", 10000),
+            f"batteries[{idx}].rated_cycles",
+            low=200,
+            high=50000,
+        )
+    )
+    hyb = item.get("inverter_is_hybrid")
+    if hyb is not None:
+        hyb = _require_bool(hyb, f"batteries[{idx}].inverter_is_hybrid")
+    no_chg = _require_bool(
+        item.get("nocharge_from_grid", True), f"batteries[{idx}].nocharge_from_grid"
+    )
+    return {
+        "key": cand_key,
+        "name": name,
+        "capex": capex,
+        "nominal_capacity_wh": cap_wh,
+        "charge_power_max_w": p_chg,
+        "discharge_power_max_w": p_dis,
+        "soc_min": s_min,
+        "soc_max": s_max,
+        "ac_rte": rte,
+        "nocharge_from_grid": no_chg,
+        "inverter_is_hybrid": hyb,
+        "warranty_years": w_yr,
+        "rated_cycles": r_cyc,
+    }
+
+
+def validate_and_build_webui_study_config(rt: dict[str, Any]) -> dict[str, Any]:
+    """
+    Validate an untrusted HTTP runtimeparams dictionary for `action/battery-techno-economic`
+    and map it onto a clean `study_cfg` without accepting any filesystem paths or DB hosts.
+    """
+    if not isinstance(rt, dict):
+        raise RuntimeParamError("runtimeparams must be a JSON object")
+
+    bad = [k for k in sorted(DISALLOWED_WEB_KEYS) if k in rt]
+    if bad:
+        raise RuntimeParamError(
+            f"Connection and filesystem settings cannot be overridden at runtime ({', '.join(bad)})"
         )
 
-    sys_ov = cfg["system_overrides"]
-    if "pv_sell_price" in rt and rt["pv_sell_price"] is not None:
-        sys_ov["photovoltaic_production_sell_price"] = _require_finite_number(
-            rt["pv_sell_price"], "pv_sell_price", low=-1.0, high=5.0
-        )
-    if "load_peak_hours_cost" in rt and rt["load_peak_hours_cost"] is not None:
-        sys_ov["load_peak_hours_cost"] = _require_finite_number(
-            rt["load_peak_hours_cost"], "load_peak_hours_cost", low=-1.0, high=10.0
-        )
-    if "load_offpeak_hours_cost" in rt and rt["load_offpeak_hours_cost"] is not None:
-        sys_ov["load_offpeak_hours_cost"] = _require_finite_number(
-            rt["load_offpeak_hours_cost"], "load_offpeak_hours_cost", low=-1.0, high=10.0
-        )
-    if "compare_grid_arbitrage" in rt and rt["compare_grid_arbitrage"] is not None:
-        sys_ov["compare_grid_arbitrage"] = _require_bool(
-            rt["compare_grid_arbitrage"], "compare_grid_arbitrage"
-        )
-    if "include_deferrable_loads" in rt and rt["include_deferrable_loads"] is not None:
-        sys_ov["include_deferrable_loads"] = _require_bool(
-            rt["include_deferrable_loads"], "include_deferrable_loads"
-        )
-    if "inverter_is_hybrid" in rt and rt["inverter_is_hybrid"] is not None:
-        sys_ov["inverter_is_hybrid"] = _require_bool(rt["inverter_is_hybrid"], "inverter_is_hybrid")
-    if "lookahead_days" in rt and rt["lookahead_days"] is not None:
-        sys_ov["lookahead_days"] = int(
-            _require_finite_number(rt["lookahead_days"], "lookahead_days", low=1, high=3)
-        )
+    cfg = copy.deepcopy(DEFAULT_STUDY_CONFIG)
+    cfg["study_title"] = "Home Battery Sizing & Techno-Economic ROI Analysis"
+    cfg["study_subtitle"] = "EMHASS Historical Chained-LP Simulation & Lifecycle DCF"
+    cfg["data_source"]["backend"] = "auto"
 
-    fin = cfg["financial"]
-    if "elec_inflation_rate" in rt and rt["elec_inflation_rate"] is not None:
-        fin["elec_inflation_rate"] = _require_finite_number(
-            rt["elec_inflation_rate"], "elec_inflation_rate", low=-0.20, high=0.30
-        )
-    if "discount_rate" in rt and rt["discount_rate"] is not None:
-        fin["discount_rate"] = _require_finite_number(
-            rt["discount_rate"], "discount_rate", low=0.0, high=0.30
-        )
-    if "annual_degradation_rate" in rt and rt["annual_degradation_rate"] is not None:
-        fin["annual_degradation_rate"] = _require_finite_number(
-            rt["annual_degradation_rate"], "annual_degradation_rate", low=0.0, high=0.20
-        )
-    if "horizon_warranty_years" in rt and rt["horizon_warranty_years"] is not None:
-        fin["horizon_warranty_years"] = int(
-            _require_finite_number(
-                rt["horizon_warranty_years"], "horizon_warranty_years", low=1, high=25
-            )
-        )
-    if "horizon_lifetime_years" in rt and rt["horizon_lifetime_years"] is not None:
-        fin["horizon_lifetime_years"] = int(
-            _require_finite_number(
-                rt["horizon_lifetime_years"], "horizon_lifetime_years", low=2, high=30
-            )
-        )
+    _validate_webui_top_level(rt, cfg)
+    _apply_optional_numeric_fields(
+        rt,
+        cfg["system_overrides"],
+        [
+            ("pv_sell_price", "photovoltaic_production_sell_price", -1.0, 5.0, False),
+            ("load_peak_hours_cost", "load_peak_hours_cost", -1.0, 10.0, False),
+            ("load_offpeak_hours_cost", "load_offpeak_hours_cost", -1.0, 10.0, False),
+            ("lookahead_days", "lookahead_days", 1.0, 3.0, True),
+        ],
+    )
+    _apply_optional_bool_fields(
+        rt,
+        cfg["system_overrides"],
+        ("compare_grid_arbitrage", "include_deferrable_loads", "inverter_is_hybrid"),
+    )
+    _apply_optional_numeric_fields(
+        rt,
+        cfg["financial"],
+        [
+            ("elec_inflation_rate", "elec_inflation_rate", -0.20, 0.30, False),
+            ("discount_rate", "discount_rate", 0.0, 0.30, False),
+            ("annual_degradation_rate", "annual_degradation_rate", 0.0, 0.20, False),
+            ("horizon_warranty_years", "horizon_warranty_years", 1.0, 25.0, True),
+            ("horizon_lifetime_years", "horizon_lifetime_years", 2.0, 30.0, True),
+        ],
+    )
 
     if "shared_circuit_power_w" in rt:
-        if rt["shared_circuit_power_w"] is None or rt["shared_circuit_power_w"] == 0:
-            cfg["sensitivity"]["shared_circuit_power_w"] = None
-        else:
-            cfg["sensitivity"]["shared_circuit_power_w"] = _require_finite_number(
-                rt["shared_circuit_power_w"], "shared_circuit_power_w", low=100.0, high=25000.0
+        raw_shared = rt["shared_circuit_power_w"]
+        cfg["sensitivity"]["shared_circuit_power_w"] = (
+            None
+            if raw_shared in (None, 0)
+            else _require_finite_number(
+                raw_shared, "shared_circuit_power_w", low=100.0, high=25000.0
             )
+        )
 
     if "batteries" in rt and rt["batteries"] is not None:
         raw_batts = rt["batteries"]
@@ -454,109 +561,33 @@ def validate_and_build_webui_study_config(rt: dict[str, Any]) -> dict[str, Any]:
             raise RuntimeParamError(
                 f"batteries must be a list of 1 to {MAX_WEB_BATTERY_CANDIDATES} candidate objects"
             )
-        cleaned_batts: list[dict[str, Any]] = []
-        seen_keys: set[str] = set()
-        for idx, item in enumerate(raw_batts):
-            if not isinstance(item, dict):
-                raise RuntimeParamError(f"batteries[{idx}] must be an object")
-            name = str(item.get("name") or f"Battery {idx + 1}").strip()[:60]
-            if not name:
-                name = f"Battery {idx + 1}"
-            base_key = (
-                "".join(ch.lower() if ch.isalnum() else "_" for ch in name).strip("_")
-                or f"batt_{idx + 1}"
-            )
-            cand_key = base_key if base_key not in seen_keys else f"{base_key}_{idx + 1}"
-            seen_keys.add(cand_key)
-
-            cap_wh = _require_finite_number(
-                item.get("nominal_capacity_wh"),
-                f"batteries[{idx}].nominal_capacity_wh",
-                low=100.0,
-                high=500000.0,
-            )
-            capex = _require_finite_number(
-                item.get("capex"),
-                f"batteries[{idx}].capex",
-                low=1.0,
-                high=500000.0,
-            )
-            p_chg = _require_finite_number(
-                item.get("charge_power_max_w", 2500.0),
-                f"batteries[{idx}].charge_power_max_w",
-                low=50.0,
-                high=100000.0,
-            )
-            p_dis = _require_finite_number(
-                item.get("discharge_power_max_w", p_chg),
-                f"batteries[{idx}].discharge_power_max_w",
-                low=50.0,
-                high=100000.0,
-            )
-            s_min = _require_finite_number(
-                item.get("soc_min", 0.10),
-                f"batteries[{idx}].soc_min",
-                low=0.0,
-                high=0.95,
-            )
-            s_max = _require_finite_number(
-                item.get("soc_max", 1.00),
-                f"batteries[{idx}].soc_max",
-                low=0.05,
-                high=1.0,
-            )
-            if s_max <= s_min + 0.02:
-                raise RuntimeParamError(
-                    f"batteries[{idx}].soc_max must exceed soc_min by at least 0.02"
-                )
-            rte = _require_finite_number(
-                item.get("ac_rte", 0.75),
-                f"batteries[{idx}].ac_rte",
-                low=0.25,
-                high=1.0,
-            )
-            w_yr = int(
-                _require_finite_number(
-                    item.get("warranty_years", fin["horizon_warranty_years"]),
-                    f"batteries[{idx}].warranty_years",
-                    low=1,
-                    high=30,
-                )
-            )
-            r_cyc = int(
-                _require_finite_number(
-                    item.get("rated_cycles", 10000),
-                    f"batteries[{idx}].rated_cycles",
-                    low=200,
-                    high=50000,
-                )
-            )
-            hyb = item.get("inverter_is_hybrid")
-            if hyb is not None:
-                hyb = _require_bool(hyb, f"batteries[{idx}].inverter_is_hybrid")
-            no_chg = item.get("nocharge_from_grid", True)
-            no_chg = _require_bool(no_chg, f"batteries[{idx}].nocharge_from_grid")
-
-            cleaned_batts.append(
-                {
-                    "key": cand_key,
-                    "name": name,
-                    "capex": capex,
-                    "nominal_capacity_wh": cap_wh,
-                    "charge_power_max_w": p_chg,
-                    "discharge_power_max_w": p_dis,
-                    "soc_min": s_min,
-                    "soc_max": s_max,
-                    "ac_rte": rte,
-                    "nocharge_from_grid": no_chg,
-                    "inverter_is_hybrid": hyb,
-                    "warranty_years": w_yr,
-                    "rated_cycles": r_cyc,
-                }
-            )
-        cfg["batteries"] = cleaned_batts
+        seen_keys: set[str] = {"no_battery"}
+        default_w = int(cfg["financial"]["horizon_warranty_years"])
+        cfg["batteries"] = [
+            _validate_webui_single_battery(item, idx, default_w, seen_keys)
+            for idx, item in enumerate(raw_batts)
+        ]
 
     return cfg
+
+
+def _disambiguate_candidate_names(batteries: list[dict[str, Any]]) -> list[str]:
+    """Preserve duplicate candidate names as valid while disambiguating display labels."""
+    raw_names = [
+        str(b.get("name") or b.get("key") or f"Battery {idx + 1}").strip() or f"Battery {idx + 1}"
+        for idx, b in enumerate(batteries)
+    ]
+    totals = Counter(raw_names)
+    seen_counts: dict[str, int] = {}
+    out: list[str] = []
+    for nm in raw_names:
+        if totals[nm] > 1:
+            occ = seen_counts.get(nm, 0) + 1
+            seen_counts[nm] = occ
+            out.append(f"{nm} (#{occ})")
+        else:
+            out.append(nm)
+    return out
 
 
 def build_scenarios_from_config(study_cfg: dict[str, Any]) -> list[BatteryScenario]:
@@ -569,8 +600,8 @@ def build_scenarios_from_config(study_cfg: dict[str, Any]) -> list[BatteryScenar
         BatteryScenario(
             key="no_battery",
             candidate_key="no_battery",
-            candidate_name="No Battery",
-            label="No Battery (Baseline)",
+            candidate_name=NO_BATTERY_NAME,
+            label=f"{NO_BATTERY_NAME} (Baseline)",
             mode="baseline",
             color=BASELINE_COLOR,
             use_battery=False,
@@ -586,66 +617,54 @@ def build_scenarios_from_config(study_cfg: dict[str, Any]) -> list[BatteryScenar
         )
     ]
 
-    for idx, b in enumerate(study_cfg["batteries"]):
-        cand_key = str(b.get("key") or f"battery_{idx + 1}")
-        cand_name = str(b.get("name") or cand_key)
+    batteries = list(study_cfg.get("batteries", []))
+    display_names = _disambiguate_candidate_names(batteries)
+    seen_keys: set[str] = {"no_battery"}
+
+    for idx, (b, cand_name) in enumerate(zip(batteries, display_names)):
+        raw_key = str(b.get("key") or cand_name or f"battery_{idx + 1}")
+        cand_key = _allocate_unique_candidate_key(raw_key, seen_keys)
         c_pv, c_arb = CANDIDATE_COLOR_PAIRS[idx % len(CANDIDATE_COLOR_PAIRS)]
         is_hyb = (
             default_hybrid if b.get("inverter_is_hybrid") is None else bool(b["inverter_is_hybrid"])
         )
-        capex = float(b["capex"])
-        cap_wh = float(b["nominal_capacity_wh"])
-        p_chg = float(b.get("charge_power_max_w", 2500.0))
-        p_dis = float(b.get("discharge_power_max_w", p_chg))
-        s_min = float(b.get("soc_min", 0.10))
-        s_max = float(b.get("soc_max", 1.00))
-        rte = float(b.get("ac_rte", 0.75))
-        w_yr = int(b.get("warranty_years", 10))
-        r_cyc = int(b.get("rated_cycles", 10000))
+        common_kwargs: dict[str, Any] = {
+            "candidate_key": cand_key,
+            "candidate_name": cand_name,
+            "use_battery": True,
+            "capex_eur": float(b["capex"]),
+            "nominal_capacity_wh": float(b["nominal_capacity_wh"]),
+            "charge_power_max_w": float(b.get("charge_power_max_w", 2500.0)),
+            "discharge_power_max_w": float(
+                b.get("discharge_power_max_w", b.get("charge_power_max_w", 2500.0))
+            ),
+            "soc_min": float(b.get("soc_min", 0.10)),
+            "soc_max": float(b.get("soc_max", 1.00)),
+            "ac_rte": float(b.get("ac_rte", 0.75)),
+            "inverter_is_hybrid": is_hyb,
+            "warranty_years": int(b.get("warranty_years", 10)),
+            "rated_cycles": int(b.get("rated_cycles", 10000)),
+        }
 
         if compare_arb:
             scenarios.append(
                 BatteryScenario(
                     key=f"{cand_key}_pv_only",
-                    candidate_key=cand_key,
-                    candidate_name=cand_name,
                     label=f"{cand_name} (PV-Only)",
                     mode="pv_only",
                     color=c_pv,
-                    use_battery=True,
-                    capex_eur=capex,
-                    nominal_capacity_wh=cap_wh,
-                    charge_power_max_w=p_chg,
-                    discharge_power_max_w=p_dis,
-                    soc_min=s_min,
-                    soc_max=s_max,
-                    ac_rte=rte,
                     nocharge_from_grid=True,
-                    inverter_is_hybrid=is_hyb,
-                    warranty_years=w_yr,
-                    rated_cycles=r_cyc,
+                    **common_kwargs,
                 )
             )
             scenarios.append(
                 BatteryScenario(
                     key=f"{cand_key}_arbitrage",
-                    candidate_key=cand_key,
-                    candidate_name=cand_name,
                     label=f"{cand_name} (PV + Grid Arbitrage)",
                     mode="arbitrage",
                     color=c_arb,
-                    use_battery=True,
-                    capex_eur=capex,
-                    nominal_capacity_wh=cap_wh,
-                    charge_power_max_w=p_chg,
-                    discharge_power_max_w=p_dis,
-                    soc_min=s_min,
-                    soc_max=s_max,
-                    ac_rte=rte,
                     nocharge_from_grid=False,
-                    inverter_is_hybrid=is_hyb,
-                    warranty_years=w_yr,
-                    rated_cycles=r_cyc,
+                    **common_kwargs,
                 )
             )
         else:
@@ -655,23 +674,11 @@ def build_scenarios_from_config(study_cfg: dict[str, Any]) -> list[BatteryScenar
             scenarios.append(
                 BatteryScenario(
                     key=f"{cand_key}_{mode_tag}",
-                    candidate_key=cand_key,
-                    candidate_name=cand_name,
                     label=f"{cand_name} ({suffix_lbl})",
                     mode=mode_tag,
                     color=c_pv,
-                    use_battery=True,
-                    capex_eur=capex,
-                    nominal_capacity_wh=cap_wh,
-                    charge_power_max_w=p_chg,
-                    discharge_power_max_w=p_dis,
-                    soc_min=s_min,
-                    soc_max=s_max,
-                    ac_rte=rte,
                     nocharge_from_grid=no_chg_grid,
-                    inverter_is_hybrid=is_hyb,
-                    warranty_years=w_yr,
-                    rated_cycles=r_cyc,
+                    **common_kwargs,
                 )
             )
     return scenarios
@@ -734,53 +741,148 @@ def generate_synthetic_year_data(
         7500.0,
     )
 
-    var_pv = retrieve_hass_conf["sensor_power_photovoltaics"]
-    var_load_pos = retrieve_hass_conf["sensor_power_load_no_var_loads"] + "_positive"
+    var_pv = str(retrieve_hass_conf["sensor_power_photovoltaics"])
+    var_load_pos = str(retrieve_hass_conf["sensor_power_load_no_var_loads"]) + "_positive"
     return pd.DataFrame({var_pv: pv_w, var_load_pos: load_w}, index=idx)
+
+
+def _compute_unit_load_cost_series(
+    index: pd.DatetimeIndex,
+    site_tz: Any,
+    optim_conf: dict[str, Any],
+) -> np.ndarray:
+    """Compute `unit_load_cost` over a multi-month DatetimeIndex using configured HP/HC periods."""
+    offpeak_cost = float(optim_conf.get("load_offpeak_hours_cost", 0.1419))
+    if optim_conf.get("load_cost_forecast_method") == "constant":
+        return np.full(len(index), offpeak_cost, dtype=float)
+
+    peak_cost = float(optim_conf.get("load_peak_hours_cost", 0.1907))
+    schedule_tz_name = str(optim_conf.get("tariff_schedule_time_zone") or "").strip()
+    try:
+        schedule_tz = pytz.timezone(schedule_tz_name) if schedule_tz_name else site_tz
+    except pytz.UnknownTimeZoneError:
+        schedule_tz = site_tz
+
+    schedule_index = index.tz_convert(schedule_tz)
+    costs = np.full(len(index), offpeak_cost, dtype=float)
+    periods = optim_conf.get("load_peak_hour_periods") or {}
+    if isinstance(periods, dict):
+        for period_hp in periods.values():
+            if isinstance(period_hp, list) and len(period_hp) >= 2:
+                idx_peak = schedule_index.indexer_between_time(
+                    period_hp[0]["start"], period_hp[1]["end"]
+                )
+                costs[idx_peak] = peak_cost
+    return costs
 
 
 def attach_tariff_forecasts(
     df: pd.DataFrame,
     retrieve_hass_conf: dict[str, Any],
     optim_conf: dict[str, Any],
-    plant_conf: dict[str, Any],
-    params: Any,
-    emhass_conf: dict[str, pathlib.Path],
-    logger: logging.Logger,
+    plant_conf: dict[str, Any] | None = None,
+    params: Any = None,
+    emhass_conf: dict[str, pathlib.Path] | None = None,
+    logger: logging.Logger | None = None,
 ) -> pd.DataFrame:
     """Clean PV/Load columns and attach `unit_load_cost` and `unit_prod_price` columns."""
-    var_pv = retrieve_hass_conf["sensor_power_photovoltaics"]
-    var_load_pos = retrieve_hass_conf["sensor_power_load_no_var_loads"] + "_positive"
+    del plant_conf, params, emhass_conf, logger
+    var_pv = str(retrieve_hass_conf["sensor_power_photovoltaics"])
+    var_load_pos = str(retrieve_hass_conf["sensor_power_load_no_var_loads"]) + "_positive"
 
     missing_cols = [c for c in (var_pv, var_load_pos) if c not in df.columns]
     if missing_cols:
         raise ValueError(f"Prepared DataFrame is missing required columns: {missing_cols}")
 
     out = df.copy()
+    site_tz = retrieve_hass_conf["time_zone"]
+    if not isinstance(out.index, pd.DatetimeIndex):
+        out.index = pd.to_datetime(out.index, utc=True).tz_convert(site_tz)
+    elif out.index.tz is None:
+        out.index = out.index.tz_localize("UTC").tz_convert(site_tz)
+    else:
+        out.index = out.index.tz_convert(site_tz)
+
     out[var_pv] = pd.to_numeric(out[var_pv], errors="coerce").fillna(0.0).clip(lower=0.0)
     out[var_load_pos] = (
         pd.to_numeric(out[var_load_pos], errors="coerce").fillna(0.0).clip(lower=0.0)
     )
-
-    # Ensure WebUI CSV-configured instances fall back cleanly to hp_hc_periods / constant across multi-month spans
-    tariff_optim = copy.deepcopy(optim_conf)
-    if tariff_optim.get("load_cost_forecast_method") not in ("hp_hc_periods", "constant"):
-        tariff_optim["load_cost_forecast_method"] = "hp_hc_periods"
-    if tariff_optim.get("production_price_forecast_method") != "constant":
-        tariff_optim["production_price_forecast_method"] = "constant"
-
-    fcst = Forecast(
-        retrieve_hass_conf,
-        tariff_optim,
-        plant_conf,
-        params,
-        emhass_conf,
-        logger,
-        get_data_from_file=True,
-    )
-    out = fcst.get_load_cost_forecast(out)
-    out = fcst.get_prod_price_forecast(out)
+    out["unit_load_cost"] = _compute_unit_load_cost_series(out.index, site_tz, optim_conf)
+    out["unit_prod_price"] = float(optim_conf.get("photovoltaic_production_sell_price", 0.04))
     return out
+
+
+def _configure_scenario_optim_and_plant(
+    scenario: BatteryScenario,
+    base_optim_conf: dict[str, Any],
+    base_plant_conf: dict[str, Any],
+    lookahead_days: int,
+    nodischarge_to_grid: bool,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    optim_conf = copy.deepcopy(base_optim_conf)
+    plant_conf = copy.deepcopy(base_plant_conf)
+
+    optim_conf["set_use_battery"] = scenario.use_battery
+    optim_conf["delta_forecast_daily"] = pd.Timedelta(days=max(1, int(lookahead_days)))
+    plant_conf["inverter_is_hybrid"] = scenario.inverter_is_hybrid
+
+    if scenario.use_battery:
+        one_way_eff = math.sqrt(scenario.ac_rte)
+        optim_conf["set_nocharge_from_grid"] = scenario.nocharge_from_grid
+        optim_conf["set_nodischarge_to_grid"] = nodischarge_to_grid
+        optim_conf["battery_soc_final_reward_factor"] = one_way_eff
+
+        plant_conf["number_of_batteries"] = 1
+        plant_conf["battery_nominal_energy_capacity"] = scenario.nominal_capacity_wh
+        plant_conf["battery_charge_power_max"] = scenario.charge_power_max_w
+        plant_conf["battery_discharge_power_max"] = scenario.discharge_power_max_w
+        plant_conf["battery_minimum_state_of_charge"] = scenario.soc_min
+        plant_conf["battery_maximum_state_of_charge"] = scenario.soc_max
+        plant_conf["battery_target_state_of_charge"] = scenario.soc_min
+        plant_conf["battery_charge_efficiency"] = one_way_eff
+        plant_conf["battery_discharge_efficiency"] = one_way_eff
+    return optim_conf, plant_conf
+
+
+def _make_silent_solver_logger(logger: Any) -> logging.Logger:
+    silent_logger = logging.getLogger(f"{getattr(logger, 'name', 'emhass')}.roi_solver")
+    silent_logger.setLevel(logging.ERROR)
+    silent_logger.propagate = False
+    if not silent_logger.handlers:
+        silent_logger.addHandler(logging.NullHandler())
+    return silent_logger
+
+
+def _solve_receding_window(
+    active_opt: Optimization,
+    scenario: BatteryScenario,
+    data_window: pd.DataFrame,
+    pv_w: np.ndarray,
+    load_w: np.ndarray,
+    cost_w: np.ndarray,
+    price_w: np.ndarray,
+    current_soc: float,
+    active_def_end: list[int] | None,
+) -> pd.DataFrame:
+    if scenario.use_battery:
+        return active_opt.perform_optimization(
+            data_window,
+            pv_w,
+            load_w,
+            cost_w,
+            price_w,
+            soc_init=current_soc,
+            soc_final=scenario.soc_min,
+            def_end_timestep=active_def_end,
+        )
+    return active_opt.perform_optimization(
+        data_window,
+        pv_w,
+        load_w,
+        cost_w,
+        price_w,
+        def_end_timestep=active_def_end,
+    )
 
 
 def run_yearly_receding_horizon_scenario(
@@ -801,45 +903,18 @@ def run_yearly_receding_horizon_scenario(
     strictly forward across days so midnight boundaries conserve 100% of stored energy.
     """
     freq: pd.Timedelta = retrieve_hass_conf["optimization_time_step"]
-    dt_hours = freq.total_seconds() / 3600.0
-    steps_per_day = int(round(24.0 / dt_hours))
+    steps_per_day = int(round(24.0 / (freq.total_seconds() / 3600.0)))
     lookahead_steps = steps_per_day * max(1, int(lookahead_days))
 
     var_pv = retrieve_hass_conf["sensor_power_photovoltaics"]
     var_load_pos = retrieve_hass_conf["sensor_power_load_no_var_loads"] + "_positive"
 
-    optim_conf = copy.deepcopy(base_optim_conf)
-    plant_conf = copy.deepcopy(base_plant_conf)
-
-    optim_conf["set_use_battery"] = scenario.use_battery
-    optim_conf["delta_forecast_daily"] = pd.Timedelta(days=max(1, int(lookahead_days)))
-    plant_conf["inverter_is_hybrid"] = scenario.inverter_is_hybrid
-
+    optim_conf, plant_conf = _configure_scenario_optim_and_plant(
+        scenario, base_optim_conf, base_plant_conf, lookahead_days, nodischarge_to_grid
+    )
     num_def = int(optim_conf.get("number_of_deferrable_loads", 0))
     def_end_override = [steps_per_day] * num_def if num_def > 0 else None
-
-    one_way_eff = math.sqrt(scenario.ac_rte)
-    if scenario.use_battery:
-        optim_conf["set_nocharge_from_grid"] = scenario.nocharge_from_grid
-        optim_conf["set_nodischarge_to_grid"] = nodischarge_to_grid
-        optim_conf["battery_soc_final_reward_factor"] = one_way_eff
-
-        plant_conf["number_of_batteries"] = 1
-        plant_conf["battery_nominal_energy_capacity"] = scenario.nominal_capacity_wh
-        plant_conf["battery_charge_power_max"] = scenario.charge_power_max_w
-        plant_conf["battery_discharge_power_max"] = scenario.discharge_power_max_w
-        plant_conf["battery_minimum_state_of_charge"] = scenario.soc_min
-        plant_conf["battery_maximum_state_of_charge"] = scenario.soc_max
-        plant_conf["battery_target_state_of_charge"] = scenario.soc_min
-        plant_conf["battery_charge_efficiency"] = one_way_eff
-        plant_conf["battery_discharge_efficiency"] = one_way_eff
-
-    # Use a silent child logger inside the 365-day solver loop so concurrent WebUI logs stay clean
-    silent_logger = logging.getLogger(f"{getattr(logger, 'name', 'emhass')}.roi_solver")
-    silent_logger.setLevel(logging.ERROR)
-    silent_logger.propagate = False
-    if not silent_logger.handlers:
-        silent_logger.addHandler(logging.NullHandler())
+    silent_logger = _make_silent_solver_logger(logger)
 
     opt = Optimization(
         retrieve_hass_conf,
@@ -860,18 +935,12 @@ def run_yearly_receding_horizon_scenario(
 
     committed_chunks: list[pd.DataFrame] = []
     current_soc = scenario.soc_min
-
     start_idx = 0
+
     while start_idx < n_total:
         end_lookahead = min(start_idx + lookahead_steps, n_total)
         commit_len = min(steps_per_day, n_total - start_idx)
         window_len = end_lookahead - start_idx
-
-        data_window = df_year.iloc[start_idx:end_lookahead]
-        pv_w = p_pv_all[start_idx:end_lookahead]
-        load_w = p_load_all[start_idx:end_lookahead]
-        cost_w = cost_all[start_idx:end_lookahead]
-        price_w = price_all[start_idx:end_lookahead]
 
         active_opt = opt
         active_def_end = def_end_override
@@ -890,27 +959,18 @@ def run_yearly_receding_horizon_scenario(
             )
             active_def_end = [min(steps_per_day, window_len)] * num_def if num_def > 0 else None
 
-        if scenario.use_battery:
-            res_window = active_opt.perform_optimization(
-                data_window,
-                pv_w,
-                load_w,
-                cost_w,
-                price_w,
-                soc_init=current_soc,
-                soc_final=scenario.soc_min,
-                def_end_timestep=active_def_end,
-            )
-        else:
-            res_window = active_opt.perform_optimization(
-                data_window,
-                pv_w,
-                load_w,
-                cost_w,
-                price_w,
-                def_end_timestep=active_def_end,
-            )
-
+        data_window = df_year.iloc[start_idx:end_lookahead]
+        res_window = _solve_receding_window(
+            active_opt,
+            scenario,
+            data_window,
+            p_pv_all[start_idx:end_lookahead],
+            p_load_all[start_idx:end_lookahead],
+            cost_all[start_idx:end_lookahead],
+            price_all[start_idx:end_lookahead],
+            current_soc,
+            active_def_end,
+        )
         if "P_grid" not in res_window.columns:
             raise RuntimeError(
                 f"Optimization failed at index {start_idx} ({data_window.index[0]}) "
@@ -987,9 +1047,8 @@ def compute_annual_metrics(
     usable_cap_kwh = cap_kwh * (scenario.soc_max - scenario.soc_min)
     one_way_eff = math.sqrt(scenario.ac_rte)
     if scenario.use_battery and cap_kwh > 0:
-        soc_start = scenario.soc_min
         soc_end = float(res["SOC_opt"].iloc[-1])
-        delta_stored_dc_kwh = (soc_end - soc_start) * cap_kwh * annual_scale
+        delta_stored_dc_kwh = (soc_end - scenario.soc_min) * cap_kwh * annual_scale
         delta_stored_ac_kwh = delta_stored_dc_kwh * one_way_eff
         batt_loss_kwh = max(0.0, batt_chg_kwh - batt_dis_kwh - delta_stored_ac_kwh)
         realized_rte_pct = (
@@ -1074,6 +1133,7 @@ def compute_annual_metrics(
 
 
 def _solve_irr(cashflows: np.ndarray) -> float | None:
+    """Solve annualized IRR (%), expanding the upper rate bracket when IRR exceeds +200%."""
     if cashflows[0] >= 0 or np.sum(cashflows[1:]) <= 0:
         return None
     years = np.arange(len(cashflows), dtype=float)
@@ -1082,14 +1142,25 @@ def _solve_irr(cashflows: np.ndarray) -> float | None:
         return float(np.sum(cashflows / ((1.0 + r) ** years)))
 
     try:
-        if npv_at_rate(-0.50) * npv_at_rate(2.00) > 0:
-            if npv_at_rate(-0.90) * npv_at_rate(2.00) > 0:
-                return None
-            root = brentq(npv_at_rate, -0.90, 2.00, xtol=1e-6)
-        else:
-            root = brentq(npv_at_rate, -0.50, 2.00, xtol=1e-6)
+        low = -0.50
+        f_low = npv_at_rate(low)
+        if not math.isfinite(f_low) or f_low <= 0.0:
+            low = -0.90
+            f_low = npv_at_rate(low)
+        if not math.isfinite(f_low) or f_low <= 0.0:
+            return None
+
+        high = 2.00
+        f_high = npv_at_rate(high)
+        while f_high > 0.0 and high < 1024.0:
+            high *= 2.0
+            f_high = npv_at_rate(high)
+        if not math.isfinite(f_high) or f_high > 0.0:
+            return None
+
+        root = brentq(npv_at_rate, low, high, xtol=1e-6)
         return 100.0 * float(root)
-    except (ValueError, RuntimeError):
+    except (ValueError, RuntimeError, OverflowError, ZeroDivisionError):
         return None
 
 
@@ -1114,7 +1185,10 @@ def compute_roi_projection(
 ) -> dict[str, Any]:
     """Compute multi-year nominal/discounted cash-flow series, payback, NPV, IRR, and LCOS."""
     n_years = max(
-        fin.horizon_plot_years, fin.horizon_lifetime_years, fin.horizon_warranty_years, 30
+        fin.horizon_plot_years,
+        fin.horizon_lifetime_years,
+        fin.horizon_warranty_years,
+        30,
     )
     years = np.arange(0, n_years + 1, dtype=float)
 
@@ -1230,6 +1304,96 @@ def compute_marginal_projections(
     return marginal_rows
 
 
+def _monthly_scenario_frame(
+    res: pd.DataFrame,
+    sc: BatteryScenario,
+    w_to_kwh: float,
+) -> pd.DataFrame:
+    p_pv = res["P_PV"]
+    p_load = pd.Series(_total_load_array(res), index=res.index)
+    p_imp = res["P_grid_pos"]
+    p_exp = -res["P_grid_neg"]
+    p_dis = res["P_batt"].clip(lower=0.0)
+    p_chg = (-res["P_batt"]).clip(lower=0.0)
+    p_pv_dir = np.minimum(p_pv, p_load)
+    p_chg_pv = np.minimum(p_chg, (p_pv - p_load).clip(lower=0.0))
+    bill_step = (p_imp * res["unit_load_cost"] - p_exp * res["unit_prod_price"]) * w_to_kwh
+
+    months_idx = res.index.month
+    pv_m = (p_pv * w_to_kwh).groupby(months_idx).sum()
+    load_m = (p_load * w_to_kwh).groupby(months_idx).sum()
+    exp_m = (p_exp * w_to_kwh).groupby(months_idx).sum()
+    dis_m = (p_dis * w_to_kwh).groupby(months_idx).sum()
+    chg_m = (p_chg * w_to_kwh).groupby(months_idx).sum()
+    pv_dir_m = (p_pv_dir * w_to_kwh).groupby(months_idx).sum()
+    chg_pv_m = (p_chg_pv * w_to_kwh).groupby(months_idx).sum()
+    bill_m = bill_step.groupby(months_idx).sum()
+
+    pv_share = (chg_pv_m / chg_m.replace(0, np.nan)).fillna(0.0)
+    autarky_m = (
+        100.0 * np.minimum(load_m, pv_dir_m + dis_m * pv_share) / load_m.replace(0, np.nan)
+    ).fillna(0.0)
+    self_cons_m = (100.0 * (pv_m - exp_m) / pv_m.replace(0, np.nan)).fillna(0.0)
+    cap_kwh = sc.nominal_capacity_wh / 1000.0
+    one_way = math.sqrt(sc.ac_rte) if sc.ac_rte > 0 else 1.0
+    efc_m = (dis_m / one_way / cap_kwh) if cap_kwh > 0 else pd.Series(0.0, index=pv_m.index)
+
+    return pd.DataFrame(
+        {
+            "pv_kwh": pv_m,
+            "load_kwh": load_m,
+            "bill_eur": bill_m,
+            "autarky_pct": autarky_m,
+            "self_cons_pct": self_cons_m,
+            "efc": efc_m,
+        }
+    )
+
+
+def _build_monthly_row(
+    month_num: int,
+    month_name: str,
+    m_base: pd.DataFrame,
+    monthly_by_key: dict[str, pd.DataFrame],
+    primaries: list[BatteryScenario],
+    batt_scenarios: list[BatteryScenario],
+    currency: str,
+) -> dict[str, Any]:
+    base_bill = float(m_base.loc[month_num, "bill_eur"])
+    row: dict[str, Any] = {
+        "Month": month_name,
+        "month_num": month_num,
+        "PV (kWh)": m_base.loc[month_num, "pv_kwh"],
+        "Load (kWh)": m_base.loc[month_num, "load_kwh"],
+        "Autarky Base (%)": m_base.loc[month_num, "autarky_pct"],
+    }
+    for sc in primaries:
+        row[f"Autarky {sc.candidate_name} (%)"] = monthly_by_key[sc.key].loc[
+            month_num, "autarky_pct"
+        ]
+    row["SelfCons Base (%)"] = m_base.loc[month_num, "self_cons_pct"]
+    for sc in primaries:
+        row[f"SelfCons {sc.candidate_name} (%)"] = monthly_by_key[sc.key].loc[
+            month_num, "self_cons_pct"
+        ]
+    for sc in batt_scenarios:
+        short_mode = "PV" if sc.mode == "pv_only" else "Arb"
+        row[f"Cycles {sc.candidate_name} ({short_mode})"] = monthly_by_key[sc.key].loc[
+            month_num, "efc"
+        ]
+    row[f"Bill Base ({currency})"] = base_bill
+    for sc in batt_scenarios:
+        short_mode = "PV" if sc.mode == "pv_only" else "Arb"
+        row[f"Bill {sc.candidate_name} {short_mode} ({currency})"] = monthly_by_key[sc.key].loc[
+            month_num, "bill_eur"
+        ]
+    for sc in batt_scenarios:
+        short_mode = "PV" if sc.mode == "pv_only" else "Arb"
+        b_val = float(monthly_by_key[sc.key].loc[month_num, "bill_eur"])
+        row[f"Savings {sc.candidate_name} {short_mode} ({currency})"] = base_bill - b_val
+    return row
+
+
 def compute_monthly_breakdown(
     scenarios: list[BatteryScenario],
     results_by_key: dict[str, pd.DataFrame],
@@ -1238,50 +1402,12 @@ def compute_monthly_breakdown(
 ) -> pd.DataFrame:
     """Aggregate monthly energy, bill, savings, autarky, and cycle metrics dynamically across scenarios."""
     w_to_kwh = dt_hours / 1000.0
-
-    def _monthly_series(res: pd.DataFrame, sc: BatteryScenario) -> pd.DataFrame:
-        p_pv = res["P_PV"]
-        p_load = pd.Series(_total_load_array(res), index=res.index)
-        p_imp = res["P_grid_pos"]
-        p_exp = -res["P_grid_neg"]
-        p_dis = res["P_batt"].clip(lower=0.0)
-        p_chg = (-res["P_batt"]).clip(lower=0.0)
-        p_pv_dir = np.minimum(p_pv, p_load)
-        p_chg_pv = np.minimum(p_chg, (p_pv - p_load).clip(lower=0.0))
-
-        bill_step = (p_imp * res["unit_load_cost"] - p_exp * res["unit_prod_price"]) * w_to_kwh
-        tmp = pd.DataFrame(
-            {
-                "pv_kwh": p_pv * w_to_kwh,
-                "load_kwh": p_load * w_to_kwh,
-                "export_kwh": p_exp * w_to_kwh,
-                "dis_kwh": p_dis * w_to_kwh,
-                "chg_kwh": p_chg * w_to_kwh,
-                "pv_dir_kwh": p_pv_dir * w_to_kwh,
-                "chg_pv_kwh": p_chg_pv * w_to_kwh,
-                "bill_eur": bill_step,
-            },
-            index=res.index,
-        )
-        grp = tmp.groupby(tmp.index.month).sum()
-        pv_share = (grp["chg_pv_kwh"] / grp["chg_kwh"].replace(0, np.nan)).fillna(0.0)
-        grp["autarky_pct"] = (
-            100.0
-            * np.minimum(grp["load_kwh"], grp["pv_dir_kwh"] + grp["dis_kwh"] * pv_share)
-            / grp["load_kwh"].replace(0, np.nan)
-        ).fillna(0.0)
-        grp["self_cons_pct"] = (
-            100.0 * (grp["pv_kwh"] - grp["export_kwh"]) / grp["pv_kwh"].replace(0, np.nan)
-        ).fillna(0.0)
-        cap_kwh = sc.nominal_capacity_wh / 1000.0
-        one_way = math.sqrt(sc.ac_rte) if sc.ac_rte > 0 else 1.0
-        grp["efc"] = (grp["dis_kwh"] / one_way / cap_kwh) if cap_kwh > 0 else 0.0
-        return grp
-
-    monthly_by_key = {sc.key: _monthly_series(results_by_key[sc.key], sc) for sc in scenarios}
+    monthly_by_key = {
+        sc.key: _monthly_scenario_frame(results_by_key[sc.key], sc, w_to_kwh) for sc in scenarios
+    }
     m_base = monthly_by_key["no_battery"]
     primaries = primary_candidate_scenarios(scenarios)
-
+    batt_scenarios = [sc for sc in scenarios if sc.use_battery]
     month_names = [
         "Jan",
         "Feb",
@@ -1296,43 +1422,18 @@ def compute_monthly_breakdown(
         "Nov",
         "Dec",
     ]
-    rows = []
-    for m in m_base.index:
-        row: dict[str, Any] = {
-            "Month": month_names[int(m) - 1],
-            "month_num": int(m),
-            "PV (kWh)": m_base.loc[m, "pv_kwh"],
-            "Load (kWh)": m_base.loc[m, "load_kwh"],
-            "Autarky Base (%)": m_base.loc[m, "autarky_pct"],
-        }
-        for sc in primaries:
-            row[f"Autarky {sc.candidate_name} (%)"] = monthly_by_key[sc.key].loc[m, "autarky_pct"]
-        row["SelfCons Base (%)"] = m_base.loc[m, "self_cons_pct"]
-        for sc in primaries:
-            row[f"SelfCons {sc.candidate_name} (%)"] = monthly_by_key[sc.key].loc[
-                m, "self_cons_pct"
-            ]
-        for sc in scenarios:
-            if sc.use_battery:
-                short_mode = "PV" if sc.mode == "pv_only" else "Arb"
-                row[f"Cycles {sc.candidate_name} ({short_mode})"] = monthly_by_key[sc.key].loc[
-                    m, "efc"
-                ]
-        row[f"Bill Base ({currency})"] = m_base.loc[m, "bill_eur"]
-        for sc in scenarios:
-            if sc.use_battery:
-                short_mode = "PV" if sc.mode == "pv_only" else "Arb"
-                row[f"Bill {sc.candidate_name} {short_mode} ({currency})"] = monthly_by_key[
-                    sc.key
-                ].loc[m, "bill_eur"]
-        for sc in scenarios:
-            if sc.use_battery:
-                short_mode = "PV" if sc.mode == "pv_only" else "Arb"
-                b_val = monthly_by_key[sc.key].loc[m, "bill_eur"]
-                row[f"Savings {sc.candidate_name} {short_mode} ({currency})"] = (
-                    m_base.loc[m, "bill_eur"] - b_val
-                )
-        rows.append(row)
+    rows = [
+        _build_monthly_row(
+            int(m),
+            month_names[int(m) - 1],
+            m_base,
+            monthly_by_key,
+            primaries,
+            batt_scenarios,
+            currency,
+        )
+        for m in m_base.index
+    ]
     return pd.DataFrame(rows)
 
 
@@ -1368,13 +1469,11 @@ def simulate_fast_pv_battery_sensitivity(
     min_wh = cap_wh * soc_min
     max_wh = cap_wh * soc_max
     stored_wh = min_wh
-    offpeak_threshold = float(np.min(cost)) + 1e-5
-    is_hp = cost > offpeak_threshold
+    is_hp = cost > (float(np.min(cost)) + 1e-5)
 
     n = len(p_pv)
     chg_w = np.zeros(n, dtype=float)
     dis_w = np.zeros(n, dtype=float)
-
     hp_net_def_wh = np.where(is_hp, deficit_base * dt_h, 0.0)
     pv_surplus_wh = surplus_base * eff_one * dt_h
 
@@ -1386,15 +1485,13 @@ def simulate_fast_pv_battery_sensitivity(
                 chg_w[t] = max_accept_ac_w
                 stored_wh += max_accept_ac_w * eff_one * dt_h
         elif diff < 0.0:
-            need_w = -diff
             avail_wh = stored_wh - min_wh
             if not is_hp[t] and avail_wh > 0.0:
                 end_look = min(n, t + 24)
                 upcoming_hp_wh = float(np.sum(hp_net_def_wh[t + 1 : end_look])) / eff_one
                 upcoming_pv_wh = float(np.sum(pv_surplus_wh[t + 1 : end_look]))
-                reserve_wh = max(0.0, upcoming_hp_wh - upcoming_pv_wh)
-                avail_wh = max(0.0, avail_wh - reserve_wh)
-            max_deliver_ac_w = min(power_max_w, need_w, avail_wh * eff_one / dt_h)
+                avail_wh = max(0.0, avail_wh - max(0.0, upcoming_hp_wh - upcoming_pv_wh))
+            max_deliver_ac_w = min(power_max_w, -diff, avail_wh * eff_one / dt_h)
             if max_deliver_ac_w > 0.0:
                 dis_w[t] = max_deliver_ac_w
                 stored_wh -= (max_deliver_ac_w / eff_one) * dt_h
@@ -1413,7 +1510,10 @@ def _calibrate_candidate_fast_sim(
     sc: BatteryScenario,
     metrics_by_key: dict[str, dict[str, Any]],
     sell_price: float,
-) -> tuple[float, float]:
+) -> tuple[float, float] | None:
+    """Calibrate the fast PV-only simulator against LP savings; return None for arbitrage-only scenarios."""
+    if not sc.nocharge_from_grid:
+        return None
     lp_sav = metrics_by_key["no_battery"]["net_bill_eur"] - metrics_by_key[sc.key]["net_bill_eur"]
     lp_dis = metrics_by_key[sc.key]["batt_dis_kwh"]
     p_lim = min(sc.charge_power_max_w, sc.discharge_power_max_w)
@@ -1431,6 +1531,73 @@ def _calibrate_candidate_fast_sim(
     c_sav = lp_sav / fb_sav if fb_sav > 1e-6 else 1.0
     c_dis = lp_dis / fb_dis if fb_dis > 1e-6 else 1.0
     return c_sav, c_dis
+
+
+def _set_candidate_sensitivity_cells(
+    row: dict[str, Any],
+    sc: BatteryScenario,
+    fin: FinancialAssumptions,
+    sav: float | str,
+    r_proj: dict[str, Any] | None,
+) -> None:
+    cur = fin.currency
+    if r_proj is None or isinstance(sav, str):
+        row[f"{sc.candidate_name} Sav ({cur}/yr)"] = NA_PV_ONLY_SIM
+        row[f"{sc.candidate_name} Payback (yr)"] = NA_PV_ONLY_SIM
+        row[f"{sc.candidate_name} {fin.horizon_warranty_years}y NPV ({cur})"] = NA_PV_ONLY_SIM
+        row[f"{sc.candidate_name} {fin.horizon_lifetime_years}y NPV ({cur})"] = NA_PV_ONLY_SIM
+        return
+    row[f"{sc.candidate_name} Sav ({cur}/yr)"] = sav
+    row[f"{sc.candidate_name} Payback (yr)"] = r_proj["nominal_payback_yr"]
+    row[f"{sc.candidate_name} {fin.horizon_warranty_years}y NPV ({cur})"] = r_proj["npv_10_eur"]
+    row[f"{sc.candidate_name} {fin.horizon_lifetime_years}y NPV ({cur})"] = r_proj["npv_15_eur"]
+
+
+def _evaluate_physical_sensitivity_row(
+    case_name: str,
+    p_override: float | None,
+    rte_override: float | None,
+    t_mult: float,
+    sell_v: float,
+    capex_mult: float,
+    df_year: pd.DataFrame,
+    retrieve_hass_conf: dict[str, Any],
+    primaries: list[BatteryScenario],
+    metrics_by_key: dict[str, dict[str, Any]],
+    cal_map: dict[str, tuple[float, float] | None],
+    fin: FinancialAssumptions,
+) -> dict[str, Any]:
+    row: dict[str, Any] = {COL_SENSITIVITY_CASE: case_name}
+    for sc in primaries:
+        cal_pair = cal_map[sc.key]
+        if cal_pair is None:
+            _set_candidate_sensitivity_cells(row, sc, fin, NA_PV_ONLY_SIM, None)
+            continue
+        m = metrics_by_key[sc.key]
+        p_w = (
+            p_override
+            if p_override is not None
+            else min(sc.charge_power_max_w, sc.discharge_power_max_w)
+        )
+        rte_v = rte_override if rte_override is not None else sc.ac_rte
+        raw_s, raw_d = simulate_fast_pv_battery_sensitivity(
+            df_year,
+            retrieve_hass_conf,
+            sc.nominal_capacity_wh,
+            p_w,
+            rte_v,
+            t_mult,
+            sell_v,
+            sc.soc_min,
+            sc.soc_max,
+        )
+        sav = raw_s * cal_pair[0]
+        dis = raw_d * cal_pair[1]
+        r = compute_roi_projection(
+            sc.capex_eur * capex_mult, sav, dis, m["efc_nominal"], sc.rated_cycles, fin
+        )
+        _set_candidate_sensitivity_cells(row, sc, fin, sav, r)
+    return row
 
 
 def build_sensitivity_table(
@@ -1456,65 +1623,38 @@ def build_sensitivity_table(
         for sc in primaries
     }
 
+    def _with_infl(rate: float) -> FinancialAssumptions:
+        return FinancialAssumptions(
+            currency=cur,
+            pv_sell_price_eur_kwh=fin.pv_sell_price_eur_kwh,
+            elec_inflation_rate=rate,
+            discount_rate=fin.discount_rate,
+            annual_degradation_rate=fin.annual_degradation_rate,
+            horizon_warranty_years=fin.horizon_warranty_years,
+            horizon_lifetime_years=fin.horizon_lifetime_years,
+            horizon_plot_years=fin.horizon_plot_years,
+        )
+
     dcf_cases: list[tuple[str, FinancialAssumptions]] = [
         (
             f"Base Case (+{fin.elec_inflation_rate * 100:.0f}%/yr elec, {fin.pv_sell_price_eur_kwh * 100:.0f} c{cur} export)",
             fin,
         ),
-        (
-            "Flat Electricity Prices (0%/yr inflation)",
-            FinancialAssumptions(
-                currency=cur,
-                pv_sell_price_eur_kwh=fin.pv_sell_price_eur_kwh,
-                elec_inflation_rate=0.0,
-                discount_rate=fin.discount_rate,
-                annual_degradation_rate=fin.annual_degradation_rate,
-                horizon_warranty_years=fin.horizon_warranty_years,
-                horizon_lifetime_years=fin.horizon_lifetime_years,
-                horizon_plot_years=fin.horizon_plot_years,
-            ),
-        ),
-        (
-            "High Electricity Inflation (+4%/yr)",
-            FinancialAssumptions(
-                currency=cur,
-                pv_sell_price_eur_kwh=fin.pv_sell_price_eur_kwh,
-                elec_inflation_rate=0.04,
-                discount_rate=fin.discount_rate,
-                annual_degradation_rate=fin.annual_degradation_rate,
-                horizon_warranty_years=fin.horizon_warranty_years,
-                horizon_lifetime_years=fin.horizon_lifetime_years,
-                horizon_plot_years=fin.horizon_plot_years,
-            ),
-        ),
-        (
-            "High Electricity Inflation (+6%/yr)",
-            FinancialAssumptions(
-                currency=cur,
-                pv_sell_price_eur_kwh=fin.pv_sell_price_eur_kwh,
-                elec_inflation_rate=0.06,
-                discount_rate=fin.discount_rate,
-                annual_degradation_rate=fin.annual_degradation_rate,
-                horizon_warranty_years=fin.horizon_warranty_years,
-                horizon_lifetime_years=fin.horizon_lifetime_years,
-                horizon_plot_years=fin.horizon_plot_years,
-            ),
-        ),
+        ("Flat Electricity Prices (0%/yr inflation)", _with_infl(0.0)),
+        ("High Electricity Inflation (+4%/yr)", _with_infl(0.04)),
+        ("High Electricity Inflation (+6%/yr)", _with_infl(0.06)),
     ]
 
     rows: list[dict[str, Any]] = []
     for case_name, f_assump in dcf_cases:
-        row: dict[str, Any] = {"Sensitivity Case": case_name}
+        row: dict[str, Any] = {COL_SENSITIVITY_CASE: case_name}
         for sc in primaries:
             m = metrics_by_key[sc.key]
             sav = base_bill - m["net_bill_eur"]
             r = compute_roi_projection(
                 sc.capex_eur, sav, m["batt_dis_kwh"], m["efc_nominal"], sc.rated_cycles, f_assump
             )
-            row[f"{sc.candidate_name} Sav ({cur}/yr)"] = sav
-            row[f"{sc.candidate_name} Payback (yr)"] = r["nominal_payback_yr"]
-            row[f"{sc.candidate_name} {fin.horizon_warranty_years}y NPV ({cur})"] = r["npv_10_eur"]
-            row[f"{sc.candidate_name} {fin.horizon_lifetime_years}y NPV ({cur})"] = r["npv_15_eur"]
+            _set_candidate_sensitivity_cells(row, sc, fin, sav, r)
         rows.append(row)
 
     phys_specs: list[tuple[str, float | None, float | None, float, float, float]] = [
@@ -1562,36 +1702,22 @@ def build_sensitivity_table(
     )
 
     for case_name, p_override, rte_override, t_mult, sell_v, capex_mult in phys_specs:
-        row = {"Sensitivity Case": case_name}
-        for sc in primaries:
-            m = metrics_by_key[sc.key]
-            p_w = (
-                p_override
-                if p_override is not None
-                else min(sc.charge_power_max_w, sc.discharge_power_max_w)
-            )
-            rte_v = rte_override if rte_override is not None else sc.ac_rte
-            c_sav, c_dis = cal_map[sc.key]
-            raw_s, raw_d = simulate_fast_pv_battery_sensitivity(
-                df_year,
-                retrieve_hass_conf,
-                sc.nominal_capacity_wh,
-                p_w,
-                rte_v,
+        rows.append(
+            _evaluate_physical_sensitivity_row(
+                case_name,
+                p_override,
+                rte_override,
                 t_mult,
                 sell_v,
-                sc.soc_min,
-                sc.soc_max,
+                capex_mult,
+                df_year,
+                retrieve_hass_conf,
+                primaries,
+                metrics_by_key,
+                cal_map,
+                fin,
             )
-            sav, dis = raw_s * c_sav, raw_d * c_dis
-            r = compute_roi_projection(
-                sc.capex_eur * capex_mult, sav, dis, m["efc_nominal"], sc.rated_cycles, fin
-            )
-            row[f"{sc.candidate_name} Sav ({cur}/yr)"] = sav
-            row[f"{sc.candidate_name} Payback (yr)"] = r["nominal_payback_yr"]
-            row[f"{sc.candidate_name} {fin.horizon_warranty_years}y NPV ({cur})"] = r["npv_10_eur"]
-            row[f"{sc.candidate_name} {fin.horizon_lifetime_years}y NPV ({cur})"] = r["npv_15_eur"]
-        rows.append(row)
+        )
 
     return pd.DataFrame(rows)
 
@@ -1604,20 +1730,10 @@ def fmt_pct(val: float | None) -> str:
     return f"{val:+.1f}%" if val is not None and math.isfinite(val) else "N/A"
 
 
-def build_formatted_tables(
+def _build_table1_energy(
     scenarios: list[BatteryScenario],
     metrics_by_key: dict[str, dict[str, Any]],
-    roi_by_key: dict[str, dict[str, Any]],
-    marginal_rows: list[dict[str, Any]],
-    df_monthly: pd.DataFrame,
-    df_sensitivity: pd.DataFrame,
-    fin: FinancialAssumptions,
-) -> dict[str, pd.DataFrame]:
-    """Assemble clean DataFrames for terminal display, CSV export, and WebUI rendering."""
-    cur = fin.currency
-    w_yr = fin.horizon_warranty_years
-    l_yr = fin.horizon_lifetime_years
-
+) -> pd.DataFrame:
     t1_rows = []
     for sc in scenarios:
         m = metrics_by_key[sc.key]
@@ -1644,10 +1760,54 @@ def build_formatted_tables(
                 "Cycle Horizon": cyc_life_str,
             }
         )
-    df_t1 = pd.DataFrame(t1_rows)
+    return pd.DataFrame(t1_rows)
 
+
+def _format_roi_table_row(
+    label: str,
+    capex_txt: str,
+    imp_txt: str,
+    exp_txt: str,
+    bill_txt: str,
+    sav: float,
+    r: dict[str, Any],
+    fin: FinancialAssumptions,
+) -> dict[str, str]:
+    cur = fin.currency
+    w_yr = fin.horizon_warranty_years
+    l_yr = fin.horizon_lifetime_years
+    return {
+        "Scenario": label,
+        f"CAPEX ({cur})": capex_txt,
+        f"Import Cost ({cur}/yr)": imp_txt,
+        f"Export Rev ({cur}/yr)": exp_txt,
+        f"Net Bill ({cur}/yr)": bill_txt,
+        f"Savings ({cur}/yr)": f"{sav:+.1f} {cur} ({sav / 12.0:+.1f}/mo)",
+        COL_YEAR1_ROI: f"{r['year1_roi_pct']:.1f}%",
+        COL_STATIC_PAYBACK: fmt_yr(r["static_payback_yr"]),
+        COL_ESCALATED_PAYBACK: fmt_yr(r["nominal_payback_yr"]),
+        COL_DISC_PAYBACK: fmt_yr(r["discounted_payback_yr"]),
+        f"{w_yr}y NPV ({cur})": f"{r['npv_10_eur']:+.0f} {cur}",
+        f"{l_yr}y NPV ({cur})": f"{r['npv_15_eur']:+.0f} {cur}",
+        f"{l_yr}y IRR": fmt_pct(r["irr_15_pct"]),
+        f"{l_yr}y Net Profit": f"{r['net_profit_15_eur']:+.0f} {cur} ({r['total_roi_15_pct']:+.0f}%)",
+        f"{l_yr}y LCOS ({cur}/kWh)": f"{r['lcos_capex_15_eur_kwh']:.3f}",
+    }
+
+
+def _build_table2_financial(
+    scenarios: list[BatteryScenario],
+    metrics_by_key: dict[str, dict[str, Any]],
+    roi_by_key: dict[str, dict[str, Any]],
+    marginal_rows: list[dict[str, Any]],
+    fin: FinancialAssumptions,
+) -> pd.DataFrame:
+    cur = fin.currency
+    w_yr = fin.horizon_warranty_years
+    l_yr = fin.horizon_lifetime_years
     base_bill = metrics_by_key["no_battery"]["net_bill_eur"]
-    t2_rows = []
+    t2_rows: list[dict[str, str]] = []
+
     for sc in scenarios:
         m = metrics_by_key[sc.key]
         if not sc.use_battery:
@@ -1659,10 +1819,10 @@ def build_formatted_tables(
                     f"Export Rev ({cur}/yr)": f"{m['export_revenue_eur']:.1f} {cur}",
                     f"Net Bill ({cur}/yr)": f"{m['net_bill_eur']:.1f} {cur}",
                     f"Savings ({cur}/yr)": "—",
-                    "Year-1 ROI": "—",
-                    "Static Payback": "—",
-                    "Escalated Payback": "—",
-                    "Disc. Payback": "—",
+                    COL_YEAR1_ROI: "—",
+                    COL_STATIC_PAYBACK: "—",
+                    COL_ESCALATED_PAYBACK: "—",
+                    COL_DISC_PAYBACK: "—",
                     f"{w_yr}y NPV ({cur})": "—",
                     f"{l_yr}y NPV ({cur})": "—",
                     f"{l_yr}y IRR": "—",
@@ -1671,101 +1831,89 @@ def build_formatted_tables(
                 }
             )
         else:
-            r = roi_by_key[sc.key]
-            sav = base_bill - m["net_bill_eur"]
             t2_rows.append(
-                {
-                    "Scenario": sc.label,
-                    f"CAPEX ({cur})": f"{sc.capex_eur:,.0f} {cur}",
-                    f"Import Cost ({cur}/yr)": f"{m['import_cost_total_eur']:.1f} {cur}",
-                    f"Export Rev ({cur}/yr)": f"{m['export_revenue_eur']:.1f} {cur}",
-                    f"Net Bill ({cur}/yr)": f"{m['net_bill_eur']:.1f} {cur}",
-                    f"Savings ({cur}/yr)": f"{sav:+.1f} {cur} ({sav / 12.0:+.1f}/mo)",
-                    "Year-1 ROI": f"{r['year1_roi_pct']:.1f}%",
-                    "Static Payback": fmt_yr(r["static_payback_yr"]),
-                    "Escalated Payback": fmt_yr(r["nominal_payback_yr"]),
-                    "Disc. Payback": fmt_yr(r["discounted_payback_yr"]),
-                    f"{w_yr}y NPV ({cur})": f"{r['npv_10_eur']:+.0f} {cur}",
-                    f"{l_yr}y NPV ({cur})": f"{r['npv_15_eur']:+.0f} {cur}",
-                    f"{l_yr}y IRR": fmt_pct(r["irr_15_pct"]),
-                    f"{l_yr}y Net Profit": f"{r['net_profit_15_eur']:+.0f} {cur} ({r['total_roi_15_pct']:+.0f}%)",
-                    f"{l_yr}y LCOS ({cur}/kWh)": f"{r['lcos_capex_15_eur_kwh']:.3f}",
-                }
+                _format_roi_table_row(
+                    sc.label,
+                    f"{sc.capex_eur:,.0f} {cur}",
+                    f"{m['import_cost_total_eur']:.1f} {cur}",
+                    f"{m['export_revenue_eur']:.1f} {cur}",
+                    f"{m['net_bill_eur']:.1f} {cur}",
+                    base_bill - m["net_bill_eur"],
+                    roi_by_key[sc.key],
+                    fin,
+                )
             )
 
     for r_marg in marginal_rows:
-        sav_m = r_marg["year1_savings_eur"]
         t2_rows.append(
-            {
-                "Scenario": r_marg["label"],
-                f"CAPEX ({cur})": f"+{r_marg['capex_eur']:,.0f} {cur}",
-                f"Import Cost ({cur}/yr)": "—",
-                f"Export Rev ({cur}/yr)": "—",
-                f"Net Bill ({cur}/yr)": "—",
-                f"Savings ({cur}/yr)": f"{sav_m:+.1f} {cur} ({sav_m / 12.0:+.1f}/mo)",
-                "Year-1 ROI": f"{r_marg['year1_roi_pct']:.1f}%",
-                "Static Payback": fmt_yr(r_marg["static_payback_yr"]),
-                "Escalated Payback": fmt_yr(r_marg["nominal_payback_yr"]),
-                "Disc. Payback": fmt_yr(r_marg["discounted_payback_yr"]),
-                f"{w_yr}y NPV ({cur})": f"{r_marg['npv_10_eur']:+.0f} {cur}",
-                f"{l_yr}y NPV ({cur})": f"{r_marg['npv_15_eur']:+.0f} {cur}",
-                f"{l_yr}y IRR": fmt_pct(r_marg["irr_15_pct"]),
-                f"{l_yr}y Net Profit": f"{r_marg['net_profit_15_eur']:+.0f} {cur} ({r_marg['total_roi_15_pct']:+.0f}%)",
-                f"{l_yr}y LCOS ({cur}/kWh)": f"{r_marg['lcos_capex_15_eur_kwh']:.3f}",
-            }
+            _format_roi_table_row(
+                r_marg["label"],
+                f"+{r_marg['capex_eur']:,.0f} {cur}",
+                "—",
+                "—",
+                "—",
+                r_marg["year1_savings_eur"],
+                r_marg,
+                fin,
+            )
         )
-    df_t2 = pd.DataFrame(t2_rows)
+    return pd.DataFrame(t2_rows)
 
+
+def _format_sensitivity_cell(col: str, val: Any, cur: str) -> tuple[str, str]:
+    out_col = col.replace(" (yr)", "") if "Payback" in col else col
+    if isinstance(val, str):
+        return out_col, val
+    if "Payback" in col:
+        return out_col, fmt_yr(None if pd.isna(val) else float(val))
+    if "Sav" in col:
+        return out_col, f"{float(val):.1f} {cur}"
+    return out_col, f"{float(val):+.0f} {cur}"
+
+
+def _build_table4_sensitivity_formatted(df_sensitivity: pd.DataFrame, cur: str) -> pd.DataFrame:
+    t4_rows = []
+    for _, row in df_sensitivity.iterrows():
+        fmt_row: dict[str, str] = {COL_SENSITIVITY_CASE: str(row[COL_SENSITIVITY_CASE])}
+        for col in df_sensitivity.columns:
+            if col != COL_SENSITIVITY_CASE:
+                k, v = _format_sensitivity_cell(col, row[col], cur)
+                fmt_row[k] = v
+        t4_rows.append(fmt_row)
+    return pd.DataFrame(t4_rows)
+
+
+def build_formatted_tables(
+    scenarios: list[BatteryScenario],
+    metrics_by_key: dict[str, dict[str, Any]],
+    roi_by_key: dict[str, dict[str, Any]],
+    marginal_rows: list[dict[str, Any]],
+    df_monthly: pd.DataFrame,
+    df_sensitivity: pd.DataFrame,
+    fin: FinancialAssumptions,
+) -> dict[str, pd.DataFrame]:
+    """Assemble clean DataFrames for terminal display, CSV export, and WebUI rendering."""
     df_t3 = df_monthly.drop(columns=["month_num"]).copy()
     for col in df_t3.columns:
         if col != "Month":
             df_t3[col] = df_t3[col].round(1)
 
-    t4_rows = []
-    for _, row in df_sensitivity.iterrows():
-        fmt_row: dict[str, str] = {"Sensitivity Case": str(row["Sensitivity Case"])}
-        for col in df_sensitivity.columns:
-            if col == "Sensitivity Case":
-                continue
-            val = row[col]
-            if "Payback" in col:
-                fmt_row[col.replace(" (yr)", "")] = fmt_yr(None if pd.isna(val) else float(val))
-            elif "Sav" in col:
-                fmt_row[col] = f"{float(val):.1f} {cur}"
-            else:
-                fmt_row[col] = f"{float(val):+.0f} {cur}"
-        t4_rows.append(fmt_row)
-    df_t4 = pd.DataFrame(t4_rows)
-
     return {
-        "table1_energy_kpis": df_t1,
-        "table2_financial_roi": df_t2,
+        "table1_energy_kpis": _build_table1_energy(scenarios, metrics_by_key),
+        "table2_financial_roi": _build_table2_financial(
+            scenarios, metrics_by_key, roi_by_key, marginal_rows, fin
+        ),
         "table3_monthly_breakdown": df_t3,
-        "table4_sensitivity": df_t4,
+        "table4_sensitivity": _build_table4_sensitivity_formatted(df_sensitivity, fin.currency),
     }
 
 
-def create_all_figures(
-    df_year: pd.DataFrame,
-    retrieve_hass_conf: dict[str, Any],
-    study_cfg: dict[str, Any],
-    scenarios: list[BatteryScenario],
-    results_by_key: dict[str, pd.DataFrame],
-    metrics_by_key: dict[str, dict[str, Any]],
+def _create_fig1_cashflow(
+    batt_scenarios: list[BatteryScenario],
     roi_by_key: dict[str, dict[str, Any]],
-    df_monthly: pd.DataFrame,
     fin: FinancialAssumptions,
-    dt_hours: float,
-    offpeak_cost: float,
-    peak_cost: float,
-) -> dict[str, go.Figure]:
-    """Create the 8 interactive Plotly visualization figures dynamically for N battery candidates."""
-    figs: dict[str, go.Figure] = {}
+) -> go.Figure:
     cur = fin.currency
-    batt_scenarios = [s for s in scenarios if s.use_battery]
-    primaries = primary_candidate_scenarios(scenarios)
-
-    # 1. Cumulative Cash Flow & Payback Trajectories
     fig1 = make_subplots(
         rows=1,
         cols=2,
@@ -1782,7 +1930,7 @@ def create_all_figures(
             go.Scatter(
                 x=r["years_plot"],
                 y=r["cum_nominal_plot"],
-                mode="lines+markers",
+                mode=PLOTLY_LINES_MARKERS,
                 name=sc.label,
                 line={"color": sc.color, "width": 3, "dash": dash},
                 hovertemplate=f"Year %{{x}}<br>Cumulative: %{{y:,.0f}} {cur}<extra>{html.escape(sc.label)}</extra>",
@@ -1794,7 +1942,7 @@ def create_all_figures(
             go.Scatter(
                 x=r["years_plot"],
                 y=r["cum_discounted_plot"],
-                mode="lines+markers",
+                mode=PLOTLY_LINES_MARKERS,
                 name=sc.label,
                 showlegend=False,
                 line={"color": sc.color, "width": 3, "dash": dash},
@@ -1833,9 +1981,15 @@ def create_all_figures(
         height=500,
         legend={"orientation": "h", "y": -0.18},
     )
-    figs["fig1_cashflow_payback"] = fig1
+    return fig1
 
-    # 2. Monthly Electricity Bill & Savings Seasonality
+
+def _create_fig2_monthly(
+    batt_scenarios: list[BatteryScenario],
+    primaries: list[BatteryScenario],
+    df_monthly: pd.DataFrame,
+    cur: str,
+) -> go.Figure:
     fig2 = make_subplots(
         rows=2,
         cols=1,
@@ -1851,7 +2005,7 @@ def create_all_figures(
         go.Bar(
             x=months,
             y=df_monthly[f"Bill Base ({cur})"],
-            name="No Battery",
+            name=NO_BATTERY_NAME,
             marker_color=BASELINE_COLOR,
         ),
         row=1,
@@ -1871,7 +2025,7 @@ def create_all_figures(
             go.Scatter(
                 x=months,
                 y=df_monthly[sav_col],
-                mode="lines+markers",
+                mode=PLOTLY_LINES_MARKERS,
                 name=f"Savings {sc.label}",
                 line={"color": sc.color, "width": 3, "dash": dash},
             ),
@@ -1904,9 +2058,15 @@ def create_all_figures(
         height=720,
         legend={"orientation": "h", "y": -0.14},
     )
-    figs["fig2_monthly_seasonality"] = fig2
+    return fig2
 
-    # 3. Annual Energy Allocation
+
+def _create_fig3_energy(
+    scenarios: list[BatteryScenario],
+    metrics_by_key: dict[str, dict[str, Any]],
+    fin: FinancialAssumptions,
+) -> go.Figure:
+    cur = fin.currency
     fig3 = make_subplots(
         rows=1,
         cols=2,
@@ -1918,20 +2078,19 @@ def create_all_figures(
     )
     sc_labels = [s.label for s in scenarios]
     pv_direct_arr = [metrics_by_key[s.key]["pv_direct_kwh"] for s in scenarios]
-    pv_to_batt_useful = []
-    pv_to_batt_loss = []
     pv_export_arr = [metrics_by_key[s.key]["export_kwh"] for s in scenarios]
     load_from_batt = [metrics_by_key[s.key]["batt_dis_kwh"] for s in scenarios]
-    load_from_hc = []
-    load_from_hp = []
+    pv_to_batt_useful: list[float] = []
+    pv_to_batt_loss: list[float] = []
+    load_from_hc: list[float] = []
+    load_from_hp: list[float] = []
 
     for s in scenarios:
         m = metrics_by_key[s.key]
         pv_share = m["pv_share_of_charge_pct"] / 100.0 if m["batt_chg_kwh"] > 1e-6 else 0.0
         pv_useful = m["batt_dis_kwh"] * pv_share
-        pv_loss = max(0.0, m["batt_chg_pv_kwh"] - pv_useful)
         pv_to_batt_useful.append(pv_useful)
-        pv_to_batt_loss.append(pv_loss)
+        pv_to_batt_loss.append(max(0.0, m["batt_chg_pv_kwh"] - pv_useful))
         load_from_hc.append(max(0.0, m["import_hc_kwh"] - m["batt_chg_grid_kwh"]))
         load_from_hp.append(m["import_hp_kwh"])
 
@@ -1964,7 +2123,6 @@ def create_all_figures(
         row=1,
         col=1,
     )
-
     fig3.add_trace(
         go.Bar(
             x=sc_labels, y=pv_direct_arr, name="Direct PV", marker_color="#f59e0b", showlegend=False
@@ -2000,9 +2158,14 @@ def create_all_figures(
         height=540,
         legend={"orientation": "h", "y": -0.24},
     )
-    figs["fig3_energy_allocation"] = fig3
+    return fig3
 
-    # 4. Monthly Autarky & Self-Consumption
+
+def _create_fig4_autarky(
+    primaries: list[BatteryScenario],
+    df_monthly: pd.DataFrame,
+) -> go.Figure:
+    months = df_monthly["Month"]
     fig4 = make_subplots(
         rows=1,
         cols=2,
@@ -2012,7 +2175,9 @@ def create_all_figures(
         ),
         horizontal_spacing=0.08,
     )
-    autarky_traces = [("Autarky Base (%)", "SelfCons Base (%)", "No Battery", BASELINE_COLOR)] + [
+    autarky_traces = [
+        ("Autarky Base (%)", "SelfCons Base (%)", NO_BATTERY_NAME, BASELINE_COLOR)
+    ] + [
         (
             f"Autarky {sc.candidate_name} (%)",
             f"SelfCons {sc.candidate_name} (%)",
@@ -2026,7 +2191,7 @@ def create_all_figures(
             go.Scatter(
                 x=months,
                 y=df_monthly[col_a],
-                mode="lines+markers",
+                mode=PLOTLY_LINES_MARKERS,
                 name=lbl,
                 line={"color": clr, "width": 3},
             ),
@@ -2037,7 +2202,7 @@ def create_all_figures(
             go.Scatter(
                 x=months,
                 y=df_monthly[col_sc],
-                mode="lines+markers",
+                mode=PLOTLY_LINES_MARKERS,
                 name=lbl,
                 showlegend=False,
                 line={"color": clr, "width": 3},
@@ -2053,9 +2218,13 @@ def create_all_figures(
         height=460,
         legend={"orientation": "h", "y": -0.18},
     )
-    figs["fig4_autarky_self_consumption"] = fig4
+    return fig4
 
-    # 5. Full-Year Battery SoC Carpet Heatmaps
+
+def _create_fig5_soc_heatmaps(
+    batt_scenarios: list[BatteryScenario],
+    results_by_key: dict[str, pd.DataFrame],
+) -> go.Figure:
     n_hm = len(batt_scenarios)
     hm_cols = min(2, max(1, n_hm))
     hm_rows = math.ceil(n_hm / hm_cols)
@@ -2100,23 +2269,37 @@ def create_all_figures(
         template="plotly_white",
         height=370 * hm_rows,
     )
-    figs["fig5_soc_carpet_heatmaps"] = fig5
+    return fig5
 
-    # 6. Representative 72-Hour Seasonal Dispatch Profiles
-    base_df = results_by_key["no_battery"]
+
+def _select_representative_days(
+    base_df: pd.DataFrame, dt_hours: float
+) -> tuple[pd.Timestamp, pd.Timestamp, pd.Timestamp]:
     daily_pv = base_df["P_PV"].resample("D").sum() * (dt_hours / 1000.0)
     valid_days = daily_pv[daily_pv.index <= base_df.index[-1] - pd.Timedelta(days=3)]
-    if len(valid_days) >= 15:
-        summer_day = valid_days.nlargest(10).index[min(2, len(valid_days.nlargest(10)) - 1)]
-        winter_candidates = valid_days[valid_days > 0.5]
-        winter_day = (
-            winter_candidates.nsmallest(10).index[0]
-            if len(winter_candidates) >= 1
-            else valid_days.index[0]
-        )
-        shoulder_day = (valid_days - float(valid_days.median())).abs().nsmallest(5).index[0]
-    else:
-        summer_day = winter_day = shoulder_day = base_df.index[0]
+    if len(valid_days) < 15:
+        d0 = base_df.index[0]
+        return d0, d0, d0
+    top_pv = valid_days.nlargest(10)
+    summer_day = top_pv.index[min(2, len(top_pv) - 1)]
+    winter_candidates = valid_days[valid_days > 0.5]
+    winter_day = (
+        winter_candidates.nsmallest(10).index[0]
+        if len(winter_candidates) >= 1
+        else valid_days.index[0]
+    )
+    shoulder_day = (valid_days - float(valid_days.median())).abs().nsmallest(5).index[0]
+    return summer_day, shoulder_day, winter_day
+
+
+def _create_fig6_seasonal_dispatch(
+    batt_scenarios: list[BatteryScenario],
+    primaries: list[BatteryScenario],
+    results_by_key: dict[str, pd.DataFrame],
+    dt_hours: float,
+) -> go.Figure:
+    base_df = results_by_key["no_battery"]
+    summer_day, shoulder_day, winter_day = _select_representative_days(base_df, dt_hours)
 
     fig6 = make_subplots(
         rows=3,
@@ -2195,9 +2378,15 @@ def create_all_figures(
         height=880,
         legend={"orientation": "h", "y": -0.08},
     )
-    figs["fig6_seasonal_dispatch"] = fig6
+    return fig6
 
-    # 7. Grid Power Duration Curves & Daily Equivalent Full Cycles Distribution
+
+def _create_fig7_duration_cycles(
+    scenarios: list[BatteryScenario],
+    primaries: list[BatteryScenario],
+    results_by_key: dict[str, pd.DataFrame],
+    dt_hours: float,
+) -> go.Figure:
     fig7 = make_subplots(
         rows=1,
         cols=2,
@@ -2207,8 +2396,7 @@ def create_all_figures(
         ),
         horizontal_spacing=0.09,
     )
-    duration_scs = [scenarios[0], *primaries]
-    for sc in duration_scs:
+    for sc in [scenarios[0], *primaries]:
         res_k = results_by_key[sc.key]
         sorted_grid = np.sort(res_k["P_grid"].to_numpy(dtype=float))[::-1]
         pct_year = np.linspace(0.0, 100.0, len(sorted_grid))
@@ -2230,10 +2418,9 @@ def create_all_figures(
         one_way = math.sqrt(sc.ac_rte) if sc.ac_rte > 0 else 1.0
         cap_kwh = sc.nominal_capacity_wh / 1000.0
         daily_dis_kwh = res_k["P_batt"].clip(lower=0.0).resample("D").sum() * (dt_hours / 1000.0)
-        daily_efc = (daily_dis_kwh / one_way) / cap_kwh
         fig7.add_trace(
             go.Histogram(
-                x=daily_efc,
+                x=(daily_dis_kwh / one_way) / cap_kwh,
                 nbinsx=25,
                 name=f"{sc.candidate_name} Daily EFC",
                 marker_color=sc.color,
@@ -2253,9 +2440,69 @@ def create_all_figures(
         height=480,
         legend={"orientation": "h", "y": -0.18},
     )
-    figs["fig7_duration_and_cycles"] = fig7
+    return fig7
 
-    # 8. 2D ROI Sensitivity Heatmaps
+
+def _compute_candidate_sensitivity_matrix(
+    df_year: pd.DataFrame,
+    retrieve_hass_conf: dict[str, Any],
+    sc: BatteryScenario,
+    metrics_by_key: dict[str, dict[str, Any]],
+    rte_grid: list[float],
+    mult_grid: list[float],
+    fin: FinancialAssumptions,
+) -> tuple[np.ndarray, list[list[str]]] | None:
+    cal_pair = _calibrate_candidate_fast_sim(
+        df_year, retrieve_hass_conf, sc, metrics_by_key, fin.pv_sell_price_eur_kwh
+    )
+    if cal_pair is None:
+        return None
+    cur = fin.currency
+    efc_sc = metrics_by_key[sc.key]["efc_nominal"]
+    p_lim = min(sc.charge_power_max_w, sc.discharge_power_max_w)
+    z_mat = np.zeros((len(rte_grid), len(mult_grid)), dtype=float)
+    txt_mat: list[list[str]] = []
+    for i, rte_v in enumerate(rte_grid):
+        row_t: list[str] = []
+        for j, mult_v in enumerate(mult_grid):
+            rs, rd = simulate_fast_pv_battery_sensitivity(
+                df_year,
+                retrieve_hass_conf,
+                sc.nominal_capacity_wh,
+                p_lim,
+                rte_v,
+                mult_v,
+                fin.pv_sell_price_eur_kwh,
+                sc.soc_min,
+                sc.soc_max,
+            )
+            r_proj = compute_roi_projection(
+                sc.capex_eur,
+                rs * cal_pair[0],
+                rd * cal_pair[1],
+                efc_sc,
+                sc.rated_cycles,
+                fin,
+            )
+            z_mat[i, j] = r_proj["npv_15_eur"]
+            row_t.append(
+                f"{r_proj['npv_15_eur']:+.0f}{cur}<br>({fmt_yr(r_proj['nominal_payback_yr'])})"
+            )
+        txt_mat.append(row_t)
+    return z_mat, txt_mat
+
+
+def _create_fig8_sensitivity_grid(
+    df_year: pd.DataFrame,
+    retrieve_hass_conf: dict[str, Any],
+    study_cfg: dict[str, Any],
+    primaries: list[BatteryScenario],
+    metrics_by_key: dict[str, dict[str, Any]],
+    fin: FinancialAssumptions,
+    offpeak_cost: float,
+    peak_cost: float,
+) -> go.Figure:
+    cur = fin.currency
     sens_cfg = study_cfg.get("sensitivity", {})
     rte_grid = [float(x) for x in sens_cfg.get("rte_grid", [0.65, 0.70, 0.75, 0.80, 0.85, 0.90])]
     mult_grid = [
@@ -2277,54 +2524,45 @@ def create_all_figures(
         vertical_spacing=0.14 if s_rows > 1 else 0.1,
     )
 
-    matrices: list[tuple[np.ndarray, list[list[str]]]] = []
-    z_abs = 100.0
-    for sc in primaries:
-        c_sav, c_dis = _calibrate_candidate_fast_sim(
-            df_year, retrieve_hass_conf, sc, metrics_by_key, fin.pv_sell_price_eur_kwh
+    matrices = [
+        _compute_candidate_sensitivity_matrix(
+            df_year, retrieve_hass_conf, sc, metrics_by_key, rte_grid, mult_grid, fin
         )
-        efc_sc = metrics_by_key[sc.key]["efc_nominal"]
-        p_lim = min(sc.charge_power_max_w, sc.discharge_power_max_w)
-        z_mat = np.zeros((len(rte_grid), len(mult_grid)), dtype=float)
-        txt_mat: list[list[str]] = []
-        for i, rte_v in enumerate(rte_grid):
-            row_t: list[str] = []
-            for j, mult_v in enumerate(mult_grid):
-                rs, rd = simulate_fast_pv_battery_sensitivity(
-                    df_year,
-                    retrieve_hass_conf,
-                    sc.nominal_capacity_wh,
-                    p_lim,
-                    rte_v,
-                    mult_v,
-                    fin.pv_sell_price_eur_kwh,
-                    sc.soc_min,
-                    sc.soc_max,
-                )
-                r_proj = compute_roi_projection(
-                    sc.capex_eur, rs * c_sav, rd * c_dis, efc_sc, sc.rated_cycles, fin
-                )
-                z_mat[i, j] = r_proj["npv_15_eur"]
-                row_t.append(
-                    f"{r_proj['npv_15_eur']:+.0f}{cur}<br>({fmt_yr(r_proj['nominal_payback_yr'])})"
-                )
-            txt_mat.append(row_t)
-        z_abs = max(z_abs, float(np.max(np.abs(z_mat))))
-        matrices.append((z_mat, txt_mat))
-
+        for sc in primaries
+    ]
+    z_abs = max([100.0, *(float(np.max(np.abs(m[0]))) for m in matrices if m is not None)])
     x_labels = [f"{m * 100:.0f}% Tariff<br>(HP {peak_cost * m:.2f}{cur})" for m in mult_grid]
     y_labels = [f"{r * 100:.0f}% RTE" for r in rte_grid]
+    first_supported = next((idx for idx, m in enumerate(matrices) if m is not None), -1)
 
-    for idx, (z_mat, txt_mat) in enumerate(matrices):
+    for idx, mat_pair in enumerate(matrices):
         r_idx = (idx // s_cols) + 1
         c_idx = (idx % s_cols) + 1
-        show_bar = idx == (s_cols - 1)
+        if mat_pair is None:
+            na_txt = [[NA_PV_ONLY_SIM for _ in x_labels] for _ in y_labels]
+            fig8.add_trace(
+                go.Heatmap(
+                    x=x_labels,
+                    y=y_labels,
+                    z=np.zeros((len(y_labels), len(x_labels)), dtype=float),
+                    text=na_txt,
+                    texttemplate="%{text}",
+                    colorscale=[[0.0, "#e2e8f0"], [1.0, "#e2e8f0"]],
+                    showscale=False,
+                    hoverinfo="skip",
+                ),
+                row=r_idx,
+                col=c_idx,
+            )
+            continue
+
+        show_bar = idx == first_supported
         fig8.add_trace(
             go.Heatmap(
                 x=x_labels,
                 y=y_labels,
-                z=z_mat,
-                text=txt_mat,
+                z=mat_pair[0],
+                text=mat_pair[1],
                 texttemplate="%{text}",
                 zmin=-z_abs,
                 zmax=z_abs,
@@ -2345,9 +2583,51 @@ def create_all_figures(
         template="plotly_white",
         height=520 * s_rows,
     )
-    figs["fig8_roi_sensitivity_grid"] = fig8
+    return fig8
 
-    return figs
+
+def create_all_figures(
+    df_year: pd.DataFrame,
+    retrieve_hass_conf: dict[str, Any],
+    study_cfg: dict[str, Any],
+    scenarios: list[BatteryScenario],
+    results_by_key: dict[str, pd.DataFrame],
+    metrics_by_key: dict[str, dict[str, Any]],
+    roi_by_key: dict[str, dict[str, Any]],
+    df_monthly: pd.DataFrame,
+    fin: FinancialAssumptions,
+    dt_hours: float,
+    offpeak_cost: float,
+    peak_cost: float,
+) -> dict[str, go.Figure]:
+    """Create the 8 interactive Plotly visualization figures dynamically for N battery candidates."""
+    batt_scenarios = [s for s in scenarios if s.use_battery]
+    primaries = primary_candidate_scenarios(scenarios)
+    return {
+        "fig1_cashflow_payback": _create_fig1_cashflow(batt_scenarios, roi_by_key, fin),
+        "fig2_monthly_seasonality": _create_fig2_monthly(
+            batt_scenarios, primaries, df_monthly, fin.currency
+        ),
+        "fig3_energy_allocation": _create_fig3_energy(scenarios, metrics_by_key, fin),
+        "fig4_autarky_self_consumption": _create_fig4_autarky(primaries, df_monthly),
+        "fig5_soc_carpet_heatmaps": _create_fig5_soc_heatmaps(batt_scenarios, results_by_key),
+        "fig6_seasonal_dispatch": _create_fig6_seasonal_dispatch(
+            batt_scenarios, primaries, results_by_key, dt_hours
+        ),
+        "fig7_duration_and_cycles": _create_fig7_duration_cycles(
+            scenarios, primaries, results_by_key, dt_hours
+        ),
+        "fig8_roi_sensitivity_grid": _create_fig8_sensitivity_grid(
+            df_year,
+            retrieve_hass_conf,
+            study_cfg,
+            primaries,
+            metrics_by_key,
+            fin,
+            offpeak_cost,
+            peak_cost,
+        ),
+    }
 
 
 def run_study_on_prepared_dataframe(
@@ -2397,10 +2677,9 @@ def run_study_on_prepared_dataframe(
     for sc in scenarios:
         if sc.use_battery:
             m = metrics_by_key[sc.key]
-            sav = base_bill - m["net_bill_eur"]
             roi_by_key[sc.key] = compute_roi_projection(
                 sc.capex_eur,
-                sav,
+                base_bill - m["net_bill_eur"],
                 m["batt_dis_kwh"],
                 m["efc_nominal"],
                 sc.rated_cycles,
@@ -2450,6 +2729,32 @@ def run_study_on_prepared_dataframe(
     }
 
 
+def clear_deferrable_load_settings(opt_c: dict[str, Any]) -> None:
+    """Clear deferrable-load arrays, groups, and dependent thermal blocks on a config/optim dict."""
+    opt_c["number_of_deferrable_loads"] = 0
+    for list_key in (
+        "nominal_power_of_deferrable_loads",
+        "minimum_power_of_deferrable_loads",
+        "operating_hours_of_each_deferrable_load",
+        "treat_deferrable_load_as_semi_cont",
+        "set_deferrable_load_single_constant",
+        "set_deferrable_startup_penalty",
+        "deferrable_load_max_cost",
+        "set_deferrable_max_startups",
+        "def_minimum_on_time",
+        "def_minimum_off_time",
+        "start_timesteps_of_each_deferrable_load",
+        "end_timesteps_of_each_deferrable_load",
+        "is_electric_load",
+        "cost_forecast_per_deferrable_load",
+        "deferrable_load_groups",
+    ):
+        opt_c[list_key] = []
+    opt_c.pop("def_load_config", None)
+    opt_c.pop("shared_thermal_tanks", None)
+    opt_c.pop("heat_topology", None)
+
+
 def _apply_study_overrides_to_parsed_confs(
     study_cfg: dict[str, Any],
     retrieve_hass_conf: dict[str, Any],
@@ -2473,28 +2778,199 @@ def _apply_study_overrides_to_parsed_confs(
         opt_c["load_offpeak_hours_cost"] = float(sys_ov["load_offpeak_hours_cost"])
 
     if not sys_ov.get("include_deferrable_loads", False):
-        opt_c["number_of_deferrable_loads"] = 0
-        opt_c["nominal_power_of_deferrable_loads"] = []
-        opt_c["minimum_power_of_deferrable_loads"] = []
-        opt_c["operating_hours_of_each_deferrable_load"] = []
-        opt_c["treat_deferrable_load_as_semi_cont"] = []
-        opt_c["set_deferrable_load_single_constant"] = []
-        opt_c["set_deferrable_startup_penalty"] = []
-        opt_c["deferrable_load_max_cost"] = []
-        opt_c["set_deferrable_max_startups"] = []
-        opt_c["def_minimum_on_time"] = []
-        opt_c["def_minimum_off_time"] = []
-        opt_c["start_timesteps_of_each_deferrable_load"] = []
-        opt_c["end_timesteps_of_each_deferrable_load"] = []
-        opt_c["is_electric_load"] = []
-        opt_c["cost_forecast_per_deferrable_load"] = []
-        opt_c.pop("def_load_config", None)
-        opt_c.pop("shared_thermal_tanks", None)
-        opt_c["deferrable_load_groups"] = []
+        clear_deferrable_load_settings(opt_c)
 
     opt_c["set_nodischarge_to_grid"] = bool(sys_ov.get("set_nodischarge_to_grid", True))
     plt_c["inverter_is_hybrid"] = bool(sys_ov.get("inverter_is_hybrid", False))
     return rh_c, opt_c, plt_c
+
+
+def _resolve_active_backend(req_backend: str, rh_base: dict[str, Any]) -> str:
+    if req_backend != "auto":
+        return req_backend
+    if rh_base.get("use_influxdb"):
+        return "influxdb"
+    if rh_base.get("use_victoriametrics"):
+        return "victoriametrics"
+    if rh_base.get("use_websocket"):
+        return "websocket"
+    return "hass"
+
+
+def build_history_cache_provenance(
+    backend: str,
+    retrieve_hass_conf: dict[str, Any],
+) -> dict[str, Any]:
+    """Build provenance metadata sidecar for a cached historical PV & load DataFrame."""
+    freq: pd.Timedelta = retrieve_hass_conf["optimization_time_step"]
+    return {
+        "schema": 1,
+        "backend": str(backend).lower(),
+        "pv_sensor": str(retrieve_hass_conf["sensor_power_photovoltaics"]),
+        "load_sensor": str(retrieve_hass_conf["sensor_power_load_no_var_loads"]),
+        "optimization_time_step_seconds": int(round(freq.total_seconds())),
+        "time_zone": str(retrieve_hass_conf["time_zone"]),
+        "load_negative": bool(retrieve_hass_conf.get("load_negative", False)),
+        "set_zero_min": bool(retrieve_hass_conf.get("set_zero_min", True)),
+    }
+
+
+def history_cache_meta_path(cache_path: pathlib.Path) -> pathlib.Path:
+    return cache_path.with_suffix(cache_path.suffix + ".meta.json")
+
+
+def write_history_cache_provenance(
+    cache_path: pathlib.Path,
+    backend: str,
+    retrieve_hass_conf: dict[str, Any],
+) -> None:
+    prov = build_history_cache_provenance(backend, retrieve_hass_conf)
+    history_cache_meta_path(cache_path).write_bytes(orjson.dumps(prov, option=orjson.OPT_INDENT_2))
+
+
+def is_valid_history_cache_provenance(
+    cache_path: pathlib.Path,
+    expected_backend: str,
+    retrieve_hass_conf: dict[str, Any],
+) -> bool:
+    """Validate that `<cache_path>.meta.json` exists and matches backend, sensors, and sampling config."""
+    meta_file = history_cache_meta_path(cache_path)
+    if not meta_file.is_file():
+        return False
+    try:
+        meta = orjson.loads(meta_file.read_bytes())
+    except Exception:
+        return False
+    if not isinstance(meta, dict):
+        return False
+    expected = build_history_cache_provenance(expected_backend, retrieve_hass_conf)
+    return all(meta.get(k) == val for k, val in expected.items())
+
+
+def _dataframe_matches_sampling_and_sensors(
+    df: pd.DataFrame,
+    retrieve_hass_conf: dict[str, Any],
+) -> bool:
+    var_pv = str(retrieve_hass_conf["sensor_power_photovoltaics"])
+    var_load_pos = str(retrieve_hass_conf["sensor_power_load_no_var_loads"]) + "_positive"
+    if var_pv not in df.columns or var_load_pos not in df.columns:
+        return False
+    if not isinstance(df.index, pd.DatetimeIndex) or len(df.index) < 2:
+        return False
+    freq: pd.Timedelta = retrieve_hass_conf["optimization_time_step"]
+    diffs = df.index.to_series().diff().dropna()
+    if diffs.empty:
+        return False
+    median_sec = float(diffs.median().total_seconds())
+    return abs(median_sec - freq.total_seconds()) <= 1.0
+
+
+def _read_single_cached_dataframe(
+    cpath: pathlib.Path,
+    rh_conf: dict[str, Any],
+    emhass_conf: dict[str, Any],
+) -> pd.DataFrame | None:
+    if cpath.suffix.lower() == ".csv":
+        cached_df = pd.read_csv(cpath, index_col=0)
+        cached_df.index = pd.to_datetime(cached_df.index, utc=True).tz_convert(rh_conf["time_zone"])
+        return cached_df
+    loaded = state_files.load_trusted_now(cpath, state_files.KIND_HISTORY, emhass_conf)
+    return loaded if isinstance(loaded, pd.DataFrame) else None
+
+
+def _try_load_cached_history(
+    cache_candidates: list[pathlib.Path],
+    days: int,
+    expected_backend: str,
+    rh_conf: dict[str, Any],
+    emhass_conf: dict[str, Any],
+    logger: logging.Logger,
+) -> pd.DataFrame | None:
+    freq: pd.Timedelta = rh_conf["optimization_time_step"]
+    needed_steps = int(days * pd.Timedelta(days=1) / freq)
+
+    for cpath in cache_candidates:
+        if not cpath.is_file():
+            continue
+        if not is_valid_history_cache_provenance(cpath, expected_backend, rh_conf):
+            continue
+        try:
+            cached_df = _read_single_cached_dataframe(cpath, rh_conf, emhass_conf)
+        except Exception:
+            continue
+        if cached_df is None or cached_df.empty or len(cached_df) < int(needed_steps * 0.85):
+            continue
+        if not _dataframe_matches_sampling_and_sensors(cached_df, rh_conf):
+            continue
+        df_slice = (
+            cached_df.copy()
+            if abs(len(cached_df) - needed_steps) <= 96
+            else cached_df.iloc[-needed_steps:].copy()
+        )
+        logger.info(
+            "Battery sizing & ROI: reusing cached history from %s (%d rows)",
+            cpath.name,
+            len(df_slice),
+        )
+        return df_slice
+    return None
+
+
+async def _retrieve_live_history(
+    active_backend: str,
+    days: int,
+    rh_conf: dict[str, Any],
+    parsed_params: dict[str, Any],
+    emhass_conf: dict[str, Any],
+    cache_dir: pathlib.Path,
+    logger: logging.Logger,
+) -> pd.DataFrame | None:
+    params_for_rh = copy.deepcopy(parsed_params)
+    rh_section = params_for_rh.setdefault("retrieve_hass_conf", {})
+    rh_section["use_influxdb"] = active_backend == "influxdb"
+    rh_section["use_victoriametrics"] = active_backend == "victoriametrics"
+    rh_section["use_websocket"] = active_backend == "websocket"
+
+    var_pv = rh_conf["sensor_power_photovoltaics"]
+    var_load = rh_conf["sensor_power_load_no_var_loads"]
+    try:
+        async with RetrieveHass(
+            rh_conf["hass_url"],
+            rh_conf["long_lived_token"],
+            rh_conf["optimization_time_step"],
+            rh_conf["time_zone"],
+            params_for_rh,
+            emhass_conf,
+            logger,
+        ) as rh:
+            ok = await rh.get_data(get_days_list(days), [var_load, var_pv])
+            if not ok or getattr(rh, "df_final", None) is None or rh.df_final.empty:
+                return None
+            prep_ok = rh.prepare_data(
+                var_load,
+                load_negative=rh_conf["load_negative"],
+                set_zero_min=rh_conf["set_zero_min"],
+                var_replace_zero=[var_pv],
+                var_interp=[var_pv, var_load],
+            )
+            if not prep_ok or rh.df_final.empty:
+                return None
+            df_raw = rh.df_final.copy()
+            try:
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                out_csv = cache_dir / f"webui_history_{days}d.csv"
+                df_raw.to_csv(out_csv)
+                write_history_cache_provenance(out_csv, active_backend, rh_conf)
+            except OSError:
+                pass
+            return df_raw
+    except Exception as exc:
+        logger.warning(
+            "Battery sizing & ROI: live %s retrieval unavailable (%s), falling back to synthetic demo",
+            active_backend,
+            type(exc).__name__,
+        )
+        return None
 
 
 async def compute_battery_techno_economic(
@@ -2508,9 +2984,9 @@ async def compute_battery_techno_economic(
     WebUI / API entry point for `POST /action/battery-techno-economic`.
 
     Validates runtime overrides, retrieves historical PV & load data from the configured
-    backend (or cached dataset, gracefully falling back to the synthetic benchmark when no
-    live DB/HA is reachable), runs the chained receding-horizon LP study off the event loop,
-    and records run telemetry in `last_run`.
+    backend (or provenance-verified cache, gracefully falling back to the synthetic benchmark
+    when no live DB/HA is reachable), runs the chained receding-horizon LP study off the event
+    loop, and records run telemetry in `last_run`.
     """
     t0 = time.perf_counter()
     rt = _parse_json_dict(
@@ -2534,114 +3010,36 @@ async def compute_battery_techno_economic(
     days = int(ds.get("historic_days", 365))
     req_backend = str(ds.get("backend", "auto")).lower()
     use_cached = bool(ds.get("use_cached_history", True))
-
     data_dir = pathlib.Path(emhass_conf["data_path"])
     cache_dir = data_dir / "battery_techno_economic"
-    cache_candidates = [
-        cache_dir / f"webui_history_{days}d.csv",
-        cache_dir / f"webui_history_{days}d.pkl",
-        cache_dir / "influx_1y_prepared.csv",
-        cache_dir / "influx_1y_prepared.pkl",
-    ]
 
     df_raw: pd.DataFrame | None = None
     source_used = "offline_demo"
 
     if get_data_from_file or req_backend == "offline_demo":
         df_raw = generate_synthetic_year_data(rh_conf, days=days)
-        source_used = "offline_demo"
     else:
-        # 1. Check matching local history cache if enabled
+        active_backend = _resolve_active_backend(req_backend, rh_base)
         if use_cached:
-            for cpath in cache_candidates:
-                if cpath.is_file():
-                    try:
-                        if cpath.suffix.lower() == ".csv":
-                            cached_df = pd.read_csv(cpath, index_col=0)
-                            cached_df.index = pd.to_datetime(cached_df.index, utc=True).tz_convert(
-                                rh_conf["time_zone"]
-                            )
-                        else:
-                            cached_df = state_files.load_trusted_now(
-                                cpath, state_files.KIND_HISTORY, emhass_conf
-                            )
-                        if isinstance(cached_df, pd.DataFrame) and not cached_df.empty:
-                            freq = rh_conf["optimization_time_step"]
-                            needed_steps = int(days * pd.Timedelta(days=1) / freq)
-                            if len(cached_df) >= int(needed_steps * 0.85):
-                                # Preserve full 1-year cached frame when within +/-2 days of requested span
-                                if abs(len(cached_df) - needed_steps) <= 96:
-                                    df_raw = cached_df.copy()
-                                else:
-                                    df_raw = cached_df.iloc[-needed_steps:].copy()
-                                source_used = "cached_history"
-                                logger.info(
-                                    "Battery sizing & ROI: reusing cached history from %s (%d rows)",
-                                    cpath.name,
-                                    len(df_raw),
-                                )
-                                break
-                    except Exception:
-                        continue
+            cache_candidates = [
+                cache_dir / f"webui_history_{days}d.csv",
+                cache_dir / f"webui_history_{days}d.pkl",
+                cache_dir / "influx_1y_prepared.csv",
+                cache_dir / "influx_1y_prepared.pkl",
+            ]
+            df_raw = _try_load_cached_history(
+                cache_candidates, days, active_backend, rh_conf, emhass_conf, logger
+            )
+            if df_raw is not None:
+                source_used = "cached_history"
 
-        # 2. Live retrieval via RetrieveHass if not satisfied by cache
         if df_raw is None:
-            params_for_rh = copy.deepcopy(parsed_params)
-            rh_section = params_for_rh.setdefault("retrieve_hass_conf", {})
-            if req_backend == "auto":
-                if rh_base.get("use_influxdb"):
-                    active_backend = "influxdb"
-                elif rh_base.get("use_victoriametrics"):
-                    active_backend = "victoriametrics"
-                elif rh_base.get("use_websocket"):
-                    active_backend = "websocket"
-                else:
-                    active_backend = "hass"
-            else:
-                active_backend = req_backend
+            df_raw = await _retrieve_live_history(
+                active_backend, days, rh_conf, parsed_params, emhass_conf, cache_dir, logger
+            )
+            if df_raw is not None:
+                source_used = active_backend
 
-            rh_section["use_influxdb"] = active_backend == "influxdb"
-            rh_section["use_victoriametrics"] = active_backend == "victoriametrics"
-            rh_section["use_websocket"] = active_backend == "websocket"
-
-            var_pv = rh_conf["sensor_power_photovoltaics"]
-            var_load = rh_conf["sensor_power_load_no_var_loads"]
-            try:
-                async with RetrieveHass(
-                    rh_conf["hass_url"],
-                    rh_conf["long_lived_token"],
-                    rh_conf["optimization_time_step"],
-                    rh_conf["time_zone"],
-                    params_for_rh,
-                    emhass_conf,
-                    logger,
-                ) as rh:
-                    days_list = get_days_list(days)
-                    ok = await rh.get_data(days_list, [var_load, var_pv])
-                    if ok and getattr(rh, "df_final", None) is not None and not rh.df_final.empty:
-                        prep_ok = rh.prepare_data(
-                            var_load,
-                            load_negative=rh_conf["load_negative"],
-                            set_zero_min=rh_conf["set_zero_min"],
-                            var_replace_zero=[var_pv],
-                            var_interp=[var_pv, var_load],
-                        )
-                        if prep_ok and not rh.df_final.empty:
-                            df_raw = rh.df_final.copy()
-                            source_used = active_backend
-                            try:
-                                cache_dir.mkdir(parents=True, exist_ok=True)
-                                df_raw.to_csv(cache_dir / f"webui_history_{days}d.csv")
-                            except OSError:
-                                pass
-            except Exception as exc:
-                logger.warning(
-                    "Battery sizing & ROI: live %s retrieval unavailable (%s), falling back to synthetic demo",
-                    active_backend,
-                    type(exc).__name__,
-                )
-
-        # 3. Graceful fallback to offline synthetic demo (same pattern as thermal-model-calibration)
         if df_raw is None:
             if req_backend not in ("auto", "offline_demo"):
                 logger.warning(
@@ -2652,9 +3050,7 @@ async def compute_battery_techno_economic(
             source_used = "offline_demo"
 
     t_retrieve = time.perf_counter() - t0
-    df_year = attach_tariff_forecasts(
-        df_raw, rh_conf, opt_conf, plt_conf, parsed_params, emhass_conf, logger
-    )
+    df_year = attach_tariff_forecasts(df_raw, rh_conf, opt_conf)
 
     t_solve_start = time.perf_counter()
     study_out = await asyncio.to_thread(
@@ -2690,6 +3086,63 @@ async def compute_battery_techno_economic(
     return study_out
 
 
+def _format_marginal_takeaway(
+    best_sc: BatteryScenario,
+    marginal_rows: list[dict[str, Any]],
+    l_yr: int,
+    cur: str,
+) -> str:
+    best_mode_margs = [m for m in marginal_rows if m.get("mode") == best_sc.mode]
+    if not best_mode_margs:
+        return ""
+    top_m = best_mode_margs[-1]
+    m_npv = float(top_m["npv_15_eur"])
+    m_lbl_esc = html.escape(str(top_m["label"]))
+    pay_esc = html.escape(fmt_yr(top_m["nominal_payback_yr"]))
+    if m_npv >= 0.0:
+        return (
+            f" Stepping up ({m_lbl_esc}) is also NPV-positive "
+            f"(<strong>{m_npv:+,.0f} {cur}</strong>, marginal payback <strong>{pay_esc}</strong>)."
+        )
+    return (
+        f" Stepping up ({m_lbl_esc}) shows diminishing marginal returns "
+        f"({l_yr}y marginal NPV <strong>{m_npv:+,.0f} {cur}</strong>, payback <strong>{pay_esc}</strong>)."
+    )
+
+
+def _format_arbitrage_takeaway(
+    best_sc: BatteryScenario,
+    pv_by_cand: dict[str, BatteryScenario],
+    arb_by_cand: dict[str, BatteryScenario],
+    metrics: dict[str, dict[str, Any]],
+    roi: dict[str, dict[str, Any]],
+    l_yr: int,
+    cur: str,
+) -> str:
+    if best_sc.candidate_key not in pv_by_cand or best_sc.candidate_key not in arb_by_cand:
+        return ""
+    pv_sc = pv_by_cand[best_sc.candidate_key]
+    arb_sc = arb_by_cand[best_sc.candidate_key]
+    arb_gain = float(roi[arb_sc.key]["year1_savings_eur"]) - float(
+        roi[pv_sc.key]["year1_savings_eur"]
+    )
+    arb_npv_delta = float(roi[arb_sc.key]["npv_15_eur"]) - float(roi[pv_sc.key]["npv_15_eur"])
+    extra_cyc = float(metrics[arb_sc.key]["efc_nominal"]) - float(metrics[pv_sc.key]["efc_nominal"])
+    meaningful_gain = max(15.0, 0.01 * best_sc.capex_eur)
+    if arb_npv_delta >= meaningful_gain and arb_gain >= meaningful_gain * 0.5:
+        return (
+            f" TOU grid arbitrage improves savings by <strong>{arb_gain:+,.1f} {cur}/yr</strong> "
+            f"({arb_npv_delta:+,.0f} {cur} {l_yr}y NPV vs PV-Only, {extra_cyc:+.0f} cycles/yr) — "
+            "enable grid charging (<code>set_nocharge_from_grid: false</code>)."
+        )
+    if extra_cyc > 20.0 and arb_gain < meaningful_gain:
+        return (
+            f" TOU grid arbitrage adds +{extra_cyc:.0f} extra cycles/yr for only "
+            f"{arb_gain:+,.1f} {cur}/yr — prefer PV-Only (<code>set_nocharge_from_grid: true</code>)."
+        )
+    return ""
+
+
 def build_sizing_takeaway_html(
     scenarios: list[BatteryScenario],
     metrics: dict[str, dict[str, Any]],
@@ -2697,85 +3150,45 @@ def build_sizing_takeaway_html(
     marginal_rows: list[dict[str, Any]],
     fin: FinancialAssumptions,
 ) -> str:
-    """Build a dynamic executive sizing takeaway adapting to all user-configured parameters & results."""
-    cur = html.escape(fin.currency)
-    l_yr = fin.horizon_lifetime_years
-    disc_pct = fin.discount_rate * 100.0
+    """Build a dynamic executive sizing takeaway ranking all evaluated scenarios (PV-Only & Arbitrage)."""
     batt_scs = [s for s in scenarios if s.use_battery]
     if not batt_scs:
         return ""
 
-    primaries = primary_candidate_scenarios(scenarios)
-    pv_by_cand = {s.candidate_key: s for s in scenarios if s.use_battery and s.mode == "pv_only"}
-    arb_by_cand = {s.candidate_key: s for s in scenarios if s.use_battery and s.mode == "arbitrage"}
+    cur = html.escape(fin.currency)
+    l_yr = fin.horizon_lifetime_years
+    disc_pct = fin.discount_rate * 100.0
+    pv_by_cand = {s.candidate_key: s for s in batt_scs if s.mode == "pv_only"}
+    arb_by_cand = {s.candidate_key: s for s in batt_scs if s.mode == "arbitrage"}
 
-    best_sc = max(primaries, key=lambda s: float(roi[s.key]["npv_15_eur"]))
+    best_sc = max(batt_scs, key=lambda s: float(roi[s.key]["npv_15_eur"]))
     r_best = roi[best_sc.key]
     best_npv = float(r_best["npv_15_eur"])
     be_capex = max(0.0, best_sc.capex_eur + best_npv)
-    best_name_esc = html.escape(best_sc.candidate_name)
+    best_lbl_esc = html.escape(best_sc.label)
+    pay_esc = html.escape(fmt_yr(r_best["nominal_payback_yr"]))
+    irr_esc = html.escape(fmt_pct(r_best["irr_15_pct"]))
 
     if best_npv >= 0.0:
         verdict = (
-            f"Best {l_yr}-year NPV candidate is <strong>{best_name_esc}</strong> "
+            f"Best {l_yr}-year NPV scenario is <strong>{best_lbl_esc}</strong> "
             f"(<strong>{best_npv:+,.0f} {cur}</strong> NPV at {disc_pct:.1f}% discount rate, "
-            f"escalated payback <strong>{html.escape(fmt_yr(r_best['nominal_payback_yr']))}</strong>, "
-            f"{l_yr}y IRR <strong>{html.escape(fmt_pct(r_best['irr_15_pct']))}</strong>, "
+            f"escalated payback <strong>{pay_esc}</strong>, "
+            f"{l_yr}y IRR <strong>{irr_esc}</strong>, "
             f"NPV=0 break-even CAPEX ≈ <strong>{be_capex:,.0f} {cur}</strong>)."
         )
     else:
         verdict = (
-            f"At current CAPEX and a {disc_pct:.1f}% discount rate, no candidate reaches positive {l_yr}-year NPV — "
-            f"closest is <strong>{best_name_esc}</strong> "
+            f"At current CAPEX and a {disc_pct:.1f}% discount rate, no scenario reaches positive {l_yr}-year NPV — "
+            f"closest is <strong>{best_lbl_esc}</strong> "
             f"({l_yr}y NPV <strong>{best_npv:+,.0f} {cur}</strong>, "
-            f"escalated payback <strong>{html.escape(fmt_yr(r_best['nominal_payback_yr']))}</strong>, "
-            f"{l_yr}y IRR <strong>{html.escape(fmt_pct(r_best['irr_15_pct']))}</strong>; "
+            f"escalated payback <strong>{pay_esc}</strong>, "
+            f"{l_yr}y IRR <strong>{irr_esc}</strong>; "
             f"target CAPEX ≤ <strong>{be_capex:,.0f} {cur}</strong> to break even in NPV terms)."
         )
 
-    marg_tip = ""
-    best_mode_margs = [m for m in marginal_rows if m.get("mode") == best_sc.mode]
-    if best_mode_margs:
-        top_m = best_mode_margs[-1]
-        m_npv = float(top_m["npv_15_eur"])
-        m_lbl_esc = html.escape(str(top_m["label"]))
-        if m_npv >= 0.0:
-            marg_tip = (
-                f" Stepping up ({m_lbl_esc}) is also NPV-positive "
-                f"(<strong>{m_npv:+,.0f} {cur}</strong>, marginal payback "
-                f"<strong>{html.escape(fmt_yr(top_m['nominal_payback_yr']))}</strong>)."
-            )
-        else:
-            marg_tip = (
-                f" Stepping up ({m_lbl_esc}) shows diminishing marginal returns "
-                f"({l_yr}y marginal NPV <strong>{m_npv:+,.0f} {cur}</strong>, payback "
-                f"<strong>{html.escape(fmt_yr(top_m['nominal_payback_yr']))}</strong>)."
-            )
-
-    arb_tip = ""
-    if best_sc.candidate_key in pv_by_cand and best_sc.candidate_key in arb_by_cand:
-        pv_sc = pv_by_cand[best_sc.candidate_key]
-        arb_sc = arb_by_cand[best_sc.candidate_key]
-        arb_gain = float(roi[arb_sc.key]["year1_savings_eur"]) - float(
-            roi[pv_sc.key]["year1_savings_eur"]
-        )
-        arb_npv_delta = float(roi[arb_sc.key]["npv_15_eur"]) - float(roi[pv_sc.key]["npv_15_eur"])
-        extra_cyc = float(metrics[arb_sc.key]["efc_nominal"]) - float(
-            metrics[pv_sc.key]["efc_nominal"]
-        )
-        meaningful_gain = max(15.0, 0.01 * best_sc.capex_eur)
-        if arb_npv_delta >= meaningful_gain and arb_gain >= meaningful_gain * 0.5:
-            arb_tip = (
-                f" TOU grid arbitrage improves savings by <strong>{arb_gain:+,.1f} {cur}/yr</strong> "
-                f"({arb_npv_delta:+,.0f} {cur} {l_yr}y NPV, {extra_cyc:+.0f} cycles/yr) — "
-                "enable grid charging (<code>set_nocharge_from_grid: false</code>)."
-            )
-        elif extra_cyc > 20.0 and arb_gain < meaningful_gain:
-            arb_tip = (
-                f" TOU grid arbitrage adds +{extra_cyc:.0f} extra cycles/yr for only "
-                f"{arb_gain:+,.1f} {cur}/yr — prefer PV-Only (<code>set_nocharge_from_grid: true</code>)."
-            )
-
+    marg_tip = _format_marginal_takeaway(best_sc, marginal_rows, l_yr, cur)
+    arb_tip = _format_arbitrage_takeaway(best_sc, pv_by_cand, arb_by_cand, metrics, roi, l_yr, cur)
     return (
         f'<p class="muted-hint"><strong>Sizing takeaway:</strong> {verdict}{marg_tip}{arb_tip}</p>'
     )
@@ -2848,7 +3261,10 @@ def get_injection_dict_battery_roi(study_out: dict[str, Any]) -> dict[str, str]:
             "Self-Cons",
             "PV Self-Consumption: % of solar generation kept on-site instead of exported.",
         ),
-        ("EFC", "Equivalent Full Cycles/yr: yearly discharged energy divided by battery capacity."),
+        (
+            "EFC",
+            "Equivalent Full Cycles/yr: yearly discharged energy divided by battery capacity.",
+        ),
         (
             "NPV",
             "Net Present Value: total profit in today's money after subtracting CAPEX and discounting future savings (NPV > 0 beats your Discount Rate).",
@@ -2868,8 +3284,8 @@ def get_injection_dict_battery_roi(study_out: dict[str, Any]) -> dict[str, str]:
     ]
     glossary_chips = "".join(
         f'<span class="glossary-chip">{html.escape(term)} '
-        f'<span class="info-tip info-tip-down" tabindex="0" role="note" '
-        f'aria-label="{html.escape(desc, quote=True)}" data-tip="{html.escape(desc, quote=True)}">i</span></span>'
+        f'<button type="button" class="info-tip info-tip-down" '
+        f'aria-label="{html.escape(desc, quote=True)}" data-tip="{html.escape(desc, quote=True)}">i</button></span>'
         for term, desc in glossary_items
     )
     glossary_bar = (

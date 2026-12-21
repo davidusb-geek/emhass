@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import pathlib
 
+import numpy as np
 import pytest
 
 from emhass import state_files, techno_economic, utils, web_server
@@ -57,6 +59,36 @@ def test_validate_webui_study_config_rejects_security_and_invalid_inputs():
         )
 
 
+def test_candidate_key_deduplication_and_irr_high_rate_expansion():
+    cfg = techno_economic.validate_and_build_webui_study_config(
+        {
+            "compare_grid_arbitrage": False,
+            "batteries": [
+                {"name": "pack_2", "nominal_capacity_wh": 5000, "capex": 1400},
+                {"name": "pack", "nominal_capacity_wh": 5000, "capex": 1450},
+                {"name": "pack", "nominal_capacity_wh": 7500, "capex": 2000},
+            ],
+        }
+    )
+    keys = [b["key"] for b in cfg["batteries"]]
+    assert len(set(keys)) == 3
+    assert keys == ["pack_2", "pack", "pack_3"]
+
+    scs = techno_economic.build_scenarios_from_config(cfg)
+    batt_scs = [s for s in scs if s.use_battery]
+    assert [s.candidate_name for s in batt_scs] == ["pack_2", "pack (#1)", "pack (#2)"]
+    assert len({s.key for s in batt_scs}) == 3
+
+    # High-return IRR (> +200%) expands upper bracket instead of returning None
+    high_irr = techno_economic._solve_irr(np.array([-100.0, 450.0, 450.0]))
+    assert high_irr is not None and high_irr > 350.0
+
+    # Cash flows outside supported IRR domain or non-positive returns still return None
+    assert techno_economic._solve_irr(np.array([-1000.0, 1.0, 1.0])) is None
+    assert techno_economic._solve_irr(np.array([-100.0, -10.0, 5.0])) is None
+    assert techno_economic._solve_irr(np.array([100.0, 50.0])) is None
+
+
 def test_compute_battery_techno_economic_three_candidates_and_xss_escaping(
     tmp_path: pathlib.Path,
 ):
@@ -89,11 +121,12 @@ def test_compute_battery_techno_economic_three_candidates_and_xss_escaping(
                     "ac_rte": 0.80,
                 },
                 {
-                    "name": "Pack 15",
+                    "name": "Pack 10",
                     "nominal_capacity_wh": 15000,
                     "capex": 3600,
                     "charge_power_max_w": 3500,
                     "ac_rte": 0.82,
+                    "nocharge_from_grid": False,
                 },
             ],
         }
@@ -103,13 +136,16 @@ def test_compute_battery_techno_economic_three_candidates_and_xss_escaping(
         )
         assert result["data_source"] == "offline_demo"
         assert len(result["scenarios"]) == 4  # baseline + 3 packs
-        assert len(result["marginal_roi"]) == 2  # 5->10 and 10->15
-        assert set(result["tables"].keys()) == {
-            "table1_energy_kpis",
-            "table2_financial_roi",
-            "table3_monthly_breakdown",
-            "table4_sensitivity",
-        }
+        # Duplicate names "Pack 10" stay distinct in monthly and sensitivity tables
+        t3_cols = list(result["tables"]["table3_monthly_breakdown"].columns)
+        assert "Autarky Pack 10 (#1) (%)" in t3_cols
+        assert "Autarky Pack 10 (#2) (%)" in t3_cols
+
+        # Arbitrage-only candidate marks physical fast-sim sensitivity rows as N/A (PV-only sim)
+        t4 = result["tables"]["table4_sensitivity"]
+        promo_row = t4.iloc[-1]
+        assert promo_row["Pack 10 (#2) Payback"] == techno_economic.NA_PV_ONLY_SIM
+        assert promo_row["Pack 10 (#1) Payback"] != techno_economic.NA_PV_ONLY_SIM
 
         inj = techno_economic.get_injection_dict_battery_roi(result)
         assert "<script>alert(" not in inj["subsubtitle0"]
@@ -137,7 +173,6 @@ def test_compute_battery_techno_economic_three_candidates_and_xss_escaping(
         ):
             assert expected_key in inj
 
-        # Chart titles should be unnumbered so tabbed and All-View layouts never look out of order
         for fig in result["figures"].values():
             title_txt = str(fig.layout.title.text or "")
             assert not title_txt.startswith(("1.", "2.", "3.", "4.", "5.", "6.", "7.", "8."))
@@ -188,7 +223,7 @@ def test_dynamic_sizing_takeaway_adapts_to_npv_and_arbitrage():
         inverter_is_hybrid=False,
     )
 
-    # Case A: Positive NPV + strongly profitable TOU grid arbitrage
+    # Case A: Positive NPV where TOU grid arbitrage out-earns PV-Only
     takeaway_pos = techno_economic.build_sizing_takeaway_html(
         scenarios=[sc_pv, sc_arb],
         metrics={
@@ -209,12 +244,23 @@ def test_dynamic_sizing_takeaway_adapts_to_npv_and_arbitrage():
                 "year1_savings_eur": 245.0,
             },
         },
-        marginal_rows=[],
+        marginal_rows=[
+            {
+                "mode": "arbitrage",
+                "label": "Marginal +5.0 kWh",
+                "npv_15_eur": 180.0,
+                "nominal_payback_yr": 9.2,
+            }
+        ],
         fin=fin,
     )
-    assert "Best 15-year NPV candidate is <strong>Custom 7 kWh</strong>" in takeaway_pos
-    assert "+640 €" in takeaway_pos
+    assert (
+        "Best 15-year NPV scenario is <strong>Custom 7 kWh (PV + Grid Arbitrage)</strong>"
+        in takeaway_pos
+    )
+    assert "+1,120 €" in takeaway_pos
     assert "set_nocharge_from_grid: false" in takeaway_pos
+    assert "also NPV-positive" in takeaway_pos
 
     # Case B: Negative NPV + high-cycling low-gain TOU arbitrage
     takeaway_neg = techno_economic.build_sizing_takeaway_html(
@@ -237,15 +283,23 @@ def test_dynamic_sizing_takeaway_adapts_to_npv_and_arbitrage():
                 "year1_savings_eur": 95.0,
             },
         },
-        marginal_rows=[],
+        marginal_rows=[
+            {
+                "mode": "arbitrage",
+                "label": "Marginal +5.0 kWh",
+                "npv_15_eur": -410.0,
+                "nominal_payback_yr": None,
+            }
+        ],
         fin=fin,
     )
-    assert "no candidate reaches positive 15-year NPV" in takeaway_neg
-    assert "target CAPEX ≤ <strong>950 €</strong>" in takeaway_neg
+    assert "no scenario reaches positive 15-year NPV" in takeaway_neg
+    assert "target CAPEX ≤ <strong>955 €</strong>" in takeaway_neg
     assert "set_nocharge_from_grid: true" in takeaway_neg
+    assert "diminishing marginal returns" in takeaway_neg
 
 
-def test_cached_csv_history_arbitrage_and_validators(tmp_path: pathlib.Path):
+def test_cached_csv_history_provenance_and_validators(tmp_path: pathlib.Path):
     merged = techno_economic.deep_merge_study_config(
         techno_economic.DEFAULT_STUDY_CONFIG,
         {"financial": {"discount_rate": 0.04}, "currency_symbol": "£"},
@@ -283,16 +337,50 @@ def test_cached_csv_history_arbitrage_and_validators(tmp_path: pathlib.Path):
         config = await utils.build_config(emhass_conf, logger, emhass_conf["defaults_path"])
         _, secrets = await utils.build_secrets(emhass_conf, logger, no_response=True)
         params = await utils.build_params(emhass_conf, secrets, config, logger)
-        import copy
-
         rh_conf, _, _ = utils.get_yaml_parse(copy.deepcopy(params), logger)
 
         cache_dir = tmp_path / "battery_techno_economic"
         cache_dir.mkdir(parents=True, exist_ok=True)
+        csv_cache = cache_dir / "webui_history_16d.csv"
         df_synth = techno_economic.generate_synthetic_year_data(rh_conf, days=16)
-        df_synth.to_csv(cache_dir / "webui_history_16d.csv")
+        df_synth.to_csv(csv_cache)
 
-        out = await techno_economic.compute_battery_techno_economic(
+        # 1. Missing provenance sidecar -> treated as cache miss (falls back to offline_demo)
+        out_missing_prov = await techno_economic.compute_battery_techno_economic(
+            emhass_conf,
+            params,
+            {
+                "backend": "auto",
+                "historic_days": 16,
+                "use_cached_history": True,
+                "compare_grid_arbitrage": False,
+                "batteries": [{"name": "Pack A", "nominal_capacity_wh": 5000, "capex": 1400}],
+            },
+            logger,
+            get_data_from_file=False,
+        )
+        assert out_missing_prov["data_source"] == "offline_demo"
+
+        # 2. Mismatched backend provenance (influxdb vs active hass) -> cache miss
+        techno_economic.write_history_cache_provenance(csv_cache, "influxdb", rh_conf)
+        out_mismatch_prov = await techno_economic.compute_battery_techno_economic(
+            emhass_conf,
+            params,
+            {
+                "backend": "hass",
+                "historic_days": 16,
+                "use_cached_history": True,
+                "compare_grid_arbitrage": False,
+                "batteries": [{"name": "Pack A", "nominal_capacity_wh": 5000, "capex": 1400}],
+            },
+            logger,
+            get_data_from_file=False,
+        )
+        assert out_mismatch_prov["data_source"] == "offline_demo"
+
+        # 3. Matching provenance (hass + matching sensors & timestep) -> reused as cached_history
+        techno_economic.write_history_cache_provenance(csv_cache, "hass", rh_conf)
+        out_hit = await techno_economic.compute_battery_techno_economic(
             emhass_conf,
             params,
             {
@@ -308,8 +396,8 @@ def test_cached_csv_history_arbitrage_and_validators(tmp_path: pathlib.Path):
             logger,
             get_data_from_file=False,
         )
-        assert out["data_source"] == "cached_history"
-        assert len(out["scenarios"]) == 5  # baseline + 2 * (pv_only + arbitrage)
+        assert out_hit["data_source"] == "cached_history"
+        assert len(out_hit["scenarios"]) == 5  # baseline + 2 * (pv_only + arbitrage)
 
     asyncio.run(_run())
 
@@ -372,5 +460,16 @@ def test_web_server_battery_techno_economic_action_route(
         tpl_html = await tpl_resp.get_data(as_text=True)
         assert "Home Battery Sizing &amp; Techno-Economic ROI Analysis" in tpl_html
         assert 'data-plot-key="figure_roi_sensitivity"' in tpl_html
+
+        # Verify unexpected runtime failure branch returns clean untainted 400
+        async def _boom(*_args, **_kwargs):
+            raise RuntimeError("solver boom")
+
+        monkeypatch.setattr(web_server, "compute_battery_techno_economic", _boom)
+        err_resp = await client.post("/action/battery-techno-economic", json={})
+        assert err_resp.status_code == 400
+        err_body = await err_resp.get_data(as_text=True)
+        assert "Battery sizing & ROI failed" in err_body
+        assert "solver boom" not in err_body
 
     asyncio.run(_run())

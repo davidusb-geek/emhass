@@ -58,9 +58,10 @@ curl -H "Authorization: Bearer $EMHASS_API_TOKEN" \
 
 ### Method 2 — Standalone CLI Script
 
-From the repository root (inside your virtual environment):
+From the repository root (inside your virtual environment), first install the standalone script dependencies (`tabulate`, plus `kaleido` if you plan to export static PNG charts with `--save-images`), then run the tool:
 
 ```bash
+pip install -r scripts/requirements.txt
 python scripts/battery_techno_economic_analysis.py --open-browser
 ```
 
@@ -94,14 +95,14 @@ DEFAULT_STUDY_CONFIG = {
     "study_subtitle": "5 kWp PV System • AC-Coupled LFP Battery Sizing & Arbitrage Study",
     "currency_symbol": "€",
     "data_source": {
-        "backend": "influxdb",          # "influxdb" | "victoriametrics" | "websocket" | "hass"
+        "backend": "influxdb",  # "influxdb" | "victoriametrics" | "websocket" | "hass"
         "historic_days": 365,
         "output_subdir": "battery_techno_economic",
         "cache_filename": "influx_1y_prepared.pkl",
         "results_filename": "scenarios_1y_results.pkl",
-        "pv_sensor": None,              # None = inherit sensor_power_photovoltaics
-        "load_sensor": None,            # None = inherit sensor_power_load_no_var_loads
-        "influxdb_host": None,          # Optional host/port/db/SSL overrides
+        "pv_sensor": None,  # None = inherit sensor_power_photovoltaics
+        "load_sensor": None,  # None = inherit sensor_power_load_no_var_loads
+        "influxdb_host": None,  # Optional host/port/db/SSL overrides
         "influxdb_port": None,
         "influxdb_database": None,
         "influxdb_use_ssl": None,
@@ -111,16 +112,16 @@ DEFAULT_STUDY_CONFIG = {
         "include_deferrable_loads": False,  # False = pure battery LP; True = include deferrables
         "inverter_is_hybrid": False,
         "set_nodischarge_to_grid": True,
-        "compare_grid_arbitrage": True,     # Evaluates both PV-Only and TOU Grid Arbitrage
-        "lookahead_days": 2,                # 48h receding-horizon window, committing 24h/step
+        "compare_grid_arbitrage": True,  # Evaluates both PV-Only and TOU Grid Arbitrage
+        "lookahead_days": 2,  # 48h receding-horizon window, committing 24h/step
         "photovoltaic_production_sell_price": 0.04,
-        "load_peak_hours_cost": None,       # None = inherit from EMHASS config
+        "load_peak_hours_cost": None,  # None = inherit from EMHASS config
         "load_offpeak_hours_cost": None,
     },
     "financial": {
-        "elec_inflation_rate": 0.02,        # +2.0%/yr annual electricity tariff escalation
-        "discount_rate": 0.03,              # 3.0%/yr discount rate for NPV & LCOS
-        "annual_degradation_rate": 0.015,   # 1.5%/yr calendar fade floor
+        "elec_inflation_rate": 0.02,  # +2.0%/yr annual electricity tariff escalation
+        "discount_rate": 0.03,  # 3.0%/yr discount rate for NPV & LCOS
+        "annual_degradation_rate": 0.015,  # 1.5%/yr calendar fade floor
         "horizon_warranty_years": 10,
         "horizon_lifetime_years": 15,
         "horizon_plot_years": 20,
@@ -135,9 +136,9 @@ DEFAULT_STUDY_CONFIG = {
             "discharge_power_max_w": 2500.0,
             "soc_min": 0.10,
             "soc_max": 1.00,
-            "ac_rte": 0.75,                 # Split symmetrically: sqrt(0.75) charge & discharge
-            "nocharge_from_grid": True,     # Used when compare_grid_arbitrage is False
-            "inverter_is_hybrid": None,     # Optional per-candidate hybrid override
+            "ac_rte": 0.75,  # Split symmetrically: sqrt(0.75) charge & discharge
+            "nocharge_from_grid": True,  # Used when compare_grid_arbitrage is False
+            "inverter_is_hybrid": None,  # Optional per-candidate hybrid override
             "warranty_years": 10,
             "rated_cycles": 10000,
         },
@@ -214,17 +215,17 @@ $$
 
 ## Understanding the Generated Tables & Charts
 
-All outputs are written to `data/battery_techno_economic/`:
-
-- `battery_roi_dashboard.html` — self-contained interactive Plotly dashboard with KPI cards, all four tables, and all eight interactive figures.
-- `summary_report.md` and `table1_energy_kpis.csv` … `table4_sensitivity.csv`.
+- **Web UI & REST action (`POST /action/battery-techno-economic`):** Persists the rendered KPI summary banner, all four tables, and all eight interactive Plotly figures directly for the Web UI Results page (`GET /template`) without writing standalone report files.
+- **Standalone CLI (`scripts/battery_techno_economic_analysis.py`):** Writes report artifacts to `data/<output_subdir>/` (`data/battery_techno_economic/` by default, configurable via `data_source["output_subdir"]`):
+  - `battery_roi_dashboard.html` — self-contained offline interactive Plotly dashboard with KPI cards, all four tables, and all eight interactive figures.
+  - `summary_report.md` and `table1_energy_kpis.csv` … `table4_sensitivity.csv`.
 
 ### Summary Tables
 
 1. **Table 1 — Annual Energy Balance & Technical KPIs:** Annual PV production, load, Peak/Off-Peak grid imports, exports, **PV Self-Consumption (%)**, **Self-Sufficiency / Autarky (%)**, battery charge/discharge kWh, conversion heat losses, share of charging sourced from PV vs grid arbitrage, **Equivalent Full Cycles (`EFC/yr`)**, and years to reach `rated_cycles`.
 2. **Table 2 — Financial Breakdown, Payback, NPV, IRR & Marginal Step-Up ROI:** Annual import cost, export credit, net bill, annual & monthly savings, Year-1 ROI, Static / Escalated / Discounted Payback, 10-year & 15-year **NPV**, **IRR**, **Nominal Net Profit**, **CAPEX-LCOS (`¤/kWh` discharged)**, plus **Marginal Step-Up rows** isolating whether jumping to the next battery tier pays for its own incremental cost.
 3. **Table 3 — Monthly Breakdown (Jan–Dec):** Monthly PV, load, autarky, self-consumption, EFC cycles, net bills, and monthly savings per candidate.
-4. **Table 4 — Sensitivity Matrix:** Payback and NPV sensitivity across electricity inflation (`0%` to `+6%/yr`), higher/lower AC RTE (`85%` vs `70%`), shared-circuit power caps (`800 W`), zero feed-in tariff (`0 c¤/kWh`), `+25%` retail tariffs, and `-20%` hardware promotions.
+4. **Table 4 — Sensitivity Matrix:** Payback and NPV sensitivity across electricity inflation (`0%` to `+6%/yr`), higher/lower AC RTE (`85%` vs `70%`), shared-circuit power caps (`800 W`), zero feed-in tariff (`0 c¤/kWh`), `+25%` retail tariffs, and `-20%` hardware promotions. Note that the physical perturbation rows and the 2D sensitivity heatmap (`Figure 8`) use a fast calibrated **PV-only** yearly simulator rather than running a separate 365-day CVXPY optimization for every grid point, and do not model grid-charging arbitrage (arbitrage-only configurations report `N/A (PV-only sim)` on those rows; run the full LP via Table 1 & Table 2 to compare TOU grid arbitrage outcomes).
 
 ### Interactive Visualizations (`battery_roi_dashboard.html`)
 

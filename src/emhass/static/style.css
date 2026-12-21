@@ -1280,6 +1280,9 @@ table.mystyle tbody tr:nth-child(even) td:first-child {
   justify-content: center;
   width: 1.05rem;
   height: 1.05rem;
+  padding: 0;
+  min-height: 0;
+  appearance: none;
   border-radius: 999px;
   background: var(--accent-soft);
   border: 1px solid var(--accent);

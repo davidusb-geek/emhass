@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import copy
+import html as html_lib
 import json
 import pathlib
 import pickle
@@ -38,13 +39,16 @@ from emhass.techno_economic import (
     FinancialAssumptions,
     attach_tariff_forecasts,
     build_sizing_takeaway_html,
+    clear_deferrable_load_settings,
     deep_merge_study_config,
     fmt_pct,
     fmt_yr,
     generate_synthetic_year_data,
+    is_valid_history_cache_provenance,
     primary_candidate_scenarios,
     render_table_with_header_tooltips,
     run_study_on_prepared_dataframe,
+    write_history_cache_provenance,
 )
 from emhass.utils import (
     build_config,
@@ -150,12 +154,13 @@ async def load_emhass_configuration(
     logger: Any,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Load EMHASS config + secrets_emhass.yaml + study_cfg overrides."""
-    config_source = (
-        emhass_conf["config_path"]
-        if emhass_conf["config_path"].is_file()
-        else emhass_conf["defaults_path"]
+    config_path = str(emhass_conf["config_path"]) if emhass_conf["config_path"].is_file() else None
+    config = await build_config(
+        emhass_conf,
+        logger,
+        str(emhass_conf["defaults_path"]),
+        config_path=config_path,
     )
-    config = await build_config(emhass_conf, logger, config_source)
 
     raw_secrets = _load_raw_yaml(emhass_conf["secrets_path"])
     forwarded_keys = (
@@ -213,21 +218,7 @@ async def load_emhass_configuration(
         config["load_offpeak_hours_cost"] = float(sys_ov["load_offpeak_hours_cost"])
 
     if not sys_ov.get("include_deferrable_loads", False):
-        config["number_of_deferrable_loads"] = 0
-        config["nominal_power_of_deferrable_loads"] = []
-        config["minimum_power_of_deferrable_loads"] = []
-        config["operating_hours_of_each_deferrable_load"] = []
-        config["treat_deferrable_load_as_semi_cont"] = []
-        config["set_deferrable_load_single_constant"] = []
-        config["set_deferrable_startup_penalty"] = []
-        config["deferrable_load_max_cost"] = []
-        config["set_deferrable_max_startups"] = []
-        config["def_minimum_on_time"] = []
-        config["def_minimum_off_time"] = []
-        config["start_timesteps_of_each_deferrable_load"] = []
-        config["end_timesteps_of_each_deferrable_load"] = []
-        config["is_electric_load"] = []
-        config["cost_forecast_per_deferrable_load"] = []
+        clear_deferrable_load_settings(config)
 
     config["set_nodischarge_to_grid"] = bool(sys_ov.get("set_nodischarge_to_grid", True))
     config["inverter_is_hybrid"] = bool(sys_ov.get("inverter_is_hybrid", False))
@@ -249,8 +240,6 @@ async def load_emhass_configuration(
     )
     if args.influx_user is not None:
         secrets["influxdb_username"] = args.influx_user
-    if args.influx_password is not None:
-        secrets["influxdb_password"] = args.influx_password
 
     params = await build_params(emhass_conf, secrets, config, logger)
     retrieve_hass_conf, optim_conf, plant_conf = get_yaml_parse(params, logger)
@@ -281,7 +270,11 @@ async def retrieve_or_load_year_data(
             f"Running in --synthetic-demo mode ({days}-day synthetic PV & load profiles)."
         )
         df = generate_synthetic_year_data(retrieve_hass_conf, days=days)
-    elif cache_path.is_file() and not refresh_data:
+    elif (
+        cache_path.is_file()
+        and not refresh_data
+        and is_valid_history_cache_provenance(cache_path, backend, retrieve_hass_conf)
+    ):
         logger.info(f"Loading cached prepared dataset from {cache_path}")
         with open(cache_path, "rb") as f:
             df = pickle.load(f)
@@ -335,11 +328,10 @@ async def retrieve_or_load_year_data(
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         with open(cache_path, "wb") as f:
             pickle.dump(df, f)
+        write_history_cache_provenance(cache_path, backend, retrieve_hass_conf)
         logger.info(f"Saved prepared dataset cache to {cache_path}")
 
-    return attach_tariff_forecasts(
-        df, retrieve_hass_conf, optim_conf, plant_conf, params, emhass_conf, logger
-    )
+    return attach_tariff_forecasts(df, retrieve_hass_conf, optim_conf)
 
 
 async def execute_techno_economic_study(
@@ -402,15 +394,15 @@ def export_html_dashboard(
     is_synthetic: bool,
 ) -> None:
     """Render a standalone self-contained HTML report for offline viewing & sharing."""
-    cur = fin.currency
+    cur = html_lib.escape(fin.currency)
     l_yr = fin.horizon_lifetime_years
     m_base = metrics_by_key["no_battery"]
     primaries = primary_candidate_scenarios(scenarios)
     arb_by_cand = {s.candidate_key: s for s in scenarios if s.use_battery and s.mode == "arbitrage"}
 
-    start_str = df_year.index[0].strftime("%Y-%m-%d")
-    end_str = df_year.index[-1].strftime("%Y-%m-%d")
-    backend_name = str(study_cfg["data_source"].get("backend", "influxdb")).upper()
+    start_str = html_lib.escape(df_year.index[0].strftime("%Y-%m-%d"))
+    end_str = html_lib.escape(df_year.index[-1].strftime("%Y-%m-%d"))
+    backend_name = html_lib.escape(str(study_cfg["data_source"].get("backend", "influxdb")).upper())
     banner_html = (
         "<div class='banner-warn'>SYNTHETIC DEMO DATA — Connect a live historical backend (InfluxDB / VictoriaMetrics / HA WebSocket) and run without --synthetic-demo for real household history.</div>"
         if is_synthetic
@@ -427,6 +419,10 @@ def export_html_dashboard(
     for sc in primaries:
         m_sc = metrics_by_key[sc.key]
         r_sc = roi_by_key[sc.key]
+        cand_name_esc = html_lib.escape(sc.candidate_name)
+        color_esc = html_lib.escape(sc.color, quote=True)
+        pay_esc = html_lib.escape(fmt_yr(r_sc["nominal_payback_yr"]))
+        irr_esc = html_lib.escape(fmt_pct(r_sc["irr_15_pct"]))
         arb_note = ""
         if sc.candidate_key in arb_by_cand and arb_by_cand[sc.candidate_key].key != sc.key:
             r_arb = roi_by_key[arb_by_cand[sc.candidate_key].key]
@@ -434,23 +430,26 @@ def export_html_dashboard(
             arb_note = f" • Arbitrage Δ: {arb_delta:+.1f} {cur}/yr"
         kpi_cards.append(
             f"""<div class="card">
-              <div class="kpi-title">{sc.candidate_name} ({sc.capex_eur:,.0f} {cur})</div>
-              <div class="kpi-val">{r_sc["year1_savings_eur"]:+.0f} {cur}/yr <span style="font-size:0.95rem;color:{sc.color}">({fmt_yr(r_sc["nominal_payback_yr"])})</span></div>
-              <div class="kpi-sub">{l_yr}y NPV: {r_sc["npv_15_eur"]:+.0f} {cur} • IRR: {fmt_pct(r_sc["irr_15_pct"])}<br>Autarky: {m_sc["autarky_pct"]:.1f}%{arb_note}</div>
+              <div class="kpi-title">{cand_name_esc} ({sc.capex_eur:,.0f} {cur})</div>
+              <div class="kpi-val">{r_sc["year1_savings_eur"]:+.0f} {cur}/yr <span style="font-size:0.95rem;color:{color_esc}">({pay_esc})</span></div>
+              <div class="kpi-sub">{l_yr}y NPV: {r_sc["npv_15_eur"]:+.0f} {cur} • IRR: {irr_esc}<br>Autarky: {m_sc["autarky_pct"]:.1f}%{arb_note}</div>
             </div>"""
         )
     for r_m in [m for m in marginal_rows if m.get("mode") == "pv_only"]:
+        lbl_esc = html_lib.escape(str(r_m["label"]))
+        pay_m_esc = html_lib.escape(fmt_yr(r_m["nominal_payback_yr"]))
+        irr_m_esc = html_lib.escape(fmt_pct(r_m["irr_15_pct"]))
         kpi_cards.append(
             f"""<div class="card">
-              <div class="kpi-title">{r_m["label"]} (+{r_m["capex_eur"]:,.0f} {cur})</div>
-              <div class="kpi-val">{r_m["year1_savings_eur"]:+.0f} {cur}/yr <span style="font-size:0.95rem;color:var(--muted)">({fmt_yr(r_m["nominal_payback_yr"])})</span></div>
-              <div class="kpi-sub">{l_yr}y Marginal NPV: {r_m["npv_15_eur"]:+.0f} {cur}<br>{l_yr}y Marginal IRR: {fmt_pct(r_m["irr_15_pct"])}</div>
+              <div class="kpi-title">{lbl_esc} (+{r_m["capex_eur"]:,.0f} {cur})</div>
+              <div class="kpi-val">{r_m["year1_savings_eur"]:+.0f} {cur}/yr <span style="font-size:0.95rem;color:var(--muted)">({pay_m_esc})</span></div>
+              <div class="kpi-sub">{l_yr}y Marginal NPV: {r_m["npv_15_eur"]:+.0f} {cur}<br>{l_yr}y Marginal IRR: {irr_m_esc}</div>
             </div>"""
         )
 
     fig_divs = []
     for idx, (_, fig) in enumerate(figs.items()):
-        include_js = "cdn" if idx == 0 else False
+        include_js = idx == 0
         fig_html = pio.to_html(fig, full_html=False, include_plotlyjs=include_js)
         fig_divs.append(f"<div class='card chart-card'>{fig_html}</div>")
 
@@ -462,8 +461,12 @@ def export_html_dashboard(
     def _df_html(df: pd.DataFrame) -> str:
         return render_table_with_header_tooltips(df, table_class="data-table")
 
-    title_str = str(study_cfg.get("study_title", "Home Battery Techno-Economic & ROI Analysis"))
-    sub_prefix = str(study_cfg.get("study_subtitle", "EMHASS Battery Sizing Study"))
+    title_str = html_lib.escape(
+        str(study_cfg.get("study_title", "Home Battery Techno-Economic & ROI Analysis"))
+    )
+    sub_prefix = html_lib.escape(
+        str(study_cfg.get("study_subtitle", "EMHASS Battery Sizing Study"))
+    )
 
     html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -503,7 +506,8 @@ def export_html_dashboard(
   .th-with-tip {{ display: inline-flex; align-items: center; gap: 4px; }}
   .info-tip {{
     position: relative; display: inline-flex; align-items: center; justify-content: center;
-    width: 16px; height: 16px; border-radius: 999px; background: #e0f2fe; border: 1px solid #0284c7;
+    width: 16px; height: 16px; padding: 0; appearance: none; border-radius: 999px;
+    background: #e0f2fe; border: 1px solid #0284c7;
     color: #0284c7; font-family: Georgia, serif; font-style: italic; font-size: 11px; font-weight: 700;
     cursor: help;
   }}
@@ -639,10 +643,10 @@ def parse_args() -> argparse.Namespace:
         "--influx-db", type=str, default=None, help="Override InfluxDB v1 database name"
     )
     parser.add_argument(
-        "--influx-user", type=str, default=None, help="Override InfluxDB v1 username"
-    )
-    parser.add_argument(
-        "--influx-password", type=str, default=None, help="Override InfluxDB v1 password"
+        "--influx-user",
+        type=str,
+        default=None,
+        help="Override InfluxDB v1 username (set password via secrets_emhass.yaml or INFLUXDB_PASSWORD)",
     )
     parser.add_argument(
         "--influx-measurement", type=str, default=None, help="Override InfluxDB v1 measurement"

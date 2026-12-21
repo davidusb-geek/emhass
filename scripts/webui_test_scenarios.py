@@ -504,7 +504,11 @@ def _copy_offline_fixtures(target_dir: Path) -> None:
     if roi_cache.is_file():
         dst_roi = target_dir / "battery_techno_economic"
         dst_roi.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(roi_cache, dst_roi / "influx_1y_prepared.pkl")
+        dst_pkl = dst_roi / "influx_1y_prepared.pkl"
+        shutil.copy2(roi_cache, dst_pkl)
+        roi_meta = techno_economic.history_cache_meta_path(roi_cache)
+        if roi_meta.is_file():
+            shutil.copy2(roi_meta, techno_economic.history_cache_meta_path(dst_pkl))
 
 
 def _build_system_badges_html(config: dict[str, Any]) -> str:
@@ -766,9 +770,13 @@ async def _execute_scenario_action(
         return utils.get_injection_dict_thermal_calibration(calib), optim_status, elapsed
 
     if spec.action == "battery-techno-economic":
-        has_local_cache = (
-            scen_dir / "battery_techno_economic" / "influx_1y_prepared.pkl"
-        ).is_file()
+        import copy
+
+        cached_pkl = scen_dir / "battery_techno_economic" / "influx_1y_prepared.pkl"
+        has_local_cache = cached_pkl.is_file()
+        if has_local_cache and not techno_economic.history_cache_meta_path(cached_pkl).is_file():
+            rh_p, _, _ = utils.get_yaml_parse(copy.deepcopy(params), logger)
+            techno_economic.write_history_cache_provenance(cached_pkl, "hass", rh_p)
         study_out = await techno_economic.compute_battery_techno_economic(
             emhass_conf,
             params,

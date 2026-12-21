@@ -53,7 +53,7 @@ const VIEW_ROOT_ID = { basic: "basic", advanced: "advance" };
 //add listeners to buttons (based on page)
 async function loadButtons(page) {
   switch (page) {
-    case "advanced":
+    case "advanced": {
       ADVANCED_ACTION_IDS.forEach((id) =>
         document
           .getElementById(id)
@@ -85,6 +85,7 @@ async function loadButtons(page) {
         batteryRoiBtn.addEventListener("click", () => runBatteryTechnoEconomic());
       }
       break;
+    }
     case "basic":
       document
         .getElementById("dayahead-optim-basic")
@@ -1587,6 +1588,7 @@ function initBatteryRoiPanel() {
   if (!listEl || typeof listEl.querySelectorAll !== "function") {
     return;
   }
+  const boundRemoveBtns = typeof WeakSet === "function" ? new WeakSet() : null;
 
   function wireRemoveButtons() {
     const cards = Array.prototype.slice.call(
@@ -1600,14 +1602,12 @@ function initBatteryRoiPanel() {
       const rmBtn = card.querySelector(".battery-roi-remove-btn");
       if (rmBtn) {
         rmBtn.disabled = cards.length <= 1;
-        if (!rmBtn.dataset || !rmBtn.dataset.boundRemove) {
-          if (rmBtn.dataset) {
-            rmBtn.dataset.boundRemove = "1";
-          }
+        if (boundRemoveBtns && !boundRemoveBtns.has(rmBtn)) {
+          boundRemoveBtns.add(rmBtn);
           rmBtn.addEventListener("click", function () {
             const current = listEl.querySelectorAll(".battery-roi-candidate-card");
             if (current.length > 1 && card.parentNode === listEl) {
-              listEl.removeChild(card);
+              card.remove();
               wireRemoveButtons();
             }
           });
@@ -1630,7 +1630,9 @@ function initBatteryRoiPanel() {
       const defCapex = Math.round(1100 * nextNum + 500);
       const card = document.createElement("div");
       card.className = "thermal-load-card battery-roi-candidate-card";
-      card.setAttribute("data-roi-candidate", String(nextNum));
+      if (card.dataset) {
+        card.dataset.roiCandidate = String(nextNum);
+      }
       card.innerHTML =
         '<div class="thermal-load-card-head">' +
         "<strong>Candidate " + String(nextNum) + "</strong>" +
@@ -1692,7 +1694,7 @@ function initFloatingInfoTooltips() {
   }
 
   function showTip(el) {
-    const text = el.getAttribute ? el.getAttribute("data-tip") : "";
+    const text = el.dataset ? el.dataset.tip : "";
     if (!text || typeof el.getBoundingClientRect !== "function") {
       return;
     }
@@ -1746,118 +1748,126 @@ function initFloatingInfoTooltips() {
       hideTip();
     }
   });
+  document.addEventListener("click", function (ev) {
+    const t = findTipTarget(ev.target);
+    if (t) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      showTip(t);
+    }
+  });
   window.addEventListener("scroll", hideTip, { passive: true });
 }
 
+function readRoiElementNumber(el, isInt) {
+  if (!el || el.value === "") {
+    return null;
+  }
+  const parsed = isInt ? Number.parseInt(el.value, 10) : Number.parseFloat(el.value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function readRoiNumberById(id, isInt) {
+  return readRoiElementNumber(document.getElementById(id), isInt);
+}
+
+function readRoiTrimmedById(id) {
+  const el = document.getElementById(id);
+  const raw = el ? String(el.value || "").trim() : "";
+  return raw || null;
+}
+
+function collectBatteryRoiCandidates(defaultWarrantyYears) {
+  const listEl = document.getElementById("battery-roi-candidates-list");
+  if (!listEl || typeof listEl.querySelectorAll !== "function") {
+    return null;
+  }
+  const cards = Array.prototype.slice.call(
+    listEl.querySelectorAll(".battery-roi-candidate-card")
+  );
+  if (!cards.length) {
+    return null;
+  }
+  return cards.map(function (card, idx) {
+    const qVal = function (sel, fallback, isInt) {
+      const val = readRoiElementNumber(card.querySelector(sel), isInt);
+      return val === null ? fallback : val;
+    };
+    const nameInp = card.querySelector(".roi-cand-name");
+    const rawName = nameInp ? String(nameInp.value || "").trim() : "";
+    const pMax = qVal(".roi-cand-power", 2500.0, false);
+    return {
+      name: rawName || "Battery " + String(idx + 1),
+      nominal_capacity_wh: qVal(".roi-cand-cap", 5000.0, false),
+      capex: qVal(".roi-cand-capex", 1699.0, false),
+      charge_power_max_w: pMax,
+      discharge_power_max_w: pMax,
+      ac_rte: qVal(".roi-cand-rte", 75.0, false) / 100.0,
+      soc_min: qVal(".roi-cand-soc-min", 10.0, false) / 100.0,
+      soc_max: qVal(".roi-cand-soc-max", 100.0, false) / 100.0,
+      rated_cycles: qVal(".roi-cand-cycles", 10000, true),
+      warranty_years: defaultWarrantyYears,
+    };
+  });
+}
+
+function buildBatteryRoiPayload(extra) {
+  const payload = Object.assign({}, extra || {});
+  const strMappings = [
+    ["battery-roi-backend", "backend"],
+    ["battery-roi-currency", "currency_symbol"],
+  ];
+  strMappings.forEach(function (pair) {
+    const val = readRoiTrimmedById(pair[0]);
+    if (val !== null) {
+      payload[pair[1]] = val;
+    }
+  });
+
+  const numMappings = [
+    ["battery-roi-days", "historic_days", true, 1.0],
+    ["battery-roi-pv-sell", "pv_sell_price", false, 1.0],
+    ["battery-roi-inflation", "elec_inflation_rate", false, 0.01],
+    ["battery-roi-discount", "discount_rate", false, 0.01],
+    ["battery-roi-degradation", "annual_degradation_rate", false, 0.01],
+    ["battery-roi-warranty", "horizon_warranty_years", true, 1.0],
+    ["battery-roi-lifetime", "horizon_lifetime_years", true, 1.0],
+  ];
+  numMappings.forEach(function (spec) {
+    const val = readRoiNumberById(spec[0], spec[2]);
+    if (val !== null) {
+      payload[spec[1]] = val * spec[3];
+    }
+  });
+
+  const boolMappings = [
+    ["battery-roi-compare-arbitrage", "compare_grid_arbitrage"],
+    ["battery-roi-include-deferrables", "include_deferrable_loads"],
+    ["battery-roi-use-cache", "use_cached_history"],
+  ];
+  boolMappings.forEach(function (pair) {
+    const chk = document.getElementById(pair[0]);
+    if (chk) {
+      payload[pair[1]] = Boolean(chk.checked);
+    }
+  });
+
+  if (!payload.batteries) {
+    const wYr = payload.horizon_warranty_years || 10;
+    const candidates = collectBatteryRoiCandidates(wYr);
+    if (candidates) {
+      payload.batteries = candidates;
+    }
+  }
+  return payload;
+}
+
 async function runBatteryTechnoEconomic() {
-  const payload = {};
   const extra = inputToJson();
   if (extra === 0) {
     return;
   }
-  if (extra && typeof extra === "object") {
-    Object.keys(extra).forEach(function (k) {
-      payload[k] = extra[k];
-    });
-  }
-
-  const readNum = function (id, isInt) {
-    const el = document.getElementById(id);
-    if (!el || el.value === "") {
-      return null;
-    }
-    const parsed = isInt ? Number.parseInt(el.value, 10) : Number.parseFloat(el.value);
-    return Number.isFinite(parsed) ? parsed : null;
-  };
-
-  const backendEl = document.getElementById("battery-roi-backend");
-  if (backendEl && backendEl.value) {
-    payload.backend = backendEl.value.trim();
-  }
-  const daysVal = readNum("battery-roi-days", true);
-  if (daysVal !== null) {
-    payload.historic_days = daysVal;
-  }
-  const curEl = document.getElementById("battery-roi-currency");
-  if (curEl && curEl.value && curEl.value.trim()) {
-    payload.currency_symbol = curEl.value.trim();
-  }
-  const sellVal = readNum("battery-roi-pv-sell", false);
-  if (sellVal !== null) {
-    payload.pv_sell_price = sellVal;
-  }
-  const inflVal = readNum("battery-roi-inflation", false);
-  if (inflVal !== null) {
-    payload.elec_inflation_rate = inflVal / 100.0;
-  }
-  const discVal = readNum("battery-roi-discount", false);
-  if (discVal !== null) {
-    payload.discount_rate = discVal / 100.0;
-  }
-  const degVal = readNum("battery-roi-degradation", false);
-  if (degVal !== null) {
-    payload.annual_degradation_rate = degVal / 100.0;
-  }
-  const wYr = readNum("battery-roi-warranty", true);
-  if (wYr !== null) {
-    payload.horizon_warranty_years = wYr;
-  }
-  const lYr = readNum("battery-roi-lifetime", true);
-  if (lYr !== null) {
-    payload.horizon_lifetime_years = lYr;
-  }
-
-  const arbChk = document.getElementById("battery-roi-compare-arbitrage");
-  if (arbChk) {
-    payload.compare_grid_arbitrage = Boolean(arbChk.checked);
-  }
-  const defChk = document.getElementById("battery-roi-include-deferrables");
-  if (defChk) {
-    payload.include_deferrable_loads = Boolean(defChk.checked);
-  }
-  const cacheChk = document.getElementById("battery-roi-use-cache");
-  if (cacheChk) {
-    payload.use_cached_history = Boolean(cacheChk.checked);
-  }
-
-  const listEl = document.getElementById("battery-roi-candidates-list");
-  if (listEl && typeof listEl.querySelectorAll === "function" && !payload.batteries) {
-    const cards = Array.prototype.slice.call(
-      listEl.querySelectorAll(".battery-roi-candidate-card")
-    );
-    const batteries = [];
-    cards.forEach(function (card, idx) {
-      const qVal = function (sel, fallback, isInt) {
-        const inp = card.querySelector(sel);
-        if (!inp || inp.value === "") {
-          return fallback;
-        }
-        const p = isInt ? Number.parseInt(inp.value, 10) : Number.parseFloat(inp.value);
-        return Number.isFinite(p) ? p : fallback;
-      };
-      const nameInp = card.querySelector(".roi-cand-name");
-      const nameStr =
-        nameInp && nameInp.value && nameInp.value.trim()
-          ? nameInp.value.trim()
-          : "Battery " + String(idx + 1);
-      const pMax = qVal(".roi-cand-power", 2500.0, false);
-      batteries.push({
-        name: nameStr,
-        nominal_capacity_wh: qVal(".roi-cand-cap", 5000.0, false),
-        capex: qVal(".roi-cand-capex", 1699.0, false),
-        charge_power_max_w: pMax,
-        discharge_power_max_w: pMax,
-        ac_rte: qVal(".roi-cand-rte", 75.0, false) / 100.0,
-        soc_min: qVal(".roi-cand-soc-min", 10.0, false) / 100.0,
-        soc_max: qVal(".roi-cand-soc-max", 100.0, false) / 100.0,
-        rated_cycles: qVal(".roi-cand-cycles", 10000, true),
-        warranty_years: wYr !== null ? wYr : 10,
-      });
-    });
-    if (batteries.length > 0) {
-      payload.batteries = batteries;
-    }
-  }
+  const payload = buildBatteryRoiPayload(extra);
 
   showChangeStatus("loading");
   try {
