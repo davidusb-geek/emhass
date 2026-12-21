@@ -334,6 +334,7 @@ class TestFinalLoadBoundary(_ForecastFixture):
         cases = {
             "typical": ("_get_load_forecast_typical", AsyncMock(return_value=frame(values))),
             "naive": ("_get_load_forecast_naive", MagicMock(return_value=frame(values))),
+            "week_mean": ("_get_load_forecast_naive", MagicMock(return_value=frame(values))),
             "csv": ("_get_load_forecast_csv", MagicMock(return_value=frame(values))),
             "list": ("_get_load_forecast_list", MagicMock(return_value=frame(values))),
         }
