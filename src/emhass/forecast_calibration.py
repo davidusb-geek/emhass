@@ -98,7 +98,13 @@ def _naive_predict_day(history_before: pd.Series, target_dates: pd.DatetimeIndex
 
 
 def _week_mean_predict_day(history_before: pd.Series, target_dates: pd.DatetimeIndex) -> pd.Series:
-    """Mean of the same time of day over the last 7 days, with the production rule."""
+    """Mean of the same time of day over the last 7 days, with the production rule.
+
+    Only the 8 days before the target are used, which is what production retrieves for
+    this method: a time of day with a gap in them is not completed with older days.
+    """
+    start = target_dates[0] - pd.Timedelta(days=Forecast.WEEK_MEAN_DAYS + 1)
+    history_before = history_before.loc[history_before.index >= start]
     if len(history_before) < len(target_dates):
         return pd.Series(np.nan, index=target_dates)
     return Forecast.get_naive_load_forecast(

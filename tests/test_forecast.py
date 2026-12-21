@@ -6530,8 +6530,8 @@ class TestNaiveLoadForecast(unittest.IsolatedAsyncioTestCase):
                 np.testing.assert_allclose(yhat.to_numpy(), self._daily_profile(forecast_dates))
 
     async def test_get_load_forecast_week_mean(self):
-        # End to end through get_load_forecast: 8 days of history are asked for,
-        # whatever delta_forecast_daily is, and the forecast is the mean of 7.
+        # End to end through get_load_forecast: at least 8 days of history are asked
+        # for, also when delta_forecast_daily is shorter, and the forecast is the mean of 7.
         params = await TestForecast.get_test_params()
         params_json = orjson.dumps(params).decode("utf-8")
         retrieve_hass_conf, optim_conf, plant_conf = utils.get_yaml_parse(params_json, logger)
@@ -6546,8 +6546,10 @@ class TestNaiveLoadForecast(unittest.IsolatedAsyncioTestCase):
         )
         freq = fcst.freq
         steps_per_day = int(pd.Timedelta(days=1) / freq)
+        # Fixed dates away from any DST change, not the real clock: the expected
+        # values below go back whole 24 h steps, the forecast goes back calendar days.
         index = pd.date_range(
-            end=fcst.forecast_dates[0] - freq, periods=9 * steps_per_day, freq=freq
+            "2026-06-01", periods=9 * steps_per_day, freq=freq, tz=fcst.forecast_dates.tz
         )
         rng = np.random.default_rng(3)
         history = pd.DataFrame({fcst.var_load_new: rng.uniform(200, 3000, len(index))}, index=index)

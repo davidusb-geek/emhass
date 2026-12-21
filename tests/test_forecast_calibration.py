@@ -170,6 +170,24 @@ class TestForecastCalibration(unittest.TestCase):
         got = fc._week_mean_predict_day(history_before, target_dates).to_numpy()
         np.testing.assert_allclose(got, expected)
 
+    def test_week_mean_does_not_look_further_back_than_production(self):
+        """Production retrieves 8 days: a gap in them is not completed with older days."""
+        load = build_load(days=80)
+        day_list = sorted({ts.normalize() for ts in load.index})
+        target_dates = load.index[load.index.normalize() == pd.Timestamp(day_list[-1])]
+        history_before = load.loc[load.index < target_dates[0]]
+        # The first time of day is missing on the three days before the target.
+        gap = [target_dates[0] - pd.Timedelta(days=k) for k in (1, 2, 3)]
+        history_before = history_before.drop(gap)
+        in_window = [target_dates[0] - pd.Timedelta(days=k) for k in (4, 5, 6, 7, 8)]
+        got = fc._week_mean_predict_day(history_before, target_dates)
+        self.assertAlmostEqual(got.iloc[0], history_before.loc[in_window].mean())
+        # The other times of day are not affected: the mean of the seven days before.
+        expected = load.loc[load.index < target_dates[0]].iloc[-7 * STEPS_PER_DAY :]
+        np.testing.assert_allclose(
+            got.iloc[1:].to_numpy(), expected.to_numpy().reshape(7, -1).mean(axis=0)[1:]
+        )
+
     def test_week_mean_beats_naive_on_a_noisy_daily_load(self):
         """Averaging seven days removes most of the day-to-day noise that naive copies."""
         load = build_load(days=80)
