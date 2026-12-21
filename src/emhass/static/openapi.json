@@ -1460,11 +1460,27 @@
             "type": "string",
             "enum": [
               "hp_hc_periods",
-              "csv"
+              "csv",
+              "sensor"
             ],
             "default": "hp_hc_periods",
             "title": "Load cost method",
-            "description": "Define the method that will be used for load cost forecast. The options are ‘hp_hc_periods’ for peak and non-peak hours contracts, and ‘csv’ to load custom cost from CSV file."
+            "description": "Define the method that will be used for load cost forecast. The options are ‘hp_hc_periods’ for peak and non-peak hours contracts, ‘csv’ to load custom cost from CSV file, and ‘sensor’ to read dynamic prices from a Home Assistant sensor. Prices passed with a request (load_cost_forecast) always take priority."
+          },
+          "load_cost_forecast_sensor": {
+            "type": "string",
+            "default": "",
+            "title": "Load cost price sensor",
+            "description": "Entity id of the Home Assistant sensor that holds the dynamic consumption prices (for example a Nordpool sensor). Nordpool and Zonneplan are recognised automatically: the prices are read from attributes that are lists of objects with a start time and a price."
+          },
+          "load_cost_forecast_sensor_attributes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "default": "raw_today"
+            },
+            "title": "Load cost price attributes",
+            "description": "Names of the sensor attributes that hold the prices of today and tomorrow. The defaults fit the Nordpool integration; when they hold no prices, EMHASS looks for any attribute with a list of prices (Zonneplan, for example). Where tomorrow's prices are not published yet, the last known price is held."
           },
           "load_peak_hour_periods": {
             "type": "array",
@@ -1508,11 +1524,27 @@
             "type": "string",
             "enum": [
               "constant",
-              "csv"
+              "csv",
+              "sensor"
             ],
             "default": "constant",
             "title": "PV power production price forecast method",
-            "description": "Define the method that will be used for PV power production price forecast. This is the price that is paid by the utility for energy injected into the grid. The options are ‘constant’ for a constant fixed value or ‘csv’ to load custom price forecasts from a CSV file."
+            "description": "Define the method that will be used for PV power production price forecast. This is the price that is paid by the utility for energy injected into the grid. The options are ‘constant’ for a constant fixed value ‘csv’ to load custom price forecasts from a CSV file, or ‘sensor’ to read dynamic prices from a Home Assistant sensor. Prices passed with a request (prod_price_forecast) always take priority."
+          },
+          "production_price_forecast_sensor": {
+            "type": "string",
+            "default": "",
+            "title": "PV production price sensor",
+            "description": "Entity id of the Home Assistant sensor that holds the dynamic injection prices. Same attribute format as the load cost sensor."
+          },
+          "production_price_forecast_sensor_attributes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "default": "raw_today"
+            },
+            "title": "PV production price attributes",
+            "description": "Names of the sensor attributes that hold the injection prices of today and tomorrow. The defaults fit the Nordpool integration."
           },
           "photovoltaic_production_sell_price": {
             "type": "number",
