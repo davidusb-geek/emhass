@@ -320,6 +320,15 @@ def test_skipped_device_step_shows_the_devices_already_planned():
     assert "no devices" in _run("w.deviceNote({number_of_deferrable_loads: 0})")
 
 
+def test_a_device_with_a_power_profile_is_an_existing_device():
+    config = (
+        "{number_of_deferrable_loads: 1, nominal_power_of_deferrable_loads: [[1000, 1000]],"
+        " operating_hours_of_each_deferrable_load: [0]}"
+    )
+    assert "device 0 (a power profile)" in _run(f"w.deviceNote({config})")
+    assert _run(f"w.starterSummary({config})") == "a power profile"
+
+
 def test_enabling_the_first_device_when_none_are_active_is_a_change():
     config = (
         "{number_of_deferrable_loads: 0, nominal_power_of_deferrable_loads: [3000],"

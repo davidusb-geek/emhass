@@ -416,6 +416,7 @@ function starterSummary(config) {
   const hours = (config.operating_hours_of_each_deferrable_load || [])[0];
   const count = Number(config.number_of_deferrable_loads);
   if (Number.isFinite(count) && count < 1) return "none";
+  if (Array.isArray(power)) return "a power profile";
   return power > 0 && hours > 0 ? `${power} W for ${hours} h` : "none";
 }
 
@@ -426,7 +427,9 @@ function deviceNote(config) {
   const hours = config.operating_hours_of_each_deferrable_load || [];
   const devices = [];
   for (let i = 0; i < (Number.isFinite(count) ? count : 0); i += 1) {
-    if (power[i] > 0 && hours[i] > 0) devices.push(`device ${i} (${power[i]} W for ${hours[i]} h)`);
+    // a device can also have a power profile (a list) instead of one power
+    if (Array.isArray(power[i])) devices.push(`device ${i} (a power profile)`);
+    else if (power[i] > 0 && hours[i] > 0) devices.push(`device ${i} (${power[i]} W for ${hours[i]} h)`);
   }
   return devices.length
     ? `Your settings already plan ${devices.join(" and ")}. Leaving this off keeps them.`
@@ -844,13 +847,24 @@ if (typeof document !== "undefined") {
     if (state.saving) return;
     state.saving = true;
     setNavDisabled();
+    // What the user reviewed. The fresh settings below only supply the values around it.
+    const reviewed = buildConfigPatch(state.answers, state.config);
     let patch;
     try {
       // Read the settings again, so a change made elsewhere since the page opened is not undone
       const current = await requestJson("get-config", { method: "GET" });
       if (current.status !== 200) throw new Error(await readProblem(current));
       state.config = await current.json();
-      patch = buildConfigPatch(state.answers, state.config);
+      // The time step may have changed elsewhere: the device hours must still fit it
+      state.answers.time_step_minutes = Number(state.config.optimization_time_step) || 30;
+      const device = visibleSteps(state.answers, state.config).findIndex((step) => step.id === "device");
+      if (state.answers.starter_load === true && !isWholeSteps(state.answers.starter_hours, state.answers.time_step_minutes)) {
+        state.index = device;
+        render();
+        showAlert([`The time step is now ${state.answers.time_step_minutes} minutes. Change the hours of the device to a multiple of it.`], "error");
+        return;
+      }
+      patch = { ...reviewed, ...(state.answers.starter_load === true ? starterPatch(state.answers, state.config) : {}) };
       const response = await requestJson("set-config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
