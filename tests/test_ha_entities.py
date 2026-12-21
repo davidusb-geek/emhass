@@ -71,13 +71,21 @@ class TestListEntities(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             found,
             [
-                {"entity_id": "sensor.house", "name": "sensor.house"},
-                {"entity_id": "sensor.solar", "name": "Solar"},
+                {"entity_id": "sensor.house", "name": "sensor.house", "unit": "W"},
+                {"entity_id": "sensor.solar", "name": "Solar", "unit": "W"},
             ],
         )
         url = session.get.call_args.args[0]
         self.assertEqual(url, "http://ha.example:8123/api/states")
         self.assertFalse(session.get.call_args.kwargs["allow_redirects"])
+
+    async def test_several_units_can_be_asked_for_and_each_entity_names_its_unit(self):
+        rh, _ = _hass(_Response(body=orjson.dumps(STATES)))
+        found = await rh.list_entities("sensor", "W,kW")
+        self.assertEqual(
+            {(e["entity_id"], e["unit"]) for e in found},
+            {("sensor.house", "W"), ("sensor.solar", "W"), ("sensor.house_kw", "kW")},
+        )
 
     async def test_without_a_unit_every_entity_of_the_domain_is_listed(self):
         rh, _ = _hass(_Response(body=orjson.dumps(STATES)))
@@ -125,6 +133,36 @@ class TestHaEntitiesRoute(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(await response.get_json(), {"entities": entities})
         lst.assert_awaited_once_with("sensor", "W")
+
+    async def _status(self, ok, ha_config):
+        async def fake(rh):
+            rh.ha_config = ha_config
+            return ok
+
+        with patch.object(RetrieveHass, "get_ha_config", fake):
+            response = await self.client.get("/ha-status")
+        self.assertEqual(response.status_code, 200)
+        return await response.get_json()
+
+    async def test_status_connected_gives_time_zone_and_location(self):
+        body = await self._status(
+            True, {"time_zone": "Europe/Amsterdam", "latitude": 52.123456, "longitude": 4.5, "x": 1}
+        )
+        self.assertEqual(
+            body,
+            {
+                "state": "connected",
+                "time_zone": "Europe/Amsterdam",
+                "latitude": 52.1235,
+                "longitude": 4.5,
+            },
+        )
+
+    async def test_status_without_url_or_token_is_not_configured(self):
+        self.assertEqual(await self._status(True, {}), {"state": "not_configured"})
+
+    async def test_status_of_an_unreachable_home_assistant(self):
+        self.assertEqual(await self._status(False, {}), {"state": "unreachable"})
 
     async def test_an_unreadable_home_assistant_is_a_502(self):
         with patch.object(RetrieveHass, "list_entities", AsyncMock(return_value=None)):

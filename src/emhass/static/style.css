@@ -1632,8 +1632,25 @@ table.mystyle tbody tr:nth-child(even) td:first-child {
   color: var(--success);
 }
 
-.wizard-review {
+/* The review table always fits the card: fixed columns, text wraps instead of overflowing */
+table.wizard-review {
   width: 100%;
+  table-layout: fixed;
+}
+
+table.wizard-review th,
+table.wizard-review td,
+table.wizard-review tbody td:first-child,
+table.wizard-review thead th:first-child {
+  position: static;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+
+table.wizard-review th:first-child {
+  width: 40%;
 }
 
 .wizard-step a:not(.icon-btn) {
@@ -1715,6 +1732,63 @@ table.mystyle tbody tr:nth-child(even) td:first-child {
 .wizard-tipbox.align-end {
   right: 0;
   left: auto;
+}
+
+.wizard-details {
+  margin: 0 0 1rem;
+}
+
+.wizard-details summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.wizard-details[open] summary {
+  margin-bottom: 0.75rem;
+}
+
+.wizard-warning {
+  display: none;
+  margin: 0.4rem 0 0;
+  padding: 0.45rem 0.7rem;
+  border-left: 4px solid #d98a00;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.wizard-status {
+  margin: 0 0 1.25rem;
+  padding: 0.6rem 0.9rem;
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.wizard-status p {
+  margin: 0;
+}
+
+.wizard-status-ok {
+  border-left-color: #2e9e5b;
+}
+
+.wizard-status-warn {
+  border-left-color: #d98a00;
+}
+
+.wizard-callout {
+  margin: 0 0 1.25rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--accent);
+  border-left-width: 4px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.wizard-callout p {
+  margin: 0.5rem 0 0;
 }
 
 .wizard-copy-row {

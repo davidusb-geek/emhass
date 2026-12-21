@@ -20,6 +20,7 @@ SKIP = {
     "/configuration",
     "/setup",
     "/ha-entities",
+    "/ha-status",
     "/static/{filename}",
     "/login",
     "/logout",

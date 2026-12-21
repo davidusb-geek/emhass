@@ -60,10 +60,11 @@ const STEPS = [
       {
         key: "sensor_power_photovoltaics",
         label: "Solar power sensor",
-        help: "The sensor with your current solar production. Only sensors that measure in watts (W) are listed.",
+        help: "The sensor with your current solar production. Only sensors that measure in watts (W) or kilowatts (kW) are listed.",
+        signNote: "Production must be a positive number (0 at night). If your sensor shows production as negative, flip it with a template sensor.",
         tip: "The sensor in Home Assistant that shows how much power your panels produce right now, in watts. It is often named after your inverter. Not in the list? Pick \"Another sensor\" and type its name.",
         type: "text",
-        entity: { domain: "sensor", unit: "W" },
+        entity: { domain: "sensor", unit: "W,kW" },
       },
     ],
   },
@@ -88,17 +89,31 @@ const STEPS = [
   {
     id: "consumption",
     title: "Home consumption",
-    intro: "EMHASS needs to know how much power your home uses.",
+    intro: "EMHASS needs the power your home uses, without the loads that EMHASS controls itself.",
+    callout: [
+      "Do not pick your raw total house consumption.",
+      "The sensor must show your household consumption without the loads that EMHASS controls itself (for example an EV charger, heat pump or boiler that it schedules) and without your battery. EMHASS plans those loads and the battery itself and adds them back. If your sensor already contains them, they are counted twice and the plan will be wrong.",
+      "Example: the house uses 3000 W in total, and 1800 W of that is an EV charger that EMHASS controls. The sensor must show 1200 W.",
+      "If EMHASS controls no loads at all, leave that part out: your consumption without the battery is the right sensor.",
+    ],
     fields: [
       {
         key: "sensor_power_load_no_var_loads",
-        label: "Home power sensor",
-        help: "The sensor with your household power, without the loads EMHASS controls. Only sensors that measure in watts (W) are listed.",
-        tip: "The power your whole home uses right now, in watts, without the devices that EMHASS switches itself (for example a car charger it schedules). If you have no such sensor, you can make one with a template sensor in Home Assistant.",
+        label: "Home power sensor (without the loads EMHASS controls)",
+        help: "Household consumption without the battery and without the loads EMHASS controls, in watts. Only sensors that measure in watts (W) or kilowatts (kW) are listed.",
+        signNote: "Consumption must be a positive number. Do not use a sensor that goes negative when you feed power back to the grid.",
+        tip: "Take your household power, leave out the battery and subtract the power of every deferrable load you let EMHASS control. Picking the raw total, or the grid power, counts them twice. If you do not have this sensor yet, make it with a template sensor in Home Assistant (example below).",
         type: "text",
-        entity: { domain: "sensor", unit: "W" },
+        entity: { domain: "sensor", unit: "W,kW" },
       },
     ],
+    collapse: "No such sensor yet? Show how to create one",
+    info: [
+      "Create a template sensor in Home Assistant, then pick it above. It calculates: grid import - grid export + solar production - battery power - the loads that EMHASS controls.",
+      "Replace the sensor names with yours and delete the lines you do not have (no solar, no battery, no controlled loads). The battery power must be positive while charging: if yours is positive while discharging, change the minus in front of it into a plus.",
+    ],
+    example:
+      "template:\n  - sensor:\n      - name: \"House power for EMHASS\"\n        unit_of_measurement: \"W\"\n        device_class: power\n        state_class: measurement\n        availability: >\n          {{ has_value('sensor.grid_import_power') and has_value('sensor.grid_export_power')\n             and has_value('sensor.solar_power') and has_value('sensor.battery_power')\n             and has_value('sensor.ev_charger_power') }}\n        state: >\n          {{ (states('sensor.grid_import_power') | float(0)\n              - states('sensor.grid_export_power') | float(0)\n              + states('sensor.solar_power') | float(0)\n              - states('sensor.battery_power') | float(0)\n              - states('sensor.ev_charger_power') | float(0)) | round(0) }}\n",
   },
   {
     id: "prices",
@@ -132,10 +147,44 @@ const STEPS = [
       text: "Read how to pass prices to EMHASS",
     },
   },
+  {
+    id: "device",
+    title: "A device to schedule (optional)",
+    intro:
+      "EMHASS can pick the cheapest or sunniest moments to run a device, for example a dishwasher, a heat pump or an EV charger. " +
+      "Add one now and your first optimization gives you a real schedule.",
+    fields: [
+      { key: "starter_load", label: "Add a device for EMHASS to schedule", type: "bool", uiOnly: true, rerender: true,
+        tip: "Skip this if you only want a forecast. You can add more devices later on the configuration page." },
+      { key: "starter_name", label: "Name of the device", type: "text", uiOnly: true, optional: true, visible: starterOn,
+        tip: "Only used in this wizard, to remind you which device you mean. EMHASS numbers its devices instead." },
+      { key: "starter_power", label: "Power of the device", type: "number", uiOnly: true, unit: "W", min: 1, max: 100000, step: 1, visible: starterOn,
+        tip: "How much power the device uses while it runs, in watts. A dishwasher is about 2000 W, a 16 A single-phase EV charger about 3700 W." },
+      { key: "starter_hours", label: "Hours it has to run in total", type: "number", uiOnly: true, unit: "hours", min: 0.25, max: 24, step: 0.25, visible: starterOn,
+        tip: "The total running time EMHASS has to find for it, not necessarily in one go. Use steps of 15 minutes, for example 2.5." },
+    ],
+    info: [
+      "EMHASS plans this device itself, so your home power sensor from the previous step must not include its power.",
+    ],
+    details: {
+      visible: starterOn,
+      summary: "How does the device switch on and off? (needs one automation)",
+      info: [
+        "EMHASS only makes the plan. It does not switch anything itself. After the plan is published, Home Assistant has a sensor called sensor.p_deferrable0 with the power EMHASS wants right now: 0 when the device must be off, above 0 when it must run.",
+        "To act on it, create one automation in Home Assistant that turns your device on or off when that sensor changes. Replace switch.my_device with the switch or plug of your device. This needs the emhass_dayahead and emhass_publish commands from the last step, because the sensor only exists after the first publish.",
+      ],
+      example:
+        'alias: "EMHASS: switch the scheduled device"\ntrigger:\n  - platform: state\n    entity_id: sensor.p_deferrable0\naction:\n  - service: >\n      {{ \'homeassistant.turn_on\' if states(\'sensor.p_deferrable0\') | float(0) > 0.1\n         else \'homeassistant.turn_off\' }}\n    target:\n      entity_id: switch.my_device\nmode: single\n',
+    },
+  },
   { id: "review", title: "Review and save", fields: [] },
 ];
 
 const ALL_FIELDS = STEPS.flatMap((step) => step.fields);
+
+function starterOn(answers) {
+  return answers.starter_load === true;
+}
 
 function notDynamic(answers) {
   return answers.dynamic_contract !== true;
@@ -150,7 +199,12 @@ function fieldByKey(key) {
 }
 
 function visibleSteps(answers, config) {
-  return STEPS.filter((step) => !step.visible || step.visible(answers, config));
+  const steps = STEPS.filter((step) => !step.visible || step.visible(answers, config));
+  // With a dynamic contract the explanation of the prices comes before the remaining price question
+  const dynamic = steps.findIndex((step) => step.id === "dynamic");
+  const prices = steps.findIndex((step) => step.id === "prices");
+  if (dynamic > prices && prices >= 0) [steps[prices], steps[dynamic]] = [steps[dynamic], steps[prices]];
+  return steps;
 }
 
 // The page value of a config value (a fraction becomes a percentage).
@@ -161,11 +215,76 @@ function toAnswer(field, value) {
   return value;
 }
 
+// The log lines of a failed optimization (the reply body is a JSON list of them, or plain text).
+function logLines(body) {
+  try {
+    const parsed = JSON.parse(body);
+    if (Array.isArray(parsed)) return parsed.filter((line) => typeof line === "string");
+  } catch (error) {
+    // not JSON: use it as text
+  }
+  return String(body).split("\n").filter(Boolean);
+}
+
+// Plain-language tips for the common reasons a first optimization fails, from its log lines.
+// Each pattern is a phrase EMHASS logs for that problem; more than one tip can apply.
+function optimizationHints(lines) {
+  const log = lines.join("\n");
+  const has = (pattern) => pattern.test(log);
+  const hints = [];
+  const refused = has(/TOKEN\/KEY is invalid|HTTP 40[13]|Unauthorized/i);
+  if (refused) {
+    hints.push("Home Assistant refused the access token. Create a new long-lived access token in your Home Assistant profile and put it in the add-on options or your secrets file.");
+  } else if (has(/Unable to obtain configuration from Home Assistant|Network error connecting to Home Assistant|Unable to access Home Assistant|Unable to read the states/i)) {
+    hints.push("EMHASS cannot reach Home Assistant. Check the URL and token in the add-on options or the secrets file. The first step of the wizard shows whether the connection works.");
+  }
+  if (has(/None of the recorded states|must be a plain number/i)) {
+    hints.push("The home power sensor reports something that is not a plain number, for example text or a unit inside the state. Pick a sensor whose state is only a number, in watts.");
+  } else if (has(/history data|No history|history rows|stopped reporting|load history is rejected|not numbers|missing values|No live state|history of|history is not used/i)) {
+    hints.push("The history of a sensor in Home Assistant is too short or has gaps. A new sensor needs a few days of recorded data, so wait a day or two. Also check that the sensor name is right, that it is not excluded from the Home Assistant recorder, and that it is not often unavailable or unknown.");
+  }
+  if (has(/Solcast/i)) {
+    hints.push("Solcast did not give a forecast. Check the API key and rooftop ID in your secrets, and that you have not used up your daily limit.");
+  } else if (has(/Open-Meteo|forecast\.solar/i)) {
+    hints.push("The weather forecast could not be fetched. Check that EMHASS has internet access and try again in a minute. With Forecast.Solar, also check the kWp in your secrets.");
+  }
+  return hints;
+}
+
+// The text of the connection banner on the first step, from the /ha-status answer
+// (null when the answer could not be read at all).
+function haStatusMessage(status) {
+  const state = status && status.state;
+  if (state === "connected") {
+    const parts = ["Home Assistant is reachable."];
+    if (status.time_zone) parts.push(`Time zone: ${status.time_zone}.`);
+    if (typeof status.latitude === "number" && typeof status.longitude === "number") {
+      parts.push(`Location: ${status.latitude}, ${status.longitude}.`);
+    }
+    return { kind: "ok", text: parts.join(" ") };
+  }
+  if (state === "not_configured") {
+    return {
+      kind: "warn",
+      text: "No Home Assistant URL or token is set, so EMHASS cannot read your sensors. You can still finish the wizard; type the sensor names yourself. Add the URL and token in your add-on options or secrets file to fix this.",
+    };
+  }
+  return {
+    kind: "warn",
+    text: "Home Assistant could not be reached. Check the URL and token in your add-on options or secrets file. You can still finish the wizard; type the sensor names yourself.",
+  };
+}
+
 function initialAnswers(config) {
   const answers = {};
   for (const field of ALL_FIELDS) {
     answers[field.key] = field.uiOnly ? false : toAnswer(field, config[field.key]);
   }
+  // The starter device starts from the first device in the settings
+  const first = (key, fallback) => (Array.isArray(config[key]) && Number.isFinite(config[key][0]) ? config[key][0] : fallback);
+  answers.starter_name = "";
+  answers.starter_power = first("nominal_power_of_deferrable_loads", 3000) || 3000;
+  answers.starter_hours = first("operating_hours_of_each_deferrable_load", 2) || 2;
   return answers;
 }
 
@@ -182,7 +301,7 @@ function validateStep(step, answers) {
       } else if (field.max !== undefined && value > field.max) {
         problems.push(`${field.label}: must be at most ${field.max}.`);
       }
-    } else if (field.type === "text" && !String(value || "").trim()) {
+    } else if (field.type === "text" && !field.optional && !String(value || "").trim()) {
       problems.push(`${field.label}: this cannot be empty.`);
     }
   }
@@ -209,12 +328,44 @@ function buildConfigPatch(answers, config) {
       patch[field.key] = value;
     }
   }
+  if (answers.starter_load === true) Object.assign(patch, starterPatch(answers, config));
   return patch;
+}
+
+// The first device of the per-device lists in the settings; the other devices stay as they are
+// (EMHASS pads or trims the lists to number_of_deferrable_loads).
+function starterPatch(answers, config) {
+  const setFirst = (key, value) => {
+    const list = Array.isArray(config[key]) ? config[key].slice() : [];
+    list[0] = value;
+    return list;
+  };
+  return {
+    number_of_deferrable_loads: Math.max(1, Number(config.number_of_deferrable_loads) || 0),
+    nominal_power_of_deferrable_loads: setFirst("nominal_power_of_deferrable_loads", answers.starter_power),
+    operating_hours_of_each_deferrable_load: setFirst("operating_hours_of_each_deferrable_load", answers.starter_hours),
+  };
+}
+
+const STARTER_KEYS = ["number_of_deferrable_loads", "nominal_power_of_deferrable_loads", "operating_hours_of_each_deferrable_load"];
+
+// The first device in words, for the review table.
+function starterSummary(config) {
+  const power = (config.nominal_power_of_deferrable_loads || [])[0];
+  const hours = (config.operating_hours_of_each_deferrable_load || [])[0];
+  return power > 0 && hours > 0 ? `${power} W for ${hours} h` : "none";
 }
 
 // What the save changes, as rows for the review step.
 function changedRows(config, patch) {
-  return Object.keys(patch)
+  const rows = [];
+  if (STARTER_KEYS.some((key) => key in patch)) {
+    const before = starterSummary(config);
+    const after = starterSummary({ ...config, ...patch });
+    if (before !== after) rows.push({ label: "Device to schedule", before, after });
+  }
+  const others = Object.keys(patch)
+    .filter((key) => !STARTER_KEYS.includes(key))
     .filter((key) => JSON.stringify(config[key]) !== JSON.stringify(patch[key]))
     .map((key) => {
       const field = fieldByKey(key);
@@ -227,6 +378,7 @@ function changedRows(config, patch) {
           : `${toAnswer(field, value)}${unit}`;
       return { label: field.label, before: shown(config[key]), after: shown(patch[key]) };
     });
+  return [...others, ...rows];
 }
 
 // Where Home Assistant can reach EMHASS: the address this page was opened on, except for
@@ -248,6 +400,37 @@ function restCommandYaml(baseUrl) {
 }
 
 const SECRETS_YAML = 'emhass_bearer: "Bearer PASTE_YOUR_EMHASS_API_TOKEN_HERE"\n';
+
+// A small automation that uses the two rest commands above. The plan is made once a day (a
+// plan made again every few minutes would count the hours a device has to run from scratch
+// each time); publishing only shares the existing plan. With dynamic prices the plan is made
+// at 13:30, after tomorrow's prices have arrived, and shared every 15 minutes.
+function automationYaml(dynamic) {
+  return [
+    'alias: "EMHASS: plan and publish"',
+    "trigger:",
+    "  - platform: time",
+    `    at: "${dynamic ? "13:30:00" : "05:30:00"}"`,
+    "    id: plan",
+    "  - platform: time_pattern",
+    `    minutes: "/${dynamic ? 15 : 5}"`,
+    "    id: publish",
+    "action:",
+    "  - choose:",
+    "      - conditions:",
+    "          - condition: trigger",
+    "            id: plan",
+    "        sequence:",
+    "          - service: rest_command.emhass_dayahead",
+    "      - conditions:",
+    "          - condition: trigger",
+    "            id: publish",
+    "        sequence:",
+    "          - service: rest_command.emhass_publish",
+    "mode: single",
+    "",
+  ].join("\n");
+}
 
 async function requestJson(url, options) {
   const response = await fetch(url, { ...options, signal: AbortSignal.timeout?.(REQUEST_TIMEOUT_MS) });
@@ -325,7 +508,28 @@ if (typeof document !== "undefined") {
     return entityLists[query];
   }
 
+  // The connection check runs once; a failed request counts as "unreachable".
+  let haStatus;
+  function loadHaStatus() {
+    haStatus ??= requestJson("ha-status", { method: "GET" })
+      .then((response) => (response.ok ? response.json() : null))
+      .catch(() => null);
+    return haStatus;
+  }
+
+  function statusBanner() {
+    const box = el("div", { class: "wizard-status", role: "status" }, [el("p", { text: "Checking the connection to Home Assistant…" })]);
+    loadHaStatus().then((status) => {
+      const { kind, text } = haStatusMessage(status);
+      box.className = `wizard-status wizard-status-${kind}`;
+      box.replaceChildren(el("p", { text }));
+    });
+    return box;
+  }
+
   const OTHER_ENTITY = "__other__";
+  const KW_WARNING =
+    "This sensor reports in kW, but EMHASS expects watts (W). Pick a sensor in W, or make a template sensor that multiplies this one by 1000.";
 
   // A list of the matching Home Assistant sensors; a text box when the list cannot be read
   // or when the user picks "another sensor".
@@ -333,6 +537,13 @@ if (typeof document !== "undefined") {
     const box = el("div", { class: "wizard-entity" });
     const set = (value) => {
       state.answers[field.key] = value;
+    };
+    // EMHASS expects watts: warn (never block) when the chosen sensor reports kilowatts
+    const unitWarning = el("p", { class: "wizard-warning", role: "status" });
+    const checkUnit = (list) => {
+      const chosen = list.find((entity) => entity.entity_id === state.answers[field.key]);
+      unitWarning.textContent = chosen && chosen.unit === "kW" ? KW_WARNING : "";
+      unitWarning.style.display = unitWarning.textContent ? "block" : "none";
     };
     const show = (control, ...extra) => {
       control.id = id;
@@ -369,7 +580,7 @@ if (typeof document !== "undefined") {
         select.replaceChildren(
           el("option", { value: "", text: shown.length ? "Choose a sensor…" : "No sensor matches" }),
           ...shown.map((entity) =>
-            el("option", { value: entity.entity_id, text: `${entity.name} (${entity.entity_id})` })
+            el("option", { value: entity.entity_id, text: `${entity.name} (${entity.entity_id})${entity.unit === "kW" ? " - kW" : ""}` })
           ),
           el("option", { value: OTHER_ENTITY, text: "Another sensor (type the name)…" })
         );
@@ -388,8 +599,11 @@ if (typeof document !== "undefined") {
         } else {
           set(event.target.value);
         }
+        checkUnit(list);
       });
       show(select, ...(filter ? [filter] : []));
+      box.append(unitWarning);
+      checkUnit(list);
     });
     return box;
   }
@@ -431,7 +645,10 @@ if (typeof document !== "undefined") {
     if (field.type === "bool") {
       input = el("input", { type: "checkbox", id });
       input.checked = value === true;
-      input.addEventListener("change", onChange((t) => t.checked));
+      input.addEventListener("change", (event) => {
+        state.answers[field.key] = event.target.checked;
+        if (field.rerender) render();
+      });
     } else if (field.type === "select") {
       input = el("select", { id }, field.options.map((o) => el("option", { value: o.value, text: o.label })));
       input.value = value;
@@ -460,6 +677,7 @@ if (typeof document !== "undefined") {
     if (field.help) {
       if (!field.entity) input.setAttribute("aria-describedby", helpId);
       row.append(el("p", { class: "wizard-help", id: helpId, text: field.help }));
+      if (field.signNote) row.append(el("p", { class: "wizard-help", text: field.signNote }));
     }
     return row;
   }
@@ -485,9 +703,26 @@ if (typeof document !== "undefined") {
 
     const content = [el("h2", { text: step.title })];
     if (step.intro) content.push(el("p", { class: "wizard-intro", text: step.intro }));
+    if (step.id === "welcome") content.push(statusBanner());
+    if (step.callout) {
+      const [title, ...lines] = step.callout;
+      content.push(el("div", { class: "wizard-callout", role: "note" }, [el("strong", { text: title }), ...lines.map((line) => el("p", { text: line }))]));
+    }
     for (const field of visibleFields(step, state.answers)) content.push(fieldInput(field));
-    for (const paragraph of step.info || []) content.push(el("p", { text: paragraph }));
-    if (step.example) content.push(el("pre", { class: "wizard-example" }, [el("code", { text: step.example })]));
+    const extra = (step.info || []).map((paragraph) => el("p", { text: paragraph }));
+    if (step.example) extra.push(copyBlock(step.example, "Example"));
+    // collapse: the extra explanation stays folded until the user asks for it
+    if (step.collapse && extra.length) {
+      content.push(el("details", { class: "wizard-details" }, [el("summary", { text: step.collapse }), ...extra]));
+    } else {
+      content.push(...extra);
+    }
+    if (step.details && (!step.details.visible || step.details.visible(state.answers))) {
+      const { summary, info = [], example } = step.details;
+      const body = info.map((paragraph) => el("p", { text: paragraph }));
+      if (example) body.push(copyBlock(example, "Automation for Home Assistant (Settings > Automations > Edit in YAML)"));
+      content.push(el("details", { class: "wizard-details" }, [el("summary", { text: summary }), ...body]));
+    }
     if (step.link) {
       content.push(
         el("p", {}, [el("a", { href: step.link.href, target: "_blank", rel: "noopener noreferrer", text: step.link.text })])
@@ -536,8 +771,23 @@ if (typeof document !== "undefined") {
         el("a", { href: "https://emhass.readthedocs.io/en/latest/api_authentication.html", target: "_blank", rel: "noopener noreferrer", text: "Read where to find it" }),
         document.createTextNode("."),
       ]),
-      el("p", { text: "Then restart Home Assistant. In an automation, call emhass_dayahead once a day to make the plan and emhass_publish every few minutes to share it with Home Assistant. If Home Assistant reaches EMHASS at another address, change the address in the url lines." }),
+      el("p", { text: "Then restart Home Assistant. If Home Assistant reaches EMHASS at another address, change the address in the url lines first." }),
+      el("h3", { text: "Make it run by itself" }),
+      el("p", {
+        text: `Add this automation in Home Assistant (Settings > Automations > Create > Edit in YAML). ${
+          state.answers.dynamic_contract === true
+            ? "Prices for tomorrow arrive around 13:00, so this automation makes the plan at 13:30 and shares it with Home Assistant every 15 minutes."
+            : "It makes a new plan every morning at 05:30 and shares it with Home Assistant every 5 minutes. EMHASS plans once a day on purpose: a device then runs for exactly the hours you entered."
+        }`,
+      }),
+      copyBlock(automationYaml(state.answers.dynamic_contract === true), "Automation for Home Assistant"),
+      ...(state.answers.dynamic_contract === true
+        ? [el("p", { text: "These commands send an empty request, so EMHASS still uses your fixed prices. To use your dynamic prices, add them to the request, as described in the Dynamic prices step." })]
+        : []),
       el("p", {}, [el("a", { href: "https://emhass.readthedocs.io/en/latest/automations.html", target: "_blank", rel: "noopener noreferrer", text: "See example automations" })]),
+      ...(state.answers.starter_load === true
+        ? [el("p", { text: `${state.answers.starter_name.trim() || "Your device"} is EMHASS device 0. After emhass_publish runs, Home Assistant has its planned power as sensor.p_deferrable0: use it to switch the device on and off.` })]
+        : []),
       el("h3", { text: "Try it now" }),
       el("p", { text: "Run a first optimization to see EMHASS plan your day." }),
       el("div", { class: "wizard-done-actions" }, [
@@ -564,7 +814,17 @@ if (typeof document !== "undefined") {
         window.location.href = "./";
         return;
       }
-      showAlert(["The optimization did not finish. Check the sensor names and the Home Assistant connection, then try again."], "error");
+      const lines = logLines(await response.text());
+      const hints = optimizationHints(lines);
+      const technical = lines.filter((line) => line.startsWith("ERROR")).slice(-2).map((line) => line.replace(/^ERROR - [^-]*- /, ""));
+      showAlert(
+        [
+          "The optimization did not finish.",
+          ...(hints.length ? hints : ["Check the sensor names and the Home Assistant connection, then try again."]),
+          ...(technical.length ? [`Technical detail: ${technical.join(" ")}`] : []),
+        ],
+        "error"
+      );
     } catch (error) {
       showAlert([`Unable to run the optimization: ${error.message}.`], "error");
     }
@@ -608,5 +868,5 @@ if (typeof document !== "undefined") {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { emhassBaseUrl, restCommandYaml, SECRETS_YAML, STEPS, visibleSteps, visibleFields, initialAnswers, validateStep, buildConfigPatch, changedRows };
+  module.exports = { emhassBaseUrl, restCommandYaml, SECRETS_YAML, automationYaml, STEPS, visibleSteps, visibleFields, initialAnswers, validateStep, buildConfigPatch, changedRows, haStatusMessage, starterPatch, optimizationHints, logLines };
 }

@@ -29,6 +29,12 @@ _CONFIG = {
     "load_peak_hours_cost": 0.19,
     "load_offpeak_hours_cost": 0.14,
     "photovoltaic_production_sell_price": 0.14,
+    "optimization_time_step": 30,
+    "number_of_deferrable_loads": 2,
+    "nominal_power_of_deferrable_loads": [3000.0, 750.0],
+    "operating_hours_of_each_deferrable_load": [4, 0],
+    "start_timesteps_of_each_deferrable_load": [0, 0],
+    "end_timesteps_of_each_deferrable_load": [0, 0],
 }
 
 
@@ -46,7 +52,7 @@ def _run(expression: str):
 
 def test_no_equipment_asks_only_the_common_steps():
     ids = _run("w.visibleSteps(w.initialAnswers(config), config).map(s => s.id)")
-    assert ids == ["welcome", "installation", "consumption", "prices", "review"]
+    assert ids == ["welcome", "installation", "consumption", "prices", "device", "review"]
 
 
 def test_equipment_adds_its_steps():
@@ -61,6 +67,7 @@ def test_equipment_adds_its_steps():
         "battery",
         "consumption",
         "prices",
+        "device",
         "review",
     ]
 
@@ -107,7 +114,15 @@ def test_review_lists_only_what_changes():
 def test_dynamic_contract_adds_the_price_info_and_drops_the_fixed_prices():
     answers = "{...w.initialAnswers(config), dynamic_contract: true}"
     ids = _run(f"w.visibleSteps({answers}, config).map(s => s.id)")
-    assert ids == ["welcome", "installation", "consumption", "prices", "dynamic", "review"]
+    assert ids == [
+        "welcome",
+        "installation",
+        "consumption",
+        "dynamic",
+        "prices",
+        "device",
+        "review",
+    ]
     patch = _run(f"w.buildConfigPatch({answers}, config)")
     # only the sell price is asked; the answer itself is not a config key
     assert "load_peak_hours_cost" not in patch
@@ -156,6 +171,122 @@ def test_home_assistant_is_pointed_at_the_address_the_page_was_opened_on():
     )
 
 
+def test_consumption_step_warns_against_the_raw_total():
+    callout = _run("w.STEPS.find(s => s.id === 'consumption').callout.join(' ')")
+    assert "raw total" in callout
+    assert "loads that EMHASS controls" in callout
+    assert "counted twice" in callout
+    assert "battery" in callout
+    label = _run("w.STEPS.find(s => s.id === 'consumption').fields[0].label")
+    assert "without the loads EMHASS controls" in label
+
+
+def test_the_template_sensor_example_is_folded_away():
+    assert _run("w.STEPS.find(s => s.id === 'consumption').collapse")
+    # the dynamic price example stays open
+    assert _run("w.STEPS.find(s => s.id === 'dynamic').collapse ?? null") is None
+
+
+def test_connection_banner_messages():
+    ok = _run(
+        "w.haStatusMessage({state:'connected', time_zone:'Europe/Amsterdam', latitude:52.1, longitude:4.5})"
+    )
+    assert ok["kind"] == "ok"
+    assert "Europe/Amsterdam" in ok["text"] and "52.1, 4.5" in ok["text"]
+    assert _run("w.haStatusMessage({state:'not_configured'})")["kind"] == "warn"
+    # an unreadable answer is shown as unreachable, never as connected
+    assert "could not be reached" in _run("w.haStatusMessage(null)")["text"]
+
+
+def test_power_pickers_list_watts_and_kilowatts_and_say_how_the_sign_works():
+    fields = _run(
+        "w.STEPS.flatMap(s => s.fields).filter(f => f.entity).map(f => [f.entity.unit, !!f.signNote])"
+    )
+    assert fields and all(f == ["W,kW", True] for f in fields)
+
+
+def test_the_starter_device_changes_only_the_first_device():
+    patch = _run(
+        "(() => { const c = config;"
+        "const a = w.initialAnswers(c); Object.assign(a, {starter_load: true, starter_power: 1800,"
+        "starter_hours: 2});"
+        "return w.buildConfigPatch(a, c); })()"
+    )
+    assert patch["nominal_power_of_deferrable_loads"] == [1800, 750.0]
+    assert patch["operating_hours_of_each_deferrable_load"] == [2, 0]
+    # a time window moves with every new plan, so the wizard leaves it alone
+    assert "start_timesteps_of_each_deferrable_load" not in patch
+    assert "end_timesteps_of_each_deferrable_load" not in patch
+    # nothing about devices is saved when the user skips the step
+    skipped = _run(
+        "(() => { const c = config;return w.buildConfigPatch(w.initialAnswers(c), c); })()"
+    )
+    assert "nominal_power_of_deferrable_loads" not in skipped
+
+
+def test_the_starter_automation_calls_the_two_rest_commands():
+    rest = _run("w.restCommandYaml('http://localhost:5000')")
+    for dynamic in ("false", "true"):
+        automation = _run(f"w.automationYaml({dynamic})")
+        for name in ("emhass_dayahead", "emhass_publish"):
+            assert f"rest_command.{name}" in automation
+            assert f"{name}:" in rest
+    assert 'at: "05:30:00"' in _run("w.automationYaml(false)")
+    # with dynamic prices: one plan at 13:30 (tomorrow's prices), shared every quarter of an hour
+    dynamic = _run("w.automationYaml(true)")
+    assert 'at: "13:30:00"' in dynamic and 'minutes: "/15"' in dynamic
+    # the plan itself is never made more than once a day
+    assert dynamic.count("rest_command.emhass_dayahead") == 1
+
+
+def _hints(*lines):
+    return _run(f"w.optimizationHints({json.dumps(list(lines))})")
+
+
+def test_failed_first_run_hints_name_the_likely_cause():
+    unreachable = _hints(
+        "ERROR - web_server - Unable to obtain configuration from Home Assistant at: http://x/api/config",
+        "ERROR - web_server - Error details: ClientConnectorDNSError",
+    )
+    assert len(unreachable) == 1 and "cannot reach Home Assistant" in unreachable[0]
+    # a refused token is not reported as an unreachable Home Assistant
+    refused = _hints(
+        "ERROR - web_server - Unable to obtain configuration from Home Assistant at: http://x",
+        "ERROR - web_server - Error details: ClientResponseError, HTTP 401",
+    )
+    assert len(refused) == 1 and "token" in refused[0]
+    history = _hints("WARNING - web_server - Skipped 2 of 2 days due to missing history data")
+    assert len(history) == 1 and "history" in history[0]
+    gaps = _hints(
+        "WARNING - x - 5 of 9 recorded states of sensor.a are not numbers; read as missing values"
+    )
+    assert "gaps" in gaps[0]
+    number = _hints(
+        "ERROR - x - None of the recorded states of sensor.a in the requested days is a number"
+    )
+    assert len(number) == 1 and "plain number" in number[0]
+    assert "Solcast" in _hints("ERROR - x - Solcast error: Issue with request, check API key")[0]
+    assert (
+        "weather forecast"
+        in _hints("ERROR - x - Failed to fetch weather forecast from Open-Meteo")[0]
+    )
+    assert _hints("ERROR - x - something nobody has seen before") == []
+
+
+def test_the_reply_of_a_failed_run_is_read_as_log_lines():
+    assert _run('w.logLines(\'["a", "b", 3]\')') == ["a", "b"]
+    assert _run("w.logLines('plain\\ntext')") == ["plain", "text"]
+
+
+def test_the_device_step_explains_the_switching_automation():
+    details = _run("w.STEPS.find(s => s.id === 'device').details")
+    assert "sensor.p_deferrable0" in details["example"]
+    assert "automation" in details["summary"]
+    assert (
+        _run("w.STEPS.find(s => s.id === 'device').details.visible({starter_load: false})") is False
+    )
+
+
 def test_battery_limits_are_validated():
     problems = _run(
         "w.validateStep(w.STEPS.find(s => s.id === 'battery'),"
@@ -169,7 +300,9 @@ def test_empty_sensor_name_and_non_numbers_are_refused():
         "w.validateStep(w.STEPS.find(s => s.id === 'consumption'),"
         " {...w.initialAnswers(config), sensor_power_load_no_var_loads: '  '})"
     )
-    assert sensor == ["Home power sensor: this cannot be empty."]
+    assert sensor == [
+        "Home power sensor (without the loads EMHASS controls): this cannot be empty."
+    ]
     capacity = _run(
         "w.validateStep(w.STEPS.find(s => s.id === 'battery'),"
         " {...w.initialAnswers(config), battery_nominal_energy_capacity: NaN})"

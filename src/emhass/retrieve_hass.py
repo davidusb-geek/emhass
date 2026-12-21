@@ -1333,7 +1333,8 @@ class RetrieveHass:
     async def list_entities(self, domain: str, unit: str | None = None) -> list[dict] | None:
         """The entities of one domain (and unit of measurement) in Home Assistant.
 
-        Each is ``{"entity_id", "name"}``, sorted by name. None when Home Assistant cannot
+        ``unit`` may list several units, comma separated ("W,kW"). Each entity is
+        ``{"entity_id", "name", "unit"}``, sorted by name. None when Home Assistant cannot
         be read: no token, a redirect, an error status or a reply that is too big.
         """
         if not self.long_lived_token or is_unset_hass_url(self.hass_url):
@@ -1374,6 +1375,7 @@ class RetrieveHass:
             return None
         if not isinstance(states, list):
             return None
+        units = set(unit.split(",")) if unit is not None else None
         found = []
         for state in states:
             entity_id = state.get("entity_id") if isinstance(state, dict) else None
@@ -1382,13 +1384,17 @@ class RetrieveHass:
             attributes = state.get("attributes")
             if not isinstance(attributes, dict):
                 attributes = {}
-            if unit is not None and attributes.get("unit_of_measurement") != unit:
+            if units is not None and attributes.get("unit_of_measurement") not in units:
                 continue
             if EMHASS_SENSOR_ATTRIBUTES & attributes.keys():
                 continue  # one of EMHASS's own forecast sensors, never an input
             name = attributes.get("friendly_name")
             found.append(
-                {"entity_id": entity_id, "name": name if isinstance(name, str) else entity_id}
+                {
+                    "entity_id": entity_id,
+                    "name": name if isinstance(name, str) else entity_id,
+                    "unit": attributes.get("unit_of_measurement"),
+                }
             )
         return sorted(found, key=lambda e: e["name"].casefold())
 
