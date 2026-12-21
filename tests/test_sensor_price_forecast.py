@@ -74,6 +74,14 @@ class TestSensorPrices(unittest.IsolatedAsyncioTestCase):
         zero = {"forecast": [_zonneplan(0, 3 * 10**6), _zonneplan(1, 0)]}
         self.assertFalse(await _apply_sensor_prices(_ctx(zero, state="0.0")))
 
+    async def test_nan_or_inf_state_cannot_tell_the_scale(self):
+        zonneplan = {"forecast": [_zonneplan(0, 3 * 10**6), _zonneplan(1, 4 * 10**6)]}
+        for state in ("nan", "inf", "-inf"):
+            with self.subTest(state=state):
+                nordpool = _ctx({"raw_today": [_entry(0, 0.2), _entry(1, 0.3)]}, state=state)
+                self.assertTrue(await _apply_sensor_prices(nordpool))
+                self.assertFalse(await _apply_sensor_prices(_ctx(zonneplan, state=state)))
+
     async def test_other_methods_are_untouched(self):
         ctx = _ctx(None, load="hp_hc_periods")
         self.assertTrue(await _apply_sensor_prices(ctx))

@@ -2878,9 +2878,9 @@ def _scale_to_state(prices: dict, state) -> dict | None:
         now = pd.Timestamp.now(tz="UTC")
         current = max((t, v) for t, v in zip(times, prices.values(), strict=True) if t <= now)[1]
         exponent = math.log10(abs(float(state) / current))
-    except (ValueError, TypeError, ZeroDivisionError):
-        exponent = None
-    power = None if exponent is None else round(exponent)
+        power = round(exponent)  # state "nan" -> ValueError, "inf" -> OverflowError
+    except (ValueError, TypeError, ZeroDivisionError, OverflowError):
+        exponent = power = None
     if power is not None and abs(exponent - power) <= 0.05:
         return {start: round(value * 10.0**power, 10) for start, value in prices.items()}
     if max(abs(value) for value in prices.values()) > _PRICE_PLAUSIBLE_MAX:
