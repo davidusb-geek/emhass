@@ -22,7 +22,17 @@
     },
     "plan": {
       "type": ["array", "null"],
-      "items": {"type": "object"},
+      "items": {
+        "type": "object",
+        "properties": {
+          "step_duration_seconds": {"type": "number", "exclusiveMinimum": 0},
+          "step_effective_start": {"type": "string", "format": "date-time"}
+        },
+        "dependentRequired": {
+          "step_duration_seconds": ["step_effective_start"],
+          "step_effective_start": ["step_duration_seconds"]
+        }
+      },
       "description": "Per-timestep optimization records (one object per timestep; columns per docs/plan_output_schema.md, plus a 'timestamp' field). Each record's 'timestamp' is an ISO 8601 UTC instant (Z suffix), the same instant the CSV export and HA publish use, not the configured local timezone — align consumers on UTC, like generated_at. Null when status='no-run'."
     }
   },

@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.21.0 - 2026-12-20
+
+EMHASS v0.21.0 refreshes the user experience with a new dark theme and README video tutorials, while expanding core modeling and forecasting capabilities through finer MPC timestep control, more realistic battery and deferrable load physics, periodic ML features, and an upgrade to `skforecast` 0.28 with pandas 3 support. Under the hood, this release strengthens security and reliability across the participant API, TLS configuration, and CI test infrastructure, while fixing key issues in historical data retrieval, SOC recovery, coordinator load limits, configuration-page error handling, battery identification logging, and mobile Plotly chart rendering. 
+
+**Upgrade notice:** In order to keep an upgraded `skforecast` the following action is needed by users: models fitted with a previous EMHASS version must be fitted again with `forecast-model-fit` (and tuned again if they were tuned).
+
+### Improvement
+- feat(ui): modern dark theme (CSS only) (@smarthomejunkie)
+- build(deps): bump the codeql-action group with 2 updates (@dependabot[bot])
+- feat(ci): automate Sonar analysis of pull requests, including forks (#1401) (@MMicieli)
+- test: migrate remaining forecast HTTP mocks to HttpTestServer (@MMicieli)
+- feat: optional shortened first MPC timestep (#1445) (@MMicieli)
+- feat: periodic time features and scaling in the ML forecaster (@JavierEscobarOrtiz)
+- chore: update skforecast to 0.28 (first version with pandas 3 support) (@JavierEscobarOrtiz)
+- feat: optional on-state overhead power for deferrable loads (#1254) (@LesIT1)
+- Add battery self-discharge to SOC balance (@bferanmi806-sketch)
+- Add deferrable power-change penalty (@bferanmi806-sketch)
+- test: migrate RetrieveHass and battery HTTP mocks to HttpTestServer (@MMicieli)
+- build(deps): bump the codeql-action group with 2 updates (@dependabot[bot])
+- Participant API hardening: commit records, logs and publish setup (@ameetdesh)
+
+### Documentation
+- docs: add video tutorial section to README (@smarthomejunkie)
+
+### Fix
+- fix: keep the time features flag in step with the fitted model (@JavierEscobarOrtiz)
+- fix: correct configuration keys, load forecast CSV and timestep units (@Moohan)
+- fix: consistent ssl_no_verify, no raw error text in commit replies, configuration page error handling, and test hardening (#1480) (@MMicieli)
+- fix(coordinator): fall back when a remainder step breaks a group max_power at its ON level (@LesIT1)
+- fix: count merged token keys without relying on PyYAML flatten_mapping (@JoshC1994)
+- fix: battery identification log says "no change needed" when settings already match (@JoshC1994)
+- Fix server pin tests at UTC midnight (@bferanmi806-sketch)
+- fix(ci): document CPU baseline and fail Docker tests on startup errors (#1358) (@MMicieli)
+- fix: bound battery identification logging and recover unreadable caches (@MMicieli)
+- fix(retrieval): preserve held state across midnight buckets (@bferanmi806-sketch)
+- fix: allow below-minimum SOC without PV recovery (@bferanmi806-sketch)
+- fix: time-weight REST history buckets (@bferanmi806-sketch)
+- fix: restore Plotly toolbar icons, responsive mobile chart scaling (@davidusb-geek)
+
 ## 0.20.0 - 2026-12-06
 
 Version 0.20.0 focuses on **security hardening**, **resource bounds**, and **container isolation**, alongside behavior changes that may require configuration updates on existing deployments. Check the [published advisories](https://github.com/davidusb-geek/emhass/security/advisories) for full details.

@@ -24,6 +24,7 @@ import hmac
 import http.client
 import inspect
 import json
+import logging
 import math
 import os
 import pathlib
@@ -43,6 +44,7 @@ from typing import Any, Protocol
 import numpy as np
 
 from emhass import state_files
+from emhass.connection_manager import error_frames, error_type
 from emhass.coordinator.interface import (
     FEATURES,
     KINDS,
@@ -1007,7 +1009,7 @@ class CommitLog:
         with self._lock:
             if self._unreadable and not self._load():
                 # its history could not be read: never written over
-                raise CommitNotRecorded(f"its earlier records cannot be read from {self._path}")
+                raise CommitNotRecorded("its earlier records cannot be read")
             known = self._records.get(commit_id)
             if known is not None:
                 return dict(known), False
@@ -1037,7 +1039,7 @@ class CommitLog:
             self._prune()
             if not self._save():
                 del self._records[commit_id]
-                raise CommitNotRecorded(f"its record could not be saved in {self._path}")
+                raise CommitNotRecorded("its record could not be saved")
             return dict(r), True
 
     def started(self, commit_id: str) -> bool:
@@ -1234,8 +1236,10 @@ class ParticipantService:
         log: CommitLog | None = None,
         current: Callable[[PlanWindow], None] | None = None,
         active: Callable[[], dict[str, Any] | None] | None = None,
+        logger: logging.Logger | None = None,
     ) -> None:
         self._describe, self._build, self._commit = describe, build, commit
+        self._logger = logger
         self._begin = begin
         self._current = current
         self._active = active
@@ -1244,6 +1248,18 @@ class ParticipantService:
         self.ttl_s, self.max_sessions = ttl_s, max_sessions
         self._sessions: OrderedDict[PlanWindow, _Session] = OrderedDict()
         self._lock = threading.Lock()
+
+    def _warn(self, what: str) -> None:
+        """A refusal the reply states, for the host's log: a type or a fixed text."""
+        if self._logger is not None:
+            self._logger.warning("participant_api: %s", what)
+
+    def _failed(self, what: str, exc: BaseException) -> None:
+        """Keep what a reply no longer carries: the error's type for the host's log, and
+        where it was raised at DEBUG. Never its text, which can quote what a server sent."""
+        if self._logger is not None:
+            self._logger.warning("participant_api: %s (%s)", what, error_type(exc))
+            self._logger.debug("participant_api: %s failed at:\n%s", what, error_frames(exc))
 
     def _session(self, window: PlanWindow, create: bool = True) -> _Session | None:
         now = time.monotonic()
@@ -1412,6 +1428,7 @@ class ParticipantService:
             try:
                 record, new = self.log.begin(cid, [float(x) for x in plan], window.to_dict())
             except CommitNotRecorded as exc:  # never run: it would be lost to a restart
+                self._warn(f"the commit could not start ({exc})")
                 return _problem(409, "Conflict", f"the commit could not start ({exc})")
             if not new and (problem := _resend_problem(plan, record, window)) is not None:
                 return problem
@@ -1420,13 +1437,15 @@ class ParticipantService:
             try:
                 taken, release = self._begin() if self._begin is not None else ("ok", None)
             except Exception as exc:  # noqa: BLE001 - it never ran
-                taken, release = "unavailable", f"{type(exc).__name__}: {exc}"
+                self._failed("the commit slot could not be taken", exc)
+                taken, release = "unavailable", type(exc).__name__
             if taken != "ok":
                 # Nothing ran, and it says so (409/429): a coordinator reads
                 # 503 as "it may have taken it", which it did not.
                 self.log.drop(cid)
                 if taken == "busy":
                     return _problem(429, "Too Many Requests", "a live optimization is running")
+                self._warn(f"the commit could not start ({release})")
                 return _problem(409, "Conflict", f"the commit could not start ({release})")
             try:
                 # again, now it holds the slot: waiting for it may have taken
@@ -1443,6 +1462,7 @@ class ParticipantService:
                 finally:
                     if release is not None:
                         release()
+                self._warn("the commit could not start (not recorded)")
                 return _problem(409, "Conflict", "the commit could not start (not recorded)")
             participant, commit = s.participant, self._commit
             takes_id = _takes_commit_id(commit)
@@ -1457,7 +1477,8 @@ class ParticipantService:
                         )
                         state, reason, extra = _outcome(out)
                     except Exception as exc:  # noqa: BLE001 - it may have published part of it
-                        state, reason, extra = "partial", f"{type(exc).__name__}: {exc}", {}
+                        self._failed("the commit raised", exc)
+                        state, reason, extra = "partial", type(exc).__name__, {}
                     self.log.end(cid, state, reason, extra)
                 finally:
                     if release is not None:
@@ -1470,10 +1491,13 @@ class ParticipantService:
             try:
                 worker.start()
             except Exception as exc:  # noqa: BLE001 - it never ran
+                self._failed("the commit could not start", exc)
                 self.log.drop(cid)
                 if release is not None:
                     release()
-                return _problem(409, "Conflict", f"the commit could not start ({exc})")
+                return _problem(
+                    409, "Conflict", f"the commit could not start ({type(exc).__name__})"
+                )
             return 202, commit_view(record)
         except WindowRefused as exc:
             return _problem(409, "Conflict", str(exc))
@@ -1482,4 +1506,5 @@ class ParticipantService:
         except NotImplementedError as exc:
             return _problem(422, "Unprocessable Content", str(exc))
         except Exception as exc:  # noqa: BLE001 - the host's model failed: say so, never a bare 500
-            return _problem(503, "Service Unavailable", f"{type(exc).__name__}: {exc}")
+            self._failed("a request failed", exc)
+            return _problem(503, "Service Unavailable", type(exc).__name__)

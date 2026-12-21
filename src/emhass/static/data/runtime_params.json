@@ -1,5 +1,20 @@
 {
   "MPC": {
+    "first_time_step_effective_time": {
+      "friendly_name": "First timestep effective time",
+      "Description": "Optional timezone-aware ISO 8601 instant strictly inside the active first native timestep, not earlier than the request clock. For naive-mpc-optim only. Shortens the first timestep without moving the forecast grid. See passing_data.md for supported combinations and caller responsibilities.",
+      "input": "string",
+      "default_value": null,
+      "unit": "none"
+    },
+    "first_time_step_elapsed_import": {
+      "friendly_name": "First timestep elapsed import",
+      "Description": "Average non-negative grid import power (W) from the native first-step start to the effective time, including any projection before actuation. Required with positive capacity charges when shortening the first step. Not a completed native history sample. See passing_data.md.",
+      "input": "float",
+      "default_value": null,
+      "minimum": 0,
+      "unit": "W"
+    },
     "prediction_horizon": {
       "friendly_name": "Prediction horizon",
       "Description": "Number of timesteps the naive-MPC optimization looks ahead. Defaults to 10. A whole number from 2 to 5760. Only used by the naive-mpc-optim action, which needs at least 5 to plan. See passing_data.md / study_cases/mpc.md.",

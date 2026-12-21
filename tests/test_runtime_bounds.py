@@ -24,6 +24,7 @@ from unittest.mock import patch
 
 import numpy as np
 import orjson
+import pandas as pd
 import pytest
 
 from emhass import command_line, utils
@@ -175,6 +176,70 @@ def test_values_outside_the_bounds_are_refused_by_key_and_range(key):
     assert str(ODD) not in text
 
 
+@pytest.mark.parametrize("key", _int_keys())
+def test_a_text_with_a_fraction_is_not_a_whole_number_however_small(key):
+    """A float would round these to a whole number; the text is read by its decimal value."""
+    _, low, high = _bounds()[key]
+    text = f"{key} must be a whole number from {low} to {high}"
+    for value in (
+        f"{low}.0000000000000001",
+        f"{high}.0000000000000001",
+        f"{high - 1}.99999999999999999",
+        "1e-999",
+    ):
+        assert _faults({key: value}) == [text], (key, value)
+        assert utils.bounded_value_forms({key: value}) == {}, (key, value)
+
+
+@pytest.mark.parametrize("key", _int_keys())
+def test_a_text_that_is_a_whole_number_is_written_as_an_int(key):
+    _, low, high = _bounds()[key]
+    for value in (str(high), f"{high}.0", f" {low} ", f"{high}.000000000000000000000", float(high)):
+        forms = utils.bounded_value_forms({key: value})
+        assert forms == {key: int(float(value))}, (key, value)
+        assert type(forms[key]) is int
+
+
+def test_the_texts_a_float_reads_are_the_texts_read_as_whole_numbers():
+    for text, whole in (("1_0", 10), ("0e19", 0), ("1.5e1", 15), ("+2", 2)):
+        assert utils._exact_whole(text) == whole
+    for text in ("_1", "1__0", "1_", "1e", "", "nan", "inf", "0x10"):
+        assert utils._exact_whole(text) is None, text
+
+
+def test_a_text_too_large_to_be_a_bound_is_refused_without_building_the_number():
+    value = "1e999999999"
+    assert utils.bounded_value_forms({"number_of_deferrable_loads": value}) == {}
+    assert utils._load_number(value, True, 0) is None
+
+
+@pytest.mark.parametrize(
+    ("entry", "whole", "expected"),
+    [
+        ("2", True, 2),
+        ("2.0", True, 2),
+        (2.0, True, 2),
+        ("2.0000000000000001", True, None),
+        ("1e-999", True, None),
+        ("2.0000000000000001", False, 2.0),  # a continuous number keeps float semantics
+        ("2.5", False, 2.5),
+    ],
+)
+def test_a_per_load_entry_is_whole_only_when_its_text_is(entry, whole, expected):
+    assert utils._load_number(entry, whole, 0) == expected
+
+
+@pytest.mark.parametrize(
+    ("key", "set_type"),
+    [("prediction_horizon", "naive-mpc-optim"), ("number_of_deferrable_loads", "dayahead-optim")],
+)
+def test_a_request_with_a_fractional_text_is_refused(key, set_type):
+    _, low, high = _bounds()[key]
+    with pytest.raises(utils.RuntimeParamError) as caught:
+        _treat({key: f"{high - 1}.99999999999999999"}, set_type)
+    assert str(caught.value) == f"{key} must be a whole number from {low} to {high}"
+
+
 def test_def_load_config_is_a_list_of_at_most_100_entries():
     assert _faults({"def_load_config": [{}] * 100}) == []
     for value in ([{}] * 101, {"a": 1}, "[]"):
@@ -306,7 +371,8 @@ def test_a_request_over_a_bound_is_refused_before_anything_is_built(runtime, set
     ):
         _treat(runtime, set_type, params_json)
     assert str(caught.value) == text
-    assert "BBBB" not in str(caught.value) and str(ODD) not in str(caught.value)
+    assert "BBBB" not in str(caught.value)
+    assert str(ODD) not in str(caught.value)
     grid.assert_not_called()
     per_load.assert_not_called()
 
@@ -495,7 +561,8 @@ def test_thermal_payload_is_bounded_before_any_history_is_read(payload, text):
     ):
         asyncio.run(utils.compute_thermal_model_calibration(CONF, params_json, payload, logger))
     assert str(caught.value) == text
-    assert "1900" not in text and "not a date" not in text
+    assert "1900" not in text
+    assert "not a date" not in text
     load.assert_not_called()
 
 
@@ -577,7 +644,9 @@ def test_set_config_refuses_a_value_over_a_bound_and_writes_nothing(web, body, t
         status, reply = web.post("/set-config", orjson.dumps(body))
     assert status == 400
     assert text in reply
-    assert "BBBB" not in reply and str(ODD) not in reply and "1000000" not in reply
+    assert "BBBB" not in reply
+    assert str(ODD) not in reply
+    assert "1000000" not in reply
     assert web.files() == before
     # Only the configuration saved now is built (to compare with), never the body
     for call in built.call_args_list:
@@ -735,7 +804,8 @@ def test_a_request_cannot_set_solver_or_forecaster_sizes_over_their_bounds():
         with pytest.raises(utils.RuntimeParamError) as caught:
             _treat(runtime, set_type)
         assert str(caught.value).startswith(text), runtime
-        assert "1000000" not in str(caught.value) and "4096" not in str(caught.value)
+        assert "1000000" not in str(caught.value)
+        assert "4096" not in str(caught.value)
 
 
 def test_saved_solver_options_over_a_bound_are_reported(caplog):
@@ -802,7 +872,8 @@ def test_the_coordinator_time_budget_is_bounded_too():
 
     with patch.object(DWCoordinator, "run", hurried):
         _coordinated(lp_solver_timeout=1e9)
-    assert budgets and set(budgets) == {300.0}
+    assert budgets
+    assert set(budgets) == {300.0}
 
 
 def test_bounded_solver_option_clamps_and_falls_back():
@@ -1179,7 +1250,8 @@ def test_a_request_number_sent_as_text_or_float_is_used_as_a_number(runtime, set
     if check is not None:
         where, key, value = check
         got = orjson.loads(params)["passed_data"][key] if where == "passed" else optim_conf[key]
-        assert got == value and type(got) is int
+        assert got == value
+        assert type(got) is int
 
 
 @pytest.mark.parametrize(
@@ -1195,7 +1267,8 @@ def test_set_config_saves_a_number_sent_as_text_as_a_number(web, tmp_path, body,
     code, reply = web.post("/set-config", orjson.dumps(body))
     assert code == 200, reply
     value = orjson.loads((tmp_path / "config.json").read_bytes())[key]
-    assert value == saved and type(value) is type(saved)
+    assert value == saved
+    assert type(value) is type(saved)
     # And a run from it works
     _treat({}, "dayahead-optim", _params_json(**{key: value}))
 
@@ -1348,6 +1421,22 @@ def _write_saved(web, tmp_path, **config):
     return saved
 
 
+def test_a_save_refuses_a_fractional_text_and_writes_a_whole_one_as_an_int(web, tmp_path):
+    saved = _write_saved(web, tmp_path)
+    code, reply = web.post(
+        "/set-config", orjson.dumps({**saved, "number_of_deferrable_loads": "2.0000000000000001"})
+    )
+    assert code == 400, reply
+    assert "number_of_deferrable_loads must be a whole number from 0 to 100" in reply
+    code, reply = web.post(
+        "/set-config", orjson.dumps({**saved, "number_of_deferrable_loads": "3.0"})
+    )
+    assert code == 200, reply
+    written = orjson.loads((tmp_path / "config.json").read_bytes())["number_of_deferrable_loads"]
+    assert written == 3
+    assert type(written) is int
+
+
 def test_an_unchanged_resave_of_a_value_over_a_bound_is_taken(web, tmp_path):
     saved = _write_saved(
         web, tmp_path, lp_solver_timeout=1000, optimization_time_step=1, delta_forecast_daily=5
@@ -1498,7 +1587,8 @@ def test_solar_forecast_kwp_text_is_read_with_a_small_bound():
     with patch.object(utils.ast, "literal_eval", wraps=utils.ast.literal_eval) as parse:
         planes.retrieve_hass_conf = {"solar_forecast_kwp": long_text}
         values, fault = Forecast._solar_forecast_kwp_per_plane(planes)
-        assert values is None and fault is not None
+        assert values is None
+        assert fault is not None
         parse.assert_not_called()
         planes.retrieve_hass_conf = {"solar_forecast_kwp": "[3.5, 4]"}
         assert Forecast._solar_forecast_kwp_per_plane(planes) == ([3.5, 4], None)
@@ -1978,7 +2068,8 @@ def test_an_integral_float_per_load_step_is_read_as_an_int():
         }
     )
     starts = optim_conf["start_timesteps_of_each_deferrable_load"]
-    assert starts == [3, 0] and type(starts[0]) is int
+    assert starts == [3, 0]
+    assert type(starts[0]) is int
     assert type(optim_conf["set_deferrable_max_startups"][0]) is int
     assert optim_conf["nominal_power_of_deferrable_loads"] == [1e15, 500]
 
@@ -2078,16 +2169,23 @@ def test_a_kept_value_is_saved_as_it_was(web, tmp_path, key, value):
         code, reply = web.post("/set-config", orjson.dumps(body))
         assert code == 200, reply
         stored = orjson.loads((tmp_path / "config.json").read_bytes())[key]
-        assert utils.same_value(stored, value) and type(stored) is type(value), stored
+        assert utils.same_value(stored, value), stored
+        assert type(stored) is type(value), stored
     assert saved[key] == value
 
 
 def test_same_value_tells_a_boolean_and_a_text_apart():
     same = utils.same_value
-    assert same(600, 600.0) and same([1, 2.0], [1.0, 2]) and same({"a": [1]}, {"a": [1.0]})
-    assert not same(True, 1) and not same(1, True) and not same("1", 1)
-    assert not same([True], [1]) and not same({"a": 1}, {"b": 1})
-    assert not same({"a": True}, {"a": 1}) and same({"a": [1, {"b": 2}]}, {"a": [1.0, {"b": 2}]})
+    assert same(600, 600.0)
+    assert same([1, 2.0], [1.0, 2])
+    assert same({"a": [1]}, {"a": [1.0]})
+    assert not same(True, 1)
+    assert not same(1, True)
+    assert not same("1", 1)
+    assert not same([True], [1])
+    assert not same({"a": 1}, {"b": 1})
+    assert not same({"a": True}, {"a": 1})
+    assert same({"a": [1, {"b": 2}]}, {"a": [1.0, {"b": 2}]})
 
 
 def test_bounded_value_forms_write_a_value_within_its_bound_as_its_number():
@@ -2108,7 +2206,8 @@ def test_an_integral_float_sent_over_a_saved_int_is_saved_as_the_int(
     code, reply = web.post("/set-config", orjson.dumps({**body, key: sent}))
     assert code == 200, reply
     stored = orjson.loads((tmp_path / "config.json").read_bytes())
-    assert stored[key] == saved and type(stored[key]) is int, stored[key]
+    assert stored[key] == saved, stored[key]
+    assert type(stored[key]) is int, stored[key]
     # And every later run can use it
     params_json = _params_json_with_secrets(**stored)
     for set_type in ("dayahead-optim", "naive-mpc-optim", "publish-data"):
@@ -2331,7 +2430,8 @@ def test_settings_the_forecast_or_optimizer_cannot_use_are_a_fixed_400(tmp_path,
     assert str(caught.value) == command_line.SETTINGS_REFUSED
     logged = " ".join(r.getMessage() for r in caplog.records)
     assert "The run's settings could not be used (" in logged
-    assert "ZZMARK" not in logged and "'x'" not in logged
+    assert "ZZMARK" not in logged
+    assert "'x'" not in logged
 
 
 @pytest.mark.parametrize(
@@ -2370,7 +2470,8 @@ def test_a_settings_refusal_logs_the_whole_error_at_debug_level(tmp_path, caplog
         _setup(tmp_path, runtime)
     full = [r for r in caplog.records if "the error in full" in r.getMessage()]
     assert len(full) == 1
-    assert full[0].levelno == logging.DEBUG and full[0].exc_info[1] is not None
+    assert full[0].levelno == logging.DEBUG
+    assert full[0].exc_info[1] is not None
 
 
 @pytest.mark.parametrize("level", [logging.INFO, logging.DEBUG])
@@ -2395,7 +2496,8 @@ def test_a_dry_run_does_not_return_the_callers_text(web, level):
         app_logger.removeHandler(handler)
         app_logger.setLevel(before)
     assert status == 400, reply
-    assert "ZZMARK" not in reply and "<b>" not in reply
+    assert "ZZMARK" not in reply
+    assert "<b>" not in reply
     # At DEBUG level the whole error was logged, and still not returned
     assert any("the error in full" in m for m in debug) == (level == logging.DEBUG)
 
@@ -2434,7 +2536,8 @@ def test_a_dry_run_that_fails_in_the_solve_does_not_return_the_callers_text(
     finally:
         web_server.app.logger.setLevel(before)
     assert status == 500, reply
-    assert "ZZMARK" not in reply and "<b>" not in reply
+    assert "ZZMARK" not in reply
+    assert "<b>" not in reply
     errors = orjson.loads(reply)["errors"]
     assert any(e.startswith("Dry run of naive-mpc-optim failed (") for e in errors), errors
 
@@ -2613,7 +2716,8 @@ def test_each_shape_error_of_the_setup_is_a_fixed_400(tmp_path, error, where):
 def test_the_write_back_reaches_the_calibrations_and_the_steps_kind():
     payload = {"lookback_hours": "48.0", "curtailment_margin": "2"}
     utils.check_thermal_calibration_payload(payload)
-    assert payload["lookback_hours"] == 48 and type(payload["lookback_hours"]) is int
+    assert payload["lookback_hours"] == 48
+    assert type(payload["lookback_hours"]) is int
     # 48 as text is used as 48: on 10 rows it drops every row, as 48 does
     with pytest.raises(ValueError, match="no usable observations left"):
         asyncio.run(command_line.pv_bias_calibration(_pv_body(curtailment_margin="48.0"), logger))
@@ -2694,7 +2798,8 @@ def test_the_per_load_number_log_names_the_entry_not_its_value(caplog):
     ):
         _treat({"nominal_power_of_deferrable_loads": [1000, "ZZMARK"]})
     logged = " ".join(r.getMessage() for r in caplog.records)
-    assert "nominal_power_of_deferrable_loads[1]" in logged and "ZZMARK" not in logged
+    assert "nominal_power_of_deferrable_loads[1]" in logged
+    assert "ZZMARK" not in logged
 
 
 @pytest.mark.parametrize(
@@ -2723,7 +2828,8 @@ def test_a_save_over_the_term_budget_is_taken_when_the_saved_one_gives_as_much(w
     code, reply = web.post(
         "/set-config", orjson.dumps({**body, "def_minimum_on_time": [1001, 1000]})
     )
-    assert code == 400 and MIN_TIME_TEXT in reply, reply
+    assert code == 400, reply
+    assert MIN_TIME_TEXT in reply, reply
 
 
 # Legacy names, flag texts, short grids and the thermal lookback, one test each
@@ -2949,3 +3055,275 @@ def test_a_boolean_is_not_a_per_load_number(web, key, value):
     assert code == 400, reply
     assert utils.load_numbers_text(key) in reply
     assert web.files() == before
+
+
+def test_shortened_step_runtime_contract():
+    now = datetime(2026, 2, 1, 12, 0, 30, tzinfo=UTC)
+    payload = {
+        "time_zone": "UTC",
+        "optimization_time_step": 5,
+        "prediction_horizon": 6,
+        "first_time_step_effective_time": "2026-02-01T12:01:00Z",
+        "first_time_step_elapsed_import": 2000,
+    }
+    with patch.object(utils, "_get_now", return_value=now):
+        params, *_ = _treat(payload, "naive-mpc-optim")
+        passed = orjson.loads(params)["passed_data"]
+        assert passed["first_time_step_effective_time"] == payload["first_time_step_effective_time"]
+        assert passed["first_time_step_elapsed_import"] == 2000
+        assert passed["forecast_start"].startswith("2026-02-01T12:00:00")
+        # Params carried over from a shortened request do not shorten the next one.
+        plain = {k: v for k, v in payload.items() if not k.startswith("first_time_step")}
+        saved = orjson.loads(_params_json())
+        saved["passed_data"] = orjson.loads(params)["passed_data"]
+        reused, *_ = _treat(plain, "naive-mpc-optim", params_json=orjson.dumps(saved).decode())
+        passed = orjson.loads(reused)["passed_data"]
+        assert "first_time_step_effective_time" not in passed
+        assert "first_time_step_elapsed_import" not in passed
+        with pytest.raises(utils.RuntimeParamError):
+            _treat(payload, "dayahead-optim")
+        with pytest.raises(utils.RuntimeParamError):
+            _treat(
+                {**payload, "first_time_step_effective_time": "2026-02-01T12:00:05Z"},
+                "naive-mpc-optim",
+            )
+        with pytest.raises(utils.RuntimeParamError):
+            _treat({**payload, "publish_prefix": "test"}, "naive-mpc-optim")
+        with pytest.raises(utils.RuntimeParamError):
+            _treat({**payload, "entity_save": True}, "naive-mpc-optim")
+        with pytest.raises(utils.RuntimeParamError):
+            _treat({**payload, "continual_publish": True}, "naive-mpc-optim")
+        # The saved setting counts even when the request switches it off.
+        with pytest.raises(utils.RuntimeParamError):
+            _treat(
+                {**payload, "continual_publish": False},
+                "naive-mpc-optim",
+                params_json=_params_json(continual_publish=True),
+            )
+
+
+@pytest.mark.parametrize("zone", ["Europe/Paris", "Australia/Lord_Howe"])
+def test_shortened_step_across_spring_forward_and_rounding(zone):
+    """The clock jumps over local time; the grid and effective instant are instants.
+    "nearest" starts a later step than the running one, and the refusal says so."""
+    change = {"Europe/Paris": datetime(2026, 3, 29, 1, 0, tzinfo=UTC)}.get(
+        zone, datetime(2026, 10, 3, 15, 30, tzinfo=UTC)
+    )
+    payload = {
+        "time_zone": zone,
+        "optimization_time_step": 30,
+        "prediction_horizon": 6,
+        "method_ts_round": "first",
+        "first_time_step_effective_time": (change + pd.Timedelta(minutes=21)).isoformat(),
+    }
+    with patch.object(utils, "_get_now", return_value=change + pd.Timedelta(minutes=20)):
+        params, *_ = _treat(payload, "naive-mpc-optim")
+        start = pd.Timestamp(orjson.loads(params)["passed_data"]["forecast_start"])
+        assert start == change
+        with pytest.raises(utils.RuntimeParamError, match="set method_ts_round to 'first'"):
+            _treat({**payload, "method_ts_round": "nearest"}, "naive-mpc-optim")
+
+
+@pytest.mark.parametrize(
+    "effective",
+    ["2026-02-01T12:01:00Z", "2026-W05-7T12:01:00Z"],  # ISO week date: same instant
+)
+def test_shortened_step_runtime_solve(tmp_path, effective):
+    import shutil
+
+    import time_machine
+
+    data = tmp_path / "data"
+    shutil.copytree(TEST_ROOT / "data", data)
+    conf = {**CONF, "data_path": data}
+    params_json = _params_json_with_secrets(
+        set_use_battery=False, number_of_deferrable_loads=0, method_ts_round="first"
+    )
+    runtime = {
+        "time_zone": "UTC",
+        "optimization_time_step": 30,
+        "prediction_horizon": 10,
+        "first_time_step_effective_time": effective,
+        "pv_power_forecast": [0.0] * 10,
+        "load_power_forecast": [500.0] * 10,
+        "load_cost_forecast": [0.2] * 10,
+        "prod_price_forecast": [0.1] * 10,
+    }
+    now = datetime(2026, 2, 1, 12, 0, 30, tzinfo=UTC)
+    with time_machine.travel(now, tick=False):
+        idd = asyncio.run(
+            command_line.set_input_data_dict(
+                conf,
+                "profit",
+                params_json,
+                orjson.dumps(runtime).decode(),
+                "naive-mpc-optim",
+                logger,
+                get_data_from_file=True,
+            )
+        )
+        result = asyncio.run(command_line.naive_mpc_optim(idd, logger, save_data_to_file=False))
+    assert result["optim_status"].iloc[0] == "Optimal"
+    assert result["step_duration_seconds"].iloc[0] == pytest.approx(1740)
+    assert result["P_grid_pos"].iloc[0] == pytest.approx(500)
+
+    with time_machine.travel(now, tick=False) as clock:
+        # A solve that finishes after the effective instant is refused.
+        solve = idd["opt"].perform_naive_mpc_optim
+
+        def slow_solve(*args, **kwargs):
+            result = solve(*args, **kwargs)
+            clock.shift(60)
+            return result
+
+        idd["opt"].perform_naive_mpc_optim = slow_solve
+        with pytest.raises(utils.RuntimeParamError, match="passed before optimization"):
+            asyncio.run(command_line.naive_mpc_optim(idd, logger, save_data_to_file=False))
+
+    with time_machine.travel(now, tick=False) as clock:
+        # A plan that expires while its results file is being staged never replaces the
+        # previous plan.
+        results = utils.data_file_path(data, command_line.default_csv_filename)
+        previous = results.read_bytes()
+        to_csv = pd.DataFrame.to_csv
+
+        def slow_to_csv(self, *args, **kwargs):
+            written = to_csv(self, *args, **kwargs)
+            clock.shift(60)
+            return written
+
+        idd["opt"].perform_naive_mpc_optim = solve  # solves within the deadline again
+        with (
+            patch.object(pd.DataFrame, "to_csv", slow_to_csv),
+            pytest.raises(utils.RuntimeParamError, match="passed before optimization"),
+        ):
+            asyncio.run(command_line.naive_mpc_optim(idd, logger, save_data_to_file=False))
+        assert results.read_bytes() == previous
+        assert not list(data.glob(".*.tmp"))
+
+
+def test_shortened_plan_expiring_during_replace_retries_keeps_previous_results(tmp_path):
+    """On Windows a reader holding the results file makes the replace retry for a while:
+    the effective instant is enforced at every attempt, not only before staging."""
+    from types import SimpleNamespace
+
+    import time_machine
+
+    effective = datetime(2026, 2, 1, 12, 1, 0, tzinfo=UTC)
+    results = tmp_path / "opt_res_latest.csv"
+    results.write_text("previous plan")
+    frame = pd.DataFrame({"P_grid": [1.0]}, index=pd.Index(["t"], name="timestamp"))
+    real_replace = os.replace
+    attempts = []
+    with time_machine.travel(effective - pd.Timedelta(seconds=10), tick=False) as clock:
+
+        def busy_then_free(source, destination):
+            attempts.append(1)
+            if len(attempts) < 3:
+                raise PermissionError  # a reader still holds the destination
+            real_replace(source, destination)
+
+        def sleep(seconds):
+            clock.shift(seconds + 6)  # the retries outlast the deadline
+
+        with (
+            patch("emhass.atomic_file.sys", SimpleNamespace(platform="win32")),
+            patch("emhass.atomic_file.os.replace", busy_then_free),
+            patch("emhass.atomic_file.time.sleep", sleep),
+            pytest.raises(utils.RuntimeParamError, match="passed before optimization"),
+        ):
+            command_line._write_results(
+                {"emhass_conf": {"data_path": tmp_path}, "params": {}},
+                frame,
+                results.name,
+                effective.isoformat(),
+            )
+    assert results.read_text() == "previous plan"
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_shortened_plan_expiring_during_private_folder_replace_retries(tmp_path):
+    """The same holds for results written without following links (a private folder)."""
+    import time_machine
+
+    from emhass import state_files
+
+    class WindowsOs:  # state_files' view of os: Windows, otherwise the real module
+        name = "nt"
+
+        def __getattr__(self, attribute):
+            return getattr(os, attribute)
+
+    effective = datetime(2026, 2, 1, 12, 1, 0, tzinfo=UTC)
+    results = tmp_path / "opt_res_latest.csv"
+    results.write_text("previous plan")
+    frame = pd.DataFrame({"P_grid": [1.0]}, index=pd.Index(["t"], name="timestamp"))
+    attempts = []
+    with time_machine.travel(effective - pd.Timedelta(seconds=10), tick=False) as clock:
+
+        def busy(source, destination):
+            attempts.append(1)
+            raise PermissionError  # a reader holds the destination
+
+        def sleep(seconds):
+            clock.shift(seconds + 11)
+
+        windows_os = WindowsOs()
+        windows_os.replace = busy
+        with (
+            patch.object(state_files, "writes_without_following", return_value=True),
+            patch.object(state_files, "os", windows_os),
+            patch.object(state_files.time, "sleep", sleep),
+            pytest.raises(utils.RuntimeParamError, match="passed before optimization"),
+        ):
+            command_line._write_results(
+                {"emhass_conf": {"data_path": tmp_path}, "params": {}},
+                frame,
+                results.name,
+                effective.isoformat(),
+            )
+    assert len(attempts) == 1  # refused at the second attempt, before replacing
+    assert results.read_text() == "previous plan"
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX folder descriptors")
+def test_shortened_plan_expiring_during_outside_private_temp_write_keeps_previous_results(
+    tmp_path,
+):
+    """POSIX shared layout, outside the private folder: the clock passes the deadline while the
+    temporary file is written; the check, immediately before the rename, refuses the plan."""
+    import time_machine
+
+    from emhass import state_files
+
+    effective = datetime(2026, 2, 1, 12, 1, 0, tzinfo=UTC)
+    private = tmp_path / "private"
+    private.mkdir()
+    share = tmp_path / "share"
+    share.mkdir()
+    results = share / "opt_res_latest.csv"
+    results.write_text("previous plan")
+    frame = pd.DataFrame({"P_grid": [1.0]}, index=pd.Index(["t"], name="timestamp"))
+    real_write = os.write
+    with time_machine.travel(effective - pd.Timedelta(seconds=10), tick=False) as clock:
+
+        def slow_write(fd, data):
+            clock.shift(11)  # the clock passes the effective time while writing the file
+            return real_write(fd, data)
+
+        with (
+            patch.object(
+                state_files, "_private_folders", state_files._as_written_and_resolved(private)
+            ),
+            patch.object(state_files.os, "write", slow_write),
+            pytest.raises(utils.RuntimeParamError, match="passed before optimization"),
+        ):
+            command_line._write_results(
+                {"emhass_conf": {"data_path": share}, "params": {}},
+                frame,
+                results.name,
+                effective.isoformat(),
+            )
+    assert results.read_text() == "previous plan"
+    assert not list(share.glob(".*.tmp"))

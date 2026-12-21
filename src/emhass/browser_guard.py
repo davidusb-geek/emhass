@@ -97,7 +97,7 @@ _CSP_HOST = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\Z")
 # One origin in EMHASS_FRAME_ANCESTORS: scheme://host[:port], host may start
 # with "*." and the port may be "*".
 _FRAME_SOURCE = re.compile(
-    r"(?:https?)://(\*\.)?([a-z0-9_-]+(?:\.[a-z0-9_-]+)*|\[[0-9a-f:.]+\])(?::([0-9]{1,5}|\*))?\Z"
+    r"https?://(\*\.)?([a-z0-9_-]+(?:\.[a-z0-9_-]+)*|\[[0-9a-f:.]+\])(?::([0-9]{1,5}|\*))?\Z"
 )
 # The word in EMHASS_FRAME_ANCESTORS that lets pages on other ports of the same host frame EMHASS.
 SAME_HOST = "same-host"

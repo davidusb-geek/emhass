@@ -131,13 +131,15 @@ def test_a_shared_layout_keeps_emhass_files_in_the_private_folder(tmp_path):
     conf = _shared(tmp_path)
     assert conf["data_path"] == tmp_path / "data"
     assert conf["input_path"] == tmp_path / "share" / "emhass"
-    assert state_files.shared_layout(conf) and state_files.unsigned_allowed(conf)
+    assert state_files.shared_layout(conf)
+    assert state_files.unsigned_allowed(conf)
     assert state_files.input_dir(conf) == conf["input_path"]
     assert state_files.writes_without_following(conf["data_path"] / "opt_res_latest.csv")
     assert not state_files.writes_without_following(conf["input_path"] / "x.csv")
     # a second call changes nothing
     again = dict(conf)
-    assert state_files.settle_layout(again) is True and again == conf
+    assert state_files.settle_layout(again) is True
+    assert again == conf
 
 
 @pytest.mark.parametrize(
@@ -152,7 +154,8 @@ def test_the_default_layout_and_a_folder_inside_the_private_one_are_left_alone(
     if private is not None:
         conf["private_path"] = tmp_path / private
     assert state_files.settle_layout(conf) is False
-    assert "input_path" not in conf and conf["data_path"] == tmp_path / data
+    assert "input_path" not in conf
+    assert conf["data_path"] == tmp_path / data
     assert state_files.unsigned_allowed(conf)
     assert state_files._no_follow_folders == ()
 
@@ -169,7 +172,8 @@ def test_an_input_file_is_read_from_the_data_folder(tmp_path):
     conf = _shared(tmp_path)
     (conf["input_path"] / "data_load_forecast.csv").write_bytes(b"a,1\n")
     source = state_files.input_source(conf, conf["input_path"] / "data_load_forecast.csv")
-    assert isinstance(source, io.BytesIO) and source.read() == b"a,1\n"
+    assert isinstance(source, io.BytesIO)
+    assert source.read() == b"a,1\n"
     with pytest.raises(FileNotFoundError):
         state_files.read_input(conf, conf["input_path"] / "missing.csv")
     # a path that is not a file in the data folder is not read there
@@ -398,7 +402,8 @@ def test_a_refused_typical_load_file_gives_no_forecast_and_no_error(tmp_path):
     (conf["input_path"] / "long_train_data.pkl").write_bytes(pickle.dumps(_Foreign("typ")))
     fake = types.SimpleNamespace(emhass_conf=conf, logger=logger, var_load="sensor.x")
     out = _run(Forecast._get_load_forecast_typical(fake))
-    assert out is False and MARKER_CALLS == []
+    assert out is False
+    assert MARKER_CALLS == []
 
 
 # EMHASS's writes in the private folder
@@ -427,7 +432,8 @@ def test_a_foreign_temporary_name_is_never_written_through(tmp_path):
     with patch.object(state_files.uuid, "uuid4", lambda: fixed):
         with pytest.raises(OSError):
             state_files.replace_whole_sync(path, b"{}", state_files.SHARED_MODE)
-    assert guarded.read_text() == "keep" and not path.exists()
+    assert guarded.read_text() == "keep"
+    assert not path.exists()
 
 
 @posix
@@ -540,7 +546,8 @@ def test_the_participant_commit_log_never_follows_a_foreign_temporary_name(tmp_p
     (tmp_path / "participant_commits.json.tmp").symlink_to(guarded)
     log = CommitLog(path)
     assert log._save() is True
-    assert guarded.read_text() == "keep" and json.loads(path.read_text()) == []
+    assert guarded.read_text() == "keep"
+    assert json.loads(path.read_text()) == []
 
 
 @posix
@@ -645,7 +652,8 @@ async def _cycle(conf):
         )
         assert isinstance(idd, dict), action
         out = await run(idd, logger)
-        assert out is not None and out is not False, action
+        assert out is not None, action
+        assert out is not False, action
         done.append(action)
     return done
 

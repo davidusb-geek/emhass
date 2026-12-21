@@ -160,7 +160,8 @@ window.onload = async function () {
     );
 
   //held logins and tokens whose server is not confirmed (shown only when there are some)
-  loadServerChanges();
+  //not awaited, so the rest of the start-up does not wait on it; it reports its own failures
+  void loadServerChanges();
 
   const yearEl = document.getElementById("current-year");
   if (yearEl) {
@@ -1411,10 +1412,12 @@ async function saveConfiguration(param_definitions) {
   // else, cant find box or list view
   else {
     errorAlert("There has been an error verifying box or list view");
+    return 0;
   }
 
   //finally, send built config to emhass
   const timeout = AbortSignal.timeout?.(REQUEST_TIMEOUT_MS);
+  let saved = false;
   try {
     const response = await fetch(`set-config`, {
       method: "POST",
@@ -1424,17 +1427,17 @@ async function saveConfiguration(param_definitions) {
       body: JSON.stringify(config),
       signal: timeout,
     });
-    const saved = response.status === 200 || response.status === 201;
+    saved = response.status === 200 || response.status === 201;
     showChangeStatus(response.status, saved ? [] : await readErrorLog(response));
-    if (saved) {
-      //a saved server change is held until it is confirmed: show it now
-      loadServerChanges();
-    }
   } catch (error) {
     //a request that timed out may still have been applied by the server (older Chrome aborts with an
     //AbortError rather than a TimeoutError, so ask the signal)
     const outcome = timeout?.aborted ? " The server may still have saved it." : "";
     showChangeStatus(0, [`Unable to save the configuration: ${error.message}.${outcome} Reload the page to check the stored settings.`]);
+  }
+  if (saved) {
+    //a saved server change is held until it is confirmed: show it now, whatever the answer
+    await loadServerChanges();
   }
 }
 
@@ -1508,7 +1511,7 @@ async function ToggleView(param_definitions, list_template, default_reset) {
       break;
     case "list":
       //load box
-      loadConfigurationBoxPage(config);
+      await loadConfigurationBoxPage(config);
       yaml_button.style.display = "block";
       if (filterBar) {
         filterBar.style.display = "none";
@@ -1587,18 +1590,26 @@ async function loadServerChanges() {
   if (!box) {
     return;
   }
-  let state = null;
+  let state;
   try {
     const response = await fetch(`get-config/server-changes`, {
       signal: AbortSignal.timeout?.(REQUEST_TIMEOUT_MS),
     });
-    state = response.ok ? await response.json() : null;
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    state = await response.json();
+    if (!state || !Array.isArray(state.items) || !state.items.every((item) => item && typeof item === "object")) {
+      throw new Error("unexpected answer");
+    }
   } catch (_err) {
-    state = null;
+    //not answered, or not readable, is not "nothing is held": a notice already shown stays, and the box says so
+    markServerChangesUnavailable(box);
+    return;
   }
   box.textContent = "";
-  const items = state && Array.isArray(state.items) ? state.items : [];
-  if (!state || (items.length === 0 && !state.record_unreadable)) {
+  const items = state.items;
+  if (items.length === 0 && !state.record_unreadable) {
     box.style.display = "none";
     return;
   }
@@ -1653,6 +1664,20 @@ async function loadServerChanges() {
   box.style.display = "block";
 }
 
+//the request for the held server changes failed: what is shown stays, once, with a line that
+//it may be out of date; the next answer replaces the box
+function markServerChangesUnavailable(box) {
+  const last = box.lastChild;
+  if (last?.className !== "server-changes-unavailable") {
+    const note = document.createElement("p");
+    note.className = "server-changes-unavailable";
+    note.textContent =
+      "Held server changes could not be checked just now. Reload the page to check again.";
+    box.appendChild(note);
+  }
+  box.style.display = "block";
+}
+
 //confirm one held server (or rebuild server_pins.json), then show the box again
 async function confirmServer(key, change) {
   try {
@@ -1666,11 +1691,11 @@ async function confirmServer(key, change) {
   } catch (error) {
     showChangeStatus(0, [`Unable to confirm the server: ${error.message}. Reload the page to check.`]);
   }
-  loadServerChanges();
+  await loadServerChanges();
 }
 
 //simple function to write text to the alert box
-async function errorAlert(text) {
+function errorAlert(text) {
   if (
     document.getElementById("alert-text") !== null &&
     document.getElementById("alert") !== null
@@ -1689,21 +1714,26 @@ async function yamlToJson() {
   if (config_box_element == null) {
     errorAlert("Unable to obtain config box");
   } else {
-    const response = await fetch(`get-json`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: config_box_element.value,
-    });
-    let response_status = response.status; //return status
-    if (response_status == 200 || response_status == 201) {
-      showChangeStatus(response_status, {});
-      let blob = await response.blob(); //get data blob
-      config = await new Response(blob).json(); //obtain json from blob
-      config_box_element.value = JSON.stringify(config, null, 2);
-    } else {
-      showChangeStatus(response_status, await response.json());
+    try {
+      const response = await fetch(`get-json`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: config_box_element.value,
+        signal: AbortSignal.timeout?.(REQUEST_TIMEOUT_MS),
+      });
+      let response_status = response.status; //return status
+      if (response_status == 200 || response_status == 201) {
+        showChangeStatus(response_status, {});
+        let blob = await response.blob(); //get data blob
+        config = await new Response(blob).json(); //obtain json from blob
+        config_box_element.value = JSON.stringify(config, null, 2);
+      } else {
+        showChangeStatus(response_status, await readErrorLog(response));
+      }
+    } catch (error) {
+      errorAlert(`Unable to convert the YAML: ${error.message}`);
     }
   }
   return 0;

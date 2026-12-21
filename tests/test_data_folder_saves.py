@@ -131,7 +131,8 @@ def test_publish_data_in_a_shared_layout_answers_the_example_as_no_results_file(
     handler.records.clear()
     (conf["data_path"] / "opt_res_latest.csv").write_bytes(_user_results())
     frame = command_line._load_opt_res_latest(idd, log, save_data_to_file=False)
-    assert frame is not None and not frame.empty
+    assert frame is not None
+    assert not frame.empty
     assert handler.text(logging.ERROR) == ""
 
 
@@ -149,7 +150,8 @@ def test_publish_data_in_the_default_layout_publishes_the_example_with_a_warning
         handler.records.clear()
         idd = {"emhass_conf": conf, "retrieve_hass_conf": {"time_zone": "Europe/Paris"}}
         frame = command_line._load_opt_res_latest(idd, log, save_data_to_file=False)
-        assert frame is not None and not frame.empty
+        assert frame is not None
+        assert not frame.empty
         assert command_line.SHIPPED_RESULTS_TEXT in handler.text(logging.WARNING)
         assert handler.text(logging.ERROR) == ""
 
@@ -255,7 +257,8 @@ def test_a_private_example_at_0644_becomes_a_0600_regular_file(tmp_path, recorde
         os.umask(old)
     assert (imported, refused) == (["opt_res_latest.csv"], [])
     info = os.lstat(target)
-    assert stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+    assert stat.S_ISREG(info.st_mode)
+    assert stat.S_IMODE(info.st_mode) == 0o600
     assert target.read_bytes() == _checked(_user_results())
 
 
@@ -276,7 +279,8 @@ def test_a_private_link_to_a_copy_of_the_example_is_kept(tmp_path, recorded):
     (conf["input_path"] / "opt_res_latest.csv").write_bytes(_user_results())
     imported, refused = state_files.import_previous_results(conf, log)
     assert (imported, refused) == ([], [])
-    assert link.is_symlink() and os.readlink(link) == str(copy)
+    assert link.is_symlink()
+    assert os.readlink(link) == str(copy)
     assert copy.read_bytes() == _example_lf()
 
 
@@ -347,7 +351,8 @@ def test_a_mix_of_two_configurations_would_parse():
     of the other, of the same length, parse as neither."""
     old, new = _doc(1, 600), _doc(2, 600)
     mix = new[: len(new) // 2] + old[len(old) // 2 :]
-    assert len(old) == len(new) and _parses(mix) not in (None, _parses(old), _parses(new))
+    assert len(old) == len(new)
+    assert _parses(mix) not in (None, _parses(old), _parses(new))
 
 
 def _parses(raw: bytes):
@@ -439,7 +444,8 @@ def test_a_stop_after_any_byte_leaves_the_old_the_new_or_an_unparsable_file(
             if step == "fsync" and nth == 2:  # the last sync: everything is written
                 assert raw == new
             else:
-                assert raw and _parses(raw) is None, (step, nth, raw[:40])
+                assert raw, (step, nth, raw[:40])
+                assert _parses(raw) is None, (step, nth, raw[:40])
     state_files.write_in_place_outside_private(config, new)
     assert config.read_bytes() == new
 
@@ -462,7 +468,8 @@ def test_a_stop_in_a_file_over_1_mib_leaves_an_unparsable_file(tmp_path, monkeyp
         state_files.write_in_place_outside_private(config, new)
     monkeypatch.undo()
     raw = config.read_bytes()
-    assert raw[:1] == b"\x00" and _parses(raw) is None
+    assert raw[:1] == b"\x00"
+    assert _parses(raw) is None
     state_files.write_in_place_outside_private(config, new)
     assert config.read_bytes() == new
 
@@ -684,7 +691,8 @@ def _refused(status, text, guarded, reason):
     assert status == 403, (status, text)
     body = orjson.loads(text)
     assert body == [web_server.CONFIG_NOT_SAVED_TEXT, reason], body
-    assert os.sep not in body[1] and "/" not in body[1], body
+    assert os.sep not in body[1], body
+    assert "/" not in body[1], body
     assert guarded.read_bytes() == b"ORIGINAL"
 
 
@@ -769,7 +777,8 @@ def test_set_config_keeps_its_answer_for_a_folder_missing_from_the_start(tmp_pat
     config = tmp_path / "gone" / "config.json"
     status, text = _set_config(tmp_path, monkeypatch, config)
     assert (status, orjson.loads(text)) == (500, ["Unable to save config file"])
-    assert guarded.read_bytes() == b"ORIGINAL" and not config.parent.exists()
+    assert guarded.read_bytes() == b"ORIGINAL"
+    assert not config.parent.exists()
 
 
 def test_set_config_answers_a_folder_gone_during_the_save_with_403(tmp_path, monkeypatch):
@@ -983,7 +992,8 @@ def test_the_command_line_in_the_installation_keeps_its_folder_with_data_path_se
     assert data == cfg_data
     assert pathlib.Path(seen["data_path"]) == cfg_data
     assert pathlib.Path(seen["private_path"]) == cfg_data
-    assert "input_path" not in seen and took == []
+    assert "input_path" not in seen
+    assert took == []
     assert state_files.shared_layout(seen) is False
     assert (cfg_data / "logger_emhass.log").exists()  # written where it always was
     assert list(private.iterdir()) == []  # no mark, no results, no key, no log
@@ -1031,7 +1041,8 @@ def test_the_command_line_with_a_shared_config_folder_reads_its_data_for_input_o
     assert seen["input_path"] == foreign_data
     assert pathlib.Path(seen["data_path"]) == private
     assert pathlib.Path(seen["private_path"]) == private
-    assert state_files.shared_layout(seen) is True and len(took) == 1
+    assert state_files.shared_layout(seen) is True
+    assert len(took) == 1
     with pytest.raises(state_files.UntrustedPickle):
         _run(state_files.load_history(seen, "long_train_data.pkl"))
     assert not ran.exists()
@@ -1049,7 +1060,8 @@ def test_the_command_line_with_data_outside_data_path_is_a_shared_layout(tmp_pat
     _, seen, took = _cli_main(tmp_path, monkeypatch, str(private) + os.sep, data=share)
     assert seen["input_path"] == share
     assert pathlib.Path(seen["data_path"]) == pathlib.Path(str(private) + os.sep)
-    assert state_files.shared_layout(seen) is True and len(took) == 1
+    assert state_files.shared_layout(seen) is True
+    assert len(took) == 1
     assert (private / state_files.IMPORT_MARK_FILE).exists()
     assert (private / "opt_res_latest.csv").read_bytes() == _user_results()
     assert (private / "logger_emhass.log").exists()
@@ -1067,7 +1079,8 @@ def test_the_command_line_with_data_in_data_path_shares_its_key(tmp_path, monkey
     _, seen, took = _cli_main(tmp_path, monkeypatch, str(private) + os.sep, data=data)
     assert pathlib.Path(seen["data_path"]) == data
     assert pathlib.Path(seen["private_path"]) == private
-    assert "input_path" not in seen and took == []
+    assert "input_path" not in seen
+    assert took == []
     assert state_files.shared_layout(seen) is False
     assert (data / "logger_emhass.log").exists()
 
@@ -1139,7 +1152,8 @@ def test_only_the_installations_own_data_folder_is_exempt(tmp_path, monkeypatch,
     ran = tmp_path / "ran.txt"
     before = _place(config_dir / "data", ran)
     _, seen, took = _cli_main(tmp_path, monkeypatch, str(private) + os.sep, config_dir=config_dir)
-    assert seen["input_path"] == config_dir / "data" and len(took) == 1
+    assert seen["input_path"] == config_dir / "data"
+    assert len(took) == 1
     _read_for_input_only(seen, private, config_dir / "data", ran, before)
 
 
@@ -1194,7 +1208,8 @@ def test_a_config_path_with_a_parent_step_into_the_installation_is_refused(tmp_p
         tmp_path, monkeypatch, str(private) + os.sep, config_dir=root, config=spelled, stops=True
     )
     _stopped_with_the_fixed_error(seen)
-    assert took == [] and not ran.exists()
+    assert took == []
+    assert not ran.exists()
     _nothing_written(private)
     assert sorted((p.name, p.stat().st_size) for p in (root / "data").iterdir()) == before
     # Without "..": the installation's own folder, as before
@@ -1218,7 +1233,8 @@ def test_a_data_folder_with_a_parent_step_into_data_path_is_refused(tmp_path, mo
     )
     _stopped_with_the_fixed_error(seen)
     assert took == []
-    assert list((private / "sub2").iterdir()) == [] and list((private / "sub").iterdir()) == []
+    assert list((private / "sub2").iterdir()) == []
+    assert list((private / "sub").iterdir()) == []
     assert not (private / "logger_emhass.log").exists()
     assert not (private / state_files.IMPORT_MARK_FILE).exists()
     # The configuration written with "..", its folder inside DATA_PATH: refused too
@@ -1233,7 +1249,8 @@ def test_a_data_folder_with_a_parent_step_into_data_path_is_refused(tmp_path, mo
         stops=True,
     )
     _stopped_with_the_fixed_error(seen)
-    assert took == [] and not (private / state_files.IMPORT_MARK_FILE).exists()
+    assert took == []
+    assert not (private / state_files.IMPORT_MARK_FILE).exists()
     assert not (private / "logger_emhass.log").exists()
     # Leading out of DATA_PATH once applied: input only, as before
     share = tmp_path / "share"
@@ -1241,7 +1258,9 @@ def test_a_data_folder_with_a_parent_step_into_data_path_is_refused(tmp_path, mo
     (share / "y").mkdir()
     out = pathlib.Path(str(share / "x") + os.sep + ".." + os.sep + "y")
     _, seen, took = _cli_main(tmp_path, monkeypatch, str(private) + os.sep, data=out)
-    assert seen["input_path"] == out and seen["input_only"] is True and len(took) == 1
+    assert seen["input_path"] == out
+    assert seen["input_only"] is True
+    assert len(took) == 1
     # Unit rules: the refusal, and the input-only rule that stays for ".."
     monkeypatch.setenv("DATA_PATH", str(private) + os.sep)
     assert command_line.cli_parent_step_refusal(private / "config.json", spelled)
@@ -1296,7 +1315,8 @@ def test_a_parent_step_into_the_installation_is_not_refused_without_data_path(
     (root / "share").mkdir(parents=True)
     spelled = str(root / "share") + os.sep + ".." + os.sep + "config.json"
     _, seen, took = _cli_main(tmp_path, monkeypatch, None, config_dir=root, config=spelled)
-    assert "exit_code" not in seen and took == []
+    assert "exit_code" not in seen
+    assert took == []
     assert not any(r.levelno >= logging.ERROR for r in seen["log"].records)
     assert command_line.cli_parent_step_refusal(spelled, root / "data") is None
     monkeypatch.setenv("DATA_PATH", str(tmp_path / "data") + os.sep)
@@ -1316,8 +1336,10 @@ def test_a_parent_step_config_below_the_installation_stays_input_only(tmp_path, 
     _, seen, took = _cli_main(
         tmp_path, monkeypatch, str(private) + os.sep, config_dir=root / "docs", config=spelled
     )
-    assert "exit_code" not in seen and len(took) == 1
-    assert seen["input_only"] is True and pathlib.Path(seen["private_path"]) == private
+    assert "exit_code" not in seen
+    assert len(took) == 1
+    assert seen["input_only"] is True
+    assert pathlib.Path(seen["private_path"]) == private
     monkeypatch.setenv("DATA_PATH", str(private) + os.sep)
     assert command_line.cli_parent_step_refusal(spelled, root / "docs" / "data") is None
     plain = str(root) + os.sep + "share" + os.sep + ".." + os.sep + "config.json"
@@ -1350,7 +1372,8 @@ def test_a_parent_step_through_a_link_on_the_config_side_is_refused(tmp_path, mo
         stops=True,
     )
     _stopped_with_the_fixed_error(seen)
-    assert took == [] and not ran.exists()
+    assert took == []
+    assert not ran.exists()
     assert sorted((p.name, p.stat().st_size) for p in foreign.iterdir()) == before
     _nothing_written(private, root / "data")
 
@@ -1371,7 +1394,8 @@ def test_a_data_folder_with_a_parent_step_through_a_link_is_refused(tmp_path, mo
     before = _place(foreign, ran)
     _, seen, took = _cli_main(tmp_path, monkeypatch, str(private) + os.sep, data=given, stops=True)
     _stopped_with_the_fixed_error(seen)
-    assert took == [] and not ran.exists()
+    assert took == []
+    assert not ran.exists()
     assert sorted((p.name, p.stat().st_size) for p in foreign.iterdir()) == before
     _nothing_written(private)
 
@@ -1411,7 +1435,8 @@ def test_linked_spellings_of_a_shared_config_stay_input_only(tmp_path, monkeypat
     if command_line.cli_input_only(derived, owned):
         conf["input_only"] = True
     assert state_files.settle_layout(conf) is True
-    assert conf["input_path"] == derived and pathlib.Path(conf["data_path"]) == private
+    assert conf["input_path"] == derived
+    assert pathlib.Path(conf["data_path"]) == private
 
 
 # The secrets file without --secrets
@@ -1558,9 +1583,11 @@ def test_a_secrets_file_placed_by_another_user_beside_a_shared_config_gets_no_to
         assert operator.requests == [("/api/config", "Bearer " + token)]
         text = recorder.text(logging.INFO)
         assert "secrets_emhass.yaml is not read from the folder" in text
-        assert "Pass --secrets" in text and token not in text
+        assert "Pass --secrets" in text
+        assert token not in text
         warned = recorder.text(logging.WARNING)
-        assert command_line.SECRETS_NOT_READ_TEXT in warned and token not in warned
+        assert command_line.SECRETS_NOT_READ_TEXT in warned
+        assert token not in warned
 
 
 # A link or a junction below DATA_PATH, a DATA_PATH that is not sound, the secrets file's warning
@@ -1813,10 +1840,12 @@ def test_a_link_below_data_path_stops_the_command_line(tmp_path, monkeypatch, wh
         _, seen, took = _cli_main(
             tmp_path, monkeypatch, str(private) + os.sep, stops=True, **kwargs
         )
-        assert seen["exit_code"] == 2 and took == []
+        assert seen["exit_code"] == 2
+        assert took == []
         errors = [r.getMessage() for r in seen["log"].records if r.levelno == logging.ERROR]
         assert errors == [command_line.LINK_TEXTS[where]], errors
-        assert "link or a junction" in errors[0] and str(private) not in errors[0]
+        assert "link or a junction" in errors[0]
+        assert str(private) not in errors[0]
         assert not ran.exists()
         assert _snapshot(private, foreign) == before
         assert not (private / "logger_emhass.log").exists()
@@ -1856,7 +1885,8 @@ def test_a_link_in_a_middle_component_stops_the_command_line(
         _, seen, took = _cli_main(
             tmp_path, monkeypatch, str(private) + os.sep, stops=True, **kwargs
         )
-        assert seen["exit_code"] == 2 and took == []
+        assert seen["exit_code"] == 2
+        assert took == []
         assert _error_lines(seen) == [command_line.LINK_TEXTS[where]]
         assert not ran.exists()
         assert _snapshot(private, foreign) == before
@@ -1872,7 +1902,8 @@ def test_the_three_fixed_link_texts_each_name_the_folder_at_fault():
     texts = command_line.LINK_TEXTS
     assert sorted(texts) == ["config", "data", "derived"]
     assert len(set(texts.values())) == 3
-    assert "--data" in texts["data"] and "configuration file" in texts["config"]
+    assert "--data" in texts["data"]
+    assert "configuration file" in texts["config"]
     assert "next to the configuration file" in texts["derived"]
     assert all("link or a junction" in text for text in texts.values())
     assert all(text.isascii() for text in texts.values())
@@ -1905,7 +1936,8 @@ def test_the_order_of_the_refusals(tmp_path, monkeypatch):
         ]
         for env, kwargs, expected in cases:
             _, seen, took = _cli_main(tmp_path, monkeypatch, env, stops=True, **kwargs)
-            assert seen["exit_code"] == 2 and took == []
+            assert seen["exit_code"] == 2
+            assert took == []
             wanted = command_line.LINK_TEXTS.get(expected, expected)
             assert _error_lines(seen) == [wanted], (kwargs, _error_lines(seen))
         # The derived data folder alone is a link
@@ -1915,7 +1947,8 @@ def test_the_order_of_the_refusals(tmp_path, monkeypatch):
             _, seen, took = _cli_main(
                 tmp_path, monkeypatch, sound, stops=True, config_dir=private / "cfg"
             )
-            assert seen["exit_code"] == 2 and took == []
+            assert seen["exit_code"] == 2
+            assert took == []
             assert _error_lines(seen) == [command_line.LINK_TEXTS["derived"]]
         finally:
             _drop_link(private / "cfg" / "data")
@@ -1961,7 +1994,8 @@ def test_a_component_that_cannot_be_looked_at_counts_as_a_link(tmp_path, monkeyp
     _, seen, took = _cli_main(
         tmp_path, monkeypatch, str(private) + os.sep, stops=True, data=private / "a" / "b"
     )
-    assert seen["exit_code"] == 2 and took == []
+    assert seen["exit_code"] == 2
+    assert took == []
     assert _error_lines(seen) == [command_line.LINK_TEXTS["data"]]
     assert not (private / "logger_emhass.log").exists()
     assert not (private / state_files.IMPORT_MARK_FILE).exists()
@@ -1998,7 +2032,9 @@ def test_a_link_outside_data_path_as_written_stays_input_only(tmp_path, monkeypa
     given = link / "sub"
     try:
         _, seen, took = _cli_main(tmp_path, monkeypatch, str(private) + os.sep, data=given)
-        assert seen["input_path"] == given and seen["input_only"] is True and len(took) == 1
+        assert seen["input_path"] == given
+        assert seen["input_only"] is True
+        assert len(took) == 1
         assert pathlib.Path(seen["data_path"]) == private
         assert (private / state_files.IMPORT_MARK_FILE).exists()
         # A link that leads outside: the input is read. One that leads into DATA_PATH is
@@ -2055,10 +2091,12 @@ def test_a_data_path_that_is_not_sound_stops_the_command_line(tmp_path, monkeypa
         "drive-root": tmp_path.anchor,
     }[kind]
     _, seen, took = _cli_main(tmp_path, monkeypatch, value, stops=True)
-    assert seen["exit_code"] == 2 and took == []
+    assert seen["exit_code"] == 2
+    assert took == []
     errors = [r.getMessage() for r in seen["log"].records if r.levelno == logging.ERROR]
     assert errors == [command_line.DATA_PATH_TEXT]
-    assert "absolute path" in errors[0] and "root" in errors[0]
+    assert "absolute path" in errors[0]
+    assert "root" in errors[0]
     _nothing_written(tmp_path / "cfg" / "data", private)
     assert sorted(p.name for p in (tmp_path / "cfg").iterdir()) == ["config.json", "data"]
     everything = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
@@ -2133,8 +2171,10 @@ def test_a_secrets_file_that_is_not_read_gets_a_warning_on_the_console(
         if r.levelno == logging.WARNING and "next to the configuration" in r.getMessage()
     ]
     assert warnings == [command_line.SECRETS_NOT_READ_TEXT]
-    assert "secrets_emhass.yaml" in warnings[0] and "--secrets <path>" in warnings[0]
-    assert str(shared_cfg) not in warnings[0] and "127.0.0.1" not in warnings[0]
+    assert "secrets_emhass.yaml" in warnings[0]
+    assert "--secrets <path>" in warnings[0]
+    assert str(shared_cfg) not in warnings[0]
+    assert "127.0.0.1" not in warnings[0]
     assert command_line.SECRETS_NOT_READ_TEXT in console
     assert console.count(command_line.SECRETS_NOT_READ_TEXT) == 1
     assert "is not read from the folder" in log.text(logging.INFO)
@@ -2163,7 +2203,8 @@ def test_the_file_beside_the_config_is_not_opened_to_decide_on_the_warning(
         gone.mkdir()
         _make_link(beside, gone)
         gone.rmdir()
-        assert os.path.lexists(beside) and not os.path.exists(beside)
+        assert os.path.lexists(beside)
+        assert not os.path.exists(beside)
     try:
         _, seen, _ = _cli_main(
             tmp_path,

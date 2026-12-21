@@ -47,6 +47,8 @@ VALID_UNIT = {
 # were dropped after the scan found them to be config params (Bucket C).
 EXPECTED_KEYS = {
     "prediction_horizon",
+    "first_time_step_effective_time",
+    "first_time_step_elapsed_import",
     "soc_init",
     "soc_final",
     "soc_target",

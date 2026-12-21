@@ -869,7 +869,7 @@ def _move_share_config() -> tuple[str, str | None]:
         content = state_files.read_regular_file(
             LEGACY_SHARE_CONFIG, nofollow=True, max_size=_SHARE_CONFIG_MAX
         )
-    except (state_files.NotARegularFile, state_files.FileTooLarge):
+    except state_files.NotARegularFile:
         return "refused", None
     except FileNotFoundError:
         return "gone", None

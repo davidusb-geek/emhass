@@ -124,7 +124,11 @@ function savePage(definitions, configs) {
         return ['alert', 'alert-text', 'loader'].includes(id) ? node() : null;
       },
     },
-    fetch: async (url, options) => { posts.push(JSON.parse(options.body)); return new Response('[]', { status: 200 }); },
+    fetch: async (url, options) => {
+      if (url === 'get-config/server-changes') return new Response('{"items":[]}', { status: 200 });
+      posts.push(JSON.parse(options.body));
+      return new Response('[]', { status: 200 });
+    },
   };
   vm.createContext(ctx);
   vm.runInContext(source, ctx);

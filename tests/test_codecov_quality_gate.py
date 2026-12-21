@@ -43,7 +43,22 @@ def test_a_failed_scan_fails_the_job(job):
 def test_upload_and_scan_are_skipped_only_for_fork_pull_requests(job, action):
     assert "if" not in job
     step = job["steps"][_step_index(job, action)]
-    assert step.get("if") == "github.event.pull_request.head.repo.fork == false"
+    # Forks and Dependabot get no secrets; SonarQube PR analyses them instead.
+    assert step.get("if") == (
+        "github.event.pull_request.head.repo.fork == false && "
+        "github.event.pull_request.user.login != 'dependabot[bot]'"
+    )
+
+
+def test_coverage_is_kept_for_pull_requests_without_secrets(job):
+    step = job["steps"][_step_index(job, "actions/upload-artifact")]
+    assert "(github.event.pull_request.head.repo.fork ||" in step["if"]
+    assert "== false" not in step["if"]
+    assert "github.event.pull_request.user.login == 'dependabot[bot]'" in step["if"]
+    assert step["with"]["path"] == "coverage.xml"
+    assert step["with"]["name"] == "sonar-coverage"  # read back by sonar_review.py
+    assert step["with"]["overwrite"] is True
+    assert _step_index(job, "actions/upload-artifact") < _step_index(job, "codecov/codecov-action")
 
 
 def test_coverage_is_uploaded_before_the_gate_can_fail_the_job(job):

@@ -290,3 +290,11 @@ test('a list-view render error keeps recovery buttons bound and blocks list-view
   assert.match(s.nodes['alert-text'].textContent, /Cannot save while the configuration form failed to render/);
   assert.deepEqual(setConfigCalls(s), []);
 });
+
+test('start-up does not wait for the held server changes request', async () => {
+  const s = setup(() => json(200, saved), { staticReply: url => (url.includes('server-changes') ? new Promise(() => {}) : undefined) });
+  s.nodes['server-changes'] = { style: { display: 'none' }, textContent: '', children: [], appendChild() {} };
+  s.ctx.document.getElementById('current-year');
+  const finished = await Promise.race([s.load().then(() => true), new Promise(resolve => setTimeout(() => resolve(false), 1000))]);
+  assert.equal(finished, true, 'window.onload finished while that request was still pending');
+});

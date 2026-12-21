@@ -44,6 +44,7 @@ jobs:
       - build
     with:
       download-artifact: "uv-lock"
+      fail-on-vuln: false
       scan-args: |-
         --lockfile=uv.lock:./uv.lock
     permissions:

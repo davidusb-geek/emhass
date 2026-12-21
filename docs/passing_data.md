@@ -856,3 +856,81 @@ Secret Parameters such as: `solcast_api_key`, `solcast_rooftop_id` and `solar_fo
 
 Secret Parameters such as: `time_zone`, `lon`, `lat` and `alt` are also automatically passed in via the Home Assistants `Supervisor API`. _(Values set in the Home Assistants config/general page)_  
 _Note: Local currency could also be obtained via the Home Assistant environment, however as of writing, this functionality has not yet been developed._
+
+## Shortened first timestep (MPC)
+
+For an intra-step replan, optionally supply these **runtime-only** parameters to
+`naive-mpc-optim` (also via its dry-run endpoint):
+
+| Parameter | Type | Meaning |
+| --- | --- | --- |
+| `first_time_step_effective_time` | ISO 8601 string with UTC offset | Expected actuation instant, strictly inside the first native step and not earlier than the request clock. |
+| `first_time_step_elapsed_import` | non-negative finite number, W | Average positive grid import from the first native step start to the effective instant; required with a positive capacity charge. |
+
+Set `method_ts_round` to `first` to retain the active native step: with the default
+`nearest`, a request in the second half of a step starts the grid at the next boundary and is
+refused. The original timestamp
+grid, forecast length and power limits are unchanged. The first step ends at its original
+boundary; all subsequent steps retain their configured duration. Omitting both parameters
+preserves the ordinary calculation. This is not a saved configuration setting.
+
+Example: for an active 12:00–12:05 UTC step, request before 12:01 UTC, with
+`first_time_step_effective_time: "2026-02-01T12:01:00Z"`, and
+`first_time_step_elapsed_import: 2000` if the elapsed minute averages 2 kW import.
+A planned 6 kW import over the remaining four minutes gives 5.2 kW average over
+the complete native step. With an earlier completed native step at 4 kW within a
+two-step demand interval, the resulting interval average is 4.6 kW.
+Use the existing capacity history parameter for **completed** native steps only;
+do not include the elapsed fraction a second time. The caller must provide correctly
+aligned history, including the correct phase of each measurement interval.
+
+The caller supplies forecasts for the remaining fraction (physical average power
+in W and applicable prices; EMHASS does not derive them from a full-step forecast), projects `soc_init` to the effective instant, and supplies
+remaining deferrable energy requirements in equivalent nominal-power hours. Forecast
+arrays and windows keep the native grid indices. The horizon covers
+`prediction_horizon * optimization_time_step` minus the elapsed prefix.
+The caller is responsible for credible projections, clock alignment, verifying a
+successful plan before the effective instant, and applying it at that instant.
+An optimization finishing after the requested instant is refused; retry with a
+new valid effective instant rather than treating a stale plan as current. Leave enough
+time for the solve: a shortened run builds a fresh optimizer every time, and its partial
+step can make a semi-continuous load slower to solve than on an ordinary run.
+
+A run that does not succeed never becomes the current plan:
+
+* A refused request, late ones included, returns HTTP 400 and leaves the previous results
+  and plan in place; `publish-data` still publishes that previous plan. `/api/v1/last-run`
+  does not record the refusal, so check the response status.
+* An `Infeasible` solve, or a time-out without a verified feasible plan (`User_Limit`), that finishes
+  before the effective instant is a result, not a refusal: it replaces the results file with its
+  status only, `publish-data` then publishes nothing and Home Assistant keeps the last values.
+
+A requirement or window counted in steps (see [Step indices and other positional inputs](#step-indices-and-other-positional-inputs)) still means full native steps of energy:
+`operating_timesteps_of_each_deferrable_load: [2]` on a 5 minute grid asks for 10
+minutes at nominal power. A requirement that no longer fits the shortened horizon or
+window gives an `Infeasible` plan, which is not published; the relaxed retry of ordinary
+runs is not used.
+
+The initial scope is the CVXPY single-battery/single-inverter model (or no battery),
+standard continuous and semi-continuous deferrables with or without a minimum power, and
+native single- or multi-component capacity charges. An initial SOC outside the configured
+limits recovers as in an ordinary run, over the shortened horizon. Thermal and sequence
+loads, coordinated solvers, multiple batteries/inverters, intermediate SOC targets, SOC
+floors, battery/deferrable availability, and advanced deferrable operating constraints
+are not qualified and are refused when detected. So are battery-first priority,
+dynamic battery limits and non-zero battery stress, SOC deficit or SOC surplus costs
+(only while the battery is enabled, as is the multiple-battery refusal) and a non-zero
+inverter stress cost; these are
+refused when configured, whether or not they would change this plan. A shortened
+request is also refused with `entity_save`, `publish_prefix`, or `continual_publish`
+(saved or runtime). Omitting the option does not impose these restrictions on ordinary
+MPC.
+Battery self-discharge (`battery_self_discharge_power`) and the deferrable ON-state
+overhead (`overhead_power_of_deferrable_loads`) are accepted: each step is metered for its
+own duration, so the shortened first step drains and meters proportionally less.
+`deferrable_power_change_cost` penalises changes in power rather than energy, so the
+shortened step does not alter it.
+
+See [plan output](plan_output_schema.md) for the optional metadata and
+[publishing](publish_data.md) for timing. The web UI energy totals weight each row by
+its `step_duration_seconds` when that column is present.

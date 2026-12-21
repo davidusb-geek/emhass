@@ -1139,7 +1139,8 @@ def test_the_plan_and_last_run_endpoints_do_not_see_a_dry_run():
             # live snapshot is restored before _cold_cache restores the pre-test state
             with patch.object(last_run, "_cache", None), patch.object(plan_store, "_cache", None):
                 after = asyncio.run(endpoints())
-    assert before[0]["status"] == "ok" and before[1]["action"] == "dayahead-optim"
+    assert before[0]["status"] == "ok"
+    assert before[1]["action"] == "dayahead-optim"
     assert after == before
     assert [r["P_grid"] for r in answer["plan"]] != live["P_grid"].tolist()
 
@@ -1588,7 +1589,8 @@ def test_a_snapshot_is_not_stored():
     nothing itself."""
     snap = last_run.snapshot("dayahead-optim", {"optim_solve": 0.1}, "Infeasible", True, 1.0, "1.0")
     assert last_run._cache is None
-    assert snap["status"] == "infeasible" and snap["action"] == "dayahead-optim"
+    assert snap["status"] == "infeasible"
+    assert snap["action"] == "dayahead-optim"
     assert set(snap) == set(SCHEMA["allOf"][0]["else"]["required"]) | {"status", "action"}
 
 
@@ -1788,7 +1790,8 @@ def test_a_remote_solver_comes_from_the_configuration_only():
     makes EMHASS call a host of its choosing."""
     assert site_mod.site_problem(SITE + [REMOTE]) is None
     reason = site_mod.site_problem(SITE + [REMOTE], from_request=True)
-    assert reason and "from the configuration only" in reason
+    assert reason
+    assert "from the configuration only" in reason
 
 
 def test_the_published_schema_is_the_check():

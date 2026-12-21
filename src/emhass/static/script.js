@@ -71,7 +71,7 @@ async function loadButtons(page) {
         .addEventListener("click", () => ClearInputData());
       
       // Check if InfluxDB is enabled and show/hide export section
-      checkInfluxDBAndShowExport(); //not awaited: it handles its own errors and must not delay the view setup
+      void checkInfluxDBAndShowExport(); //not awaited: it handles its own errors and must not delay the view setup
       initAdvancedTabs();
       initRuntimePresets();
       const thermalCalibBtn = document.getElementById("thermal-model-calibration");
@@ -422,7 +422,7 @@ function testStorage() {
     localStorage.removeItem("test");
     return true;
   } catch (error) {
-    return false;
+    return false; //storage is unavailable or blocked
   }
 }
 
@@ -615,7 +615,7 @@ async function ClearInputData(id) {
   ) {
     localStorage.setItem("input_container_content", "{}");
   }
-  ClearInputElements();
+  void ClearInputElements(); //not awaited: it only refreshes the shown fields
 }
 
 //clear input elements
@@ -835,10 +835,10 @@ function formatResponsivePlotTitle(rawTitle, width, titleFontSize) {
   }
   const mainCap = Math.max(20, Math.floor((width - 28) / (titleFontSize * 0.64)));
   const supCap = Math.max(26, Math.floor((width - 28) / (titleFontSize * 0.5)));
-  const supMatch = String(rawTitle).match(/^(.*?)(?:<br\s*\/?>)?\s*<sup>([\s\S]*?)<\/sup>\s*$/i);
+  const supMatch = /^(.*?)(?:<br\s*\/?>)?\s*<sup>([\s\S]*?)<\/sup>\s*$/i.exec(String(rawTitle));
   if (supMatch) {
     const mainWrapped = wrapSvgTextSegment(supMatch[1], mainCap);
-    const supWrapped = wrapSvgTextSegment(supMatch[2], supCap).replace(/<br>/g, "</sup><br><sup>");
+    const supWrapped = wrapSvgTextSegment(supMatch[2], supCap).replaceAll("<br>", "</sup><br><sup>");
     return mainWrapped + "<br><sup>" + supWrapped + "</sup>";
   }
   return wrapSvgTextSegment(rawTitle, mainCap);
