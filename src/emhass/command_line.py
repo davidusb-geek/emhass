@@ -7,6 +7,7 @@ import copy
 import io
 import json
 import logging
+import math
 import os
 import pathlib
 import pickle
@@ -2829,6 +2830,100 @@ async def set_input_data_dict(
     return input_data_dict
 
 
+_PRICE_SENSORS = (
+    ("load_cost_forecast", "load_cost_forecast_method", "load_cost_forecast_sensor"),
+    ("prod_price_forecast", "production_price_forecast_method", "production_price_forecast_sensor"),
+)
+
+
+_PRICE_START_KEYS = ("start", "start_date", "startsAt", "start_time", "from", "datetime")
+_PRICE_VALUE_KEYS = ("value", "price", "electricity_price", "total", "price_per_kwh")
+
+
+def _price_series(attributes: dict, names: list) -> dict:
+    """``{start: price}`` from the price lists in a sensor's attributes.
+
+    The configured attributes are read first. When they hold no prices, any attribute that is a
+    list of objects with a known start key and price key is used (Nordpool, Zonneplan, ...).
+    """
+    for candidates in (names, list(attributes)):
+        prices = {}
+        for name in candidates:
+            entries = attributes.get(name)
+            for entry in entries if isinstance(entries, list) else []:
+                if not isinstance(entry, dict):
+                    continue
+                start = next((entry[k] for k in _PRICE_START_KEYS if k in entry), None)
+                value = next((entry[k] for k in _PRICE_VALUE_KEYS if k in entry), None)
+                if start is not None and value is not None:
+                    prices[start] = value
+        if prices:
+            return prices
+    return {}
+
+
+def _scale_to_state(prices: dict, state) -> dict:
+    """Rescale prices that are a power of ten off the sensor's own state.
+
+    The sensor state is the price of the current slot, so the slot of the list that covers now must
+    equal it. Zonneplan lists its prices in 1e-7 euro; anything else is left as it is.
+    """
+    try:
+        times = pd.to_datetime(list(prices), format="ISO8601", utc=True)
+        now = pd.Timestamp.now(tz="UTC")
+        current = max((t, v) for t, v in zip(times, prices.values(), strict=True) if t <= now)[1]
+        exponent = math.log10(abs(float(state) / current))
+    except (ValueError, TypeError, ZeroDivisionError):
+        return prices
+    power = round(exponent)
+    if power == 0 or abs(exponent - power) > 0.05:
+        return prices
+    return {start: round(value * 10.0**power, 10) for start, value in prices.items()}
+
+
+async def _apply_sensor_prices(ctx: SetupContext) -> bool:
+    """Read the price sensors of the ``sensor`` methods and hand the prices to the ``list`` path.
+
+    Prices passed with the request already switched their method to ``list``, so they win.
+    A price source that cannot be read or holds no usable price stops the action.
+    """
+    fcst = ctx.fcst
+    for key, method_key, sensor_key in _PRICE_SENSORS:
+        if fcst.optim_conf.get(method_key) != "sensor":
+            continue
+        entity_id = fcst.optim_conf.get(sensor_key)
+        names = fcst.optim_conf.get(sensor_key + "_attributes") or []
+        names = [names] if isinstance(names, str) else names
+        live = await ctx.rh.get_state(entity_id) if entity_id else None
+        if live is None:
+            ctx.logger.error(
+                f"{method_key} is 'sensor' but {sensor_key} {entity_id!r} is unreadable"
+            )
+            return False
+        prices = _price_series(live.get("attributes") or {}, names)
+        invalid = utils.describe_invalid_forecast_value(key, prices.items())
+        if not prices or invalid:
+            ctx.logger.error(
+                invalid
+                or f"{entity_id} has no prices: its attributes must hold lists of objects "
+                "with a start time and a price"
+            )
+            return False
+        try:
+            prices = _scale_to_state(prices, live.get("state"))
+            fcst.params["passed_data"][key] = utils._align_runtime_forecast_mapping(
+                prices,
+                fcst.forecast_dates,
+                ctx.retrieve_hass_conf["optimization_time_step"],
+                ctx.retrieve_hass_conf["time_zone"],
+            )
+        except (ValueError, TypeError):
+            ctx.logger.error(f"{entity_id} holds a 'start' that is not an ISO timestamp")
+            return False
+        fcst.optim_conf[method_key] = "list"
+    return True
+
+
 async def _set_input_data_dict(
     emhass_conf: dict,
     costfun: str,
@@ -3091,6 +3186,8 @@ async def _set_input_data_dict(
         "p_load_forecast": None,
         "days_list": None,
     }
+    if set_type in ("dayahead-optim", "naive-mpc-optim") and not await _apply_sensor_prices(ctx):
+        return False
     # Delegate to Helpers based on set_type
     result = None
     if set_type == "dayahead-optim":

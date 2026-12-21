@@ -42,7 +42,7 @@ const STEPS = [
         key: "dynamic_contract",
         label: "I have a dynamic electricity contract (the price changes during the day)",
         type: "bool",
-        tip: "Tick this if your energy price changes per hour or per quarter. It only changes what the wizard asks next and is not saved as a setting.",
+        tip: "Tick this if your energy price changes per hour or per quarter. The wizard then asks for the Home Assistant sensor with your prices, and EMHASS reads the prices from it.",
         uiOnly: true,
       },
     ],
@@ -122,7 +122,11 @@ const STEPS = [
     id: "prices",
     title: "Electricity prices",
     intro: "Use the same price for both if you pay a flat rate.",
-    visible: (a, config) => config.load_cost_forecast_method === "hp_hc_periods",
+    // With a dynamic contract the prices come from the sensor, so only a separate sell price is asked
+    visible: (a, config) =>
+      a.dynamic_contract === true
+        ? a.feed_in_from_sensor === false
+        : ["hp_hc_periods", "sensor"].includes(config.load_cost_forecast_method),
     fields: [
       { key: "load_peak_hours_cost", label: "Price during peak hours", type: "number", unit: "per kWh", step: 0.0001, visible: notDynamic,
         tip: "What you pay per kWh during peak hours, including taxes and fees, in your own currency. If you pay one flat rate, use the same price for peak and off-peak." },
@@ -135,16 +139,24 @@ const STEPS = [
   {
     id: "dynamic",
     title: "Dynamic prices",
+    intro: "EMHASS reads your prices from a sensor in Home Assistant, every time it makes a plan.",
     visible: (a) => a.dynamic_contract === true,
-    fields: [],
-    info: [
-      "A fixed price cannot describe a contract whose price changes during the day, so the wizard does not ask for one.",
-      "EMHASS gets dynamic prices from your Home Assistant automation: every time the automation asks for an optimization, it passes the price list in the request. " +
-        "Use load_cost_forecast for the price you pay and prod_price_forecast for the price you get for energy you send back. " +
-        "Most dynamic price integrations offer a sensor with today's and tomorrow's prices that you can use for this.",
-      "Until your automation passes prices, EMHASS uses the fixed prices in your settings.",
+    fields: [
+      {
+        key: "load_cost_forecast_sensor",
+        label: "Price sensor",
+        help: "The sensor with today's and tomorrow's prices, for example from the Nordpool integration.",
+        tip: "Nordpool and Zonneplan sensors work as they are. Other sensors must hold the prices as a list in an attribute, each entry with a start time and a price. Not in the list? Pick \"Another sensor\" and type its name.",
+        type: "text",
+        entity: { domain: "sensor" },
+      },
+      { key: "feed_in_from_sensor", label: "Use the same sensor for the price I get for energy I send back", type: "bool", uiOnly: true, rerender: true,
+        tip: "Leave this on if you get the market price for the energy you send back. Turn it off if you get a fixed price: the wizard then asks for it." },
     ],
-    example: '{\n  "load_cost_forecast": {\n    "2026-01-01T00:00:00+01:00": 0.20,\n    "2026-01-01T06:00:00+01:00": 0.15,\n    "2026-01-01T18:00:00+01:00": 0.30\n  }\n}',
+    info: [
+      "Tomorrow's prices often arrive around 13:00. Until they are there, EMHASS keeps the last known price.",
+      "Prices that your automation passes in a request (load_cost_forecast and prod_price_forecast) still take priority over the sensor.",
+    ],
     link: {
       href: "https://emhass.readthedocs.io/en/latest/passing_data.html",
       text: "Read how to pass prices to EMHASS",
@@ -294,6 +306,9 @@ function initialAnswers(config) {
   answers.starter_power = first("nominal_power_of_deferrable_loads", 3000) || 3000;
   answers.starter_hours = first("operating_hours_of_each_deferrable_load", 2) || 2;
   answers.time_step_minutes = Number(config.optimization_time_step) || 30;
+  // A price sensor in the settings means a dynamic contract
+  answers.dynamic_contract = config.load_cost_forecast_method === "sensor";
+  answers.feed_in_from_sensor = config.production_price_forecast_method === "sensor" || !answers.dynamic_contract;
   // A number the settings hold per battery (a list) is kept as it is: the wizard asks for one value
   answers.kept = ALL_FIELDS.filter((field) => field.type === "number" && !field.uiOnly && Array.isArray(config[field.key])).map((field) => field.key);
   return answers;
@@ -347,9 +362,36 @@ function buildConfigPatch(answers, config) {
       patch[field.key] = value;
     }
   }
+  Object.assign(patch, priceMethodPatch(answers, config));
   if (answers.starter_load === true) Object.assign(patch, starterPatch(answers, config));
   return patch;
 }
+
+// The price methods: "sensor" for a dynamic contract, and back to the fixed prices when the
+// settings read a sensor and the contract is not dynamic.
+function priceMethodPatch(answers, config) {
+  const sensor = String(answers.load_cost_forecast_sensor || "").trim();
+  if (answers.dynamic_contract === true) {
+    const patch = { load_cost_forecast_method: "sensor" };
+    if (answers.feed_in_from_sensor === true) {
+      patch.production_price_forecast_method = "sensor";
+      patch.production_price_forecast_sensor = sensor;
+    } else if (config.production_price_forecast_method === "sensor") {
+      patch.production_price_forecast_method = "constant";
+    }
+    return patch;
+  }
+  const patch = {};
+  if (config.load_cost_forecast_method === "sensor") patch.load_cost_forecast_method = "hp_hc_periods";
+  if (config.production_price_forecast_method === "sensor") patch.production_price_forecast_method = "constant";
+  return patch;
+}
+
+const PRICE_METHOD_LABELS = {
+  load_cost_forecast_method: "Electricity price source",
+  production_price_forecast_method: "Source of the price for energy you send back",
+  production_price_forecast_sensor: "Sensor for the price for energy you send back",
+};
 
 // The first device of the per-device lists in the settings; the other devices stay as they are
 // (EMHASS pads or trims the lists to number_of_deferrable_loads).
@@ -403,7 +445,7 @@ function changedRows(config, patch) {
     .filter((key) => !STARTER_KEYS.includes(key))
     .filter((key) => JSON.stringify(config[key]) !== JSON.stringify(patch[key]))
     .map((key) => {
-      const field = fieldByKey(key);
+      const field = fieldByKey(key) || { label: PRICE_METHOD_LABELS[key], type: "text" };
       const unit = field.unit && field.type === "number" ? ` ${field.unit}` : "";
       const yesNo = (value) => (value ? "Yes" : "No");
       const shown = (value) => (field.type === "bool" ? yesNo(value) : `${toAnswer(field, value)}${unit}`);
@@ -851,9 +893,6 @@ if (typeof document !== "undefined") {
         }`,
       }),
       copyBlock(automationYaml(state.answers.dynamic_contract === true), "Automation for Home Assistant"),
-      ...(state.answers.dynamic_contract === true
-        ? [el("p", { text: "These commands send an empty request, so EMHASS still uses your fixed prices. To use your dynamic prices, add them to the request, as described in the Dynamic prices step." })]
-        : []),
       el("p", {}, [el("a", { href: "https://emhass.readthedocs.io/en/latest/automations.html", target: "_blank", rel: "noopener noreferrer", text: "See example automations" })]),
       ...(state.answers.starter_load === true
         ? [el("p", { text: `${state.answers.starter_name.trim() || "Your device"} is EMHASS device 0. After emhass_publish runs, Home Assistant has its planned power as sensor.p_deferrable0: use it to switch the device on and off.` })]

@@ -2111,6 +2111,16 @@ class RetrieveHass:
             return None
         return live if isinstance(live, dict) else None
 
+    async def get_state(self, entity_id: str) -> dict | None:
+        """An entity's current state object (state and attributes), or None when unreadable."""
+        if not self.long_lived_token or is_unset_hass_url(self.hass_url):
+            return None
+        headers = {
+            "Authorization": header_auth + " " + self.long_lived_token,
+            "content-type": header_accept,
+        }
+        return await self._fetch_live_state(await self._get_session(), entity_id, headers)
+
     def _live_state_is_fresh(
         self,
         var: str,

@@ -111,8 +111,34 @@ def test_review_lists_only_what_changes():
     assert rows[0]["after"] == "Yes"
 
 
-def test_dynamic_contract_adds_the_price_info_and_drops_the_fixed_prices():
-    answers = "{...w.initialAnswers(config), dynamic_contract: true}"
+def test_dynamic_contract_asks_for_the_price_sensor_and_sets_the_sensor_method():
+    answers = (
+        "{...w.initialAnswers(config), dynamic_contract: true, feed_in_from_sensor: true,"
+        " load_cost_forecast_sensor: ' sensor.nordpool '}"
+    )
+    ids = _run(f"w.visibleSteps({answers}, config).map(s => s.id)")
+    # the sell price comes from the same sensor, so the prices step is not asked
+    assert ids == ["welcome", "installation", "consumption", "dynamic", "device", "review"]
+    patch = _run(f"w.buildConfigPatch({answers}, config)")
+    assert patch["load_cost_forecast_method"] == "sensor"
+    assert patch["load_cost_forecast_sensor"] == "sensor.nordpool"
+    assert patch["production_price_forecast_method"] == "sensor"
+    assert patch["production_price_forecast_sensor"] == "sensor.nordpool"
+    for key in ("load_peak_hours_cost", "load_offpeak_hours_cost", "dynamic_contract"):
+        assert key not in patch
+    # the sensor is required
+    problems = _run(
+        f"w.validateStep(w.STEPS.find(s => s.id === 'dynamic'),"
+        f" {{...{answers}, load_cost_forecast_sensor: ''}})"
+    )
+    assert len(problems) == 1
+
+
+def test_dynamic_contract_with_a_fixed_sell_price_still_asks_for_it():
+    answers = (
+        "{...w.initialAnswers(config), dynamic_contract: true, feed_in_from_sensor: false,"
+        " load_cost_forecast_sensor: 'sensor.nordpool'}"
+    )
     ids = _run(f"w.visibleSteps({answers}, config).map(s => s.id)")
     assert ids == [
         "welcome",
@@ -124,17 +150,26 @@ def test_dynamic_contract_adds_the_price_info_and_drops_the_fixed_prices():
         "review",
     ]
     patch = _run(f"w.buildConfigPatch({answers}, config)")
-    # only the sell price is asked; the answer itself is not a config key
-    assert "load_peak_hours_cost" not in patch
-    assert "load_offpeak_hours_cost" not in patch
+    assert patch["load_cost_forecast_method"] == "sensor"
+    assert "production_price_forecast_method" not in patch
     assert "photovoltaic_production_sell_price" in patch
-    assert "dynamic_contract" not in patch
-    # a hidden price field is not validated either
-    problems = _run(
-        f"w.validateStep(w.STEPS.find(s => s.id === 'prices'),"
-        f" {{...{answers}, load_peak_hours_cost: NaN}})"
+    assert "load_peak_hours_cost" not in patch
+
+
+def test_a_price_sensor_in_the_settings_starts_as_a_dynamic_contract():
+    sensor_config = "{...config, load_cost_forecast_method: 'sensor', production_price_forecast_method: 'sensor'}"
+    assert _run(f"w.initialAnswers({sensor_config}).dynamic_contract") is True
+    # unticking it goes back to the fixed prices
+    patch = _run(
+        f"w.buildConfigPatch({{...w.initialAnswers({sensor_config}), dynamic_contract: false}},"
+        f" {sensor_config})"
     )
-    assert problems == []
+    assert patch["load_cost_forecast_method"] == "hp_hc_periods"
+    assert patch["production_price_forecast_method"] == "constant"
+    assert "load_peak_hours_cost" in patch
+    # the review names the changed price source
+    rows = _run("w.changedRows(config, {load_cost_forecast_method: 'sensor'})")
+    assert rows[0]["label"] == "Electricity price source"
 
 
 def test_fixed_contract_does_not_show_the_dynamic_step():
@@ -201,7 +236,7 @@ def test_connection_banner_messages():
 
 def test_power_pickers_list_watts_and_kilowatts_and_say_how_the_sign_works():
     fields = _run(
-        "w.STEPS.flatMap(s => s.fields).filter(f => f.entity).map(f => [f.entity.unit, !!f.signNote])"
+        "w.STEPS.flatMap(s => s.fields).filter(f => f.entity && f.key !== 'load_cost_forecast_sensor').map(f => [f.entity.unit, !!f.signNote])"
     )
     assert fields
     assert all(f == ["W,kW", True] for f in fields)
