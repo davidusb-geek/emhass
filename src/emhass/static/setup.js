@@ -586,8 +586,9 @@ async function readProblem(response) {
   try {
     const body = await response.json();
     return Array.isArray(body) ? body.join(" ") : String(body);
-  } catch (_) {
+  } catch (error) {
     // the reply was not JSON: say what the status was
+    console.debug("The reply is not JSON", error);
     return `The server answered with status ${response.status}.`;
   }
 }
@@ -617,8 +618,9 @@ if (typeof document !== "undefined") {
       try {
         await navigator.clipboard.writeText(text);
         status.textContent = "Copied.";
-      } catch (_) {
+      } catch (error) {
         // no clipboard access: select the text so Ctrl+C works
+        console.debug("Copying failed", error);
         const range = document.createRange();
         range.selectNodeContents(code);
         const selection = window.getSelection();
@@ -1067,7 +1069,7 @@ if (typeof document !== "undefined") {
       return;
     }
     state.answers = initialAnswers(state.config);
-    state.opened = JSON.parse(JSON.stringify(state.config));
+    state.opened = structuredClone(state.config);
     document.getElementById("wizard-next").addEventListener("click", next);
     document.getElementById("wizard-back").addEventListener("click", () => {
       state.index = Math.max(0, state.index - 1);
