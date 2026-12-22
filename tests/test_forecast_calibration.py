@@ -63,6 +63,7 @@ class TestComputeForecastMetrics(unittest.TestCase):
         m = utils.compute_forecast_metrics(actual, pred)
         self.assertAlmostEqual(m["mae"], mean_absolute_error(actual, pred))
         self.assertAlmostEqual(m["rmse"], float(np.sqrt(mean_squared_error(actual, pred))))
+        self.assertAlmostEqual(m["mbe"], 0.8)
         self.assertAlmostEqual(m["r2"], r2_score(actual, pred))
         self.assertEqual(m["n_samples"], 5)
 
@@ -71,6 +72,7 @@ class TestComputeForecastMetrics(unittest.TestCase):
         m = utils.compute_forecast_metrics(pd.Series([1.0, 2.0]), pd.Series([np.nan, np.nan]))
         self.assertEqual(m["n_samples"], 0)
         self.assertTrue(np.isnan(m["mae"]))
+        self.assertTrue(np.isnan(m["mbe"]))
         # single valid sample -> r2 NaN (variance undefined), mae defined
         m = utils.compute_forecast_metrics(pd.Series([1.0, np.nan]), pd.Series([1.5, 2.0]))
         self.assertEqual(m["n_samples"], 1)
@@ -81,13 +83,27 @@ class TestComputeForecastMetrics(unittest.TestCase):
         self.assertTrue(np.isnan(m["mape"]))
         self.assertEqual(m["n_samples"], 2)
 
+    def test_mbe_keeps_the_sign_of_the_error(self):
+        actual = pd.Series([100.0, 200.0, 300.0, 400.0])
+        # A forecast that is always 50 W too low: MBE = forecast - actual = -50.
+        m = utils.compute_forecast_metrics(actual, actual - 50.0)
+        self.assertAlmostEqual(m["mbe"], -50.0)
+        self.assertAlmostEqual(m["mae"], 50.0)
+        # Errors of both signs cancel out in MBE, not in MAE.
+        m = utils.compute_forecast_metrics(actual, actual + pd.Series([50.0, -50.0, 50.0, -50.0]))
+        self.assertAlmostEqual(m["mbe"], 0.0)
+        self.assertAlmostEqual(m["mae"], 50.0)
+        # Rows without a forecast are left out.
+        m = utils.compute_forecast_metrics(actual, pd.Series([np.nan, 230.0, 330.0, 430.0]))
+        self.assertAlmostEqual(m["mbe"], 30.0)
+
     def test_ml_backtest_uses_shared_helper(self):
         # The ML forecaster's backtest metrics must equal the shared helper on the
         # same arrays (regression-lock the extraction).
         actual = pd.Series([100.0, 110.0, 90.0, 105.0, 95.0, 100.0])
         pred = pd.Series([102.0, 108.0, 92.0, 104.0, 96.0, 99.0])
         expected = utils.compute_forecast_metrics(actual, pred)
-        for k in ("mae", "rmse", "r2", "mape", "n_samples"):
+        for k in ("mae", "rmse", "mbe", "r2", "mape", "n_samples"):
             self.assertIn(k, expected)
 
 
@@ -190,16 +206,24 @@ class TestForecastCalibration(unittest.TestCase):
         """A method with no coverage in a split -> every cell for that split is N/A."""
         metrics_rows = {
             "typical": {
-                "test": {"mae": 5.0, "rmse": 6.0, "r2": 0.9, "mape": 3.0, "n_samples": 10},
+                "test": {
+                    "mae": 5.0,
+                    "rmse": 6.0,
+                    "mbe": -2.0,
+                    "r2": 0.9,
+                    "mape": 3.0,
+                    "n_samples": 10,
+                },
                 "val": None,  # no coverage in val
             },
         }
         skills = {"typical": {"test": 0.4, "val": None}}
         table = fc._build_table(metrics_rows, skills, ["typical"]).set_index("method")
-        for col in ("val_mae", "val_rmse", "val_r2", "val_mape", "val_skill", "val_n"):
+        for col in ("val_mae", "val_rmse", "val_mbe", "val_r2", "val_mape", "val_skill", "val_n"):
             self.assertEqual(table.loc["typical", col], "N/A")
         # the covered split still has real numbers
         self.assertEqual(table.loc["typical", "test_mae"], 5.0)
+        self.assertEqual(table.loc["typical", "test_mbe"], -2.0)
 
     def test_plot_frame_shape(self):
         load = build_load(days=80)

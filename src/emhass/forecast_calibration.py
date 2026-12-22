@@ -304,6 +304,8 @@ async def compute_forecast_calibration(
     plot = _build_plot_frame(load, val_days_idx, plot_preds)
 
     caveats = (
+        "MBE is the mean bias error, the mean of forecast minus actual: a negative "
+        "value means that the method forecasts too low on average. "
         "Typical is derived from the retrieved history window, not the long-term "
         "typical profile used in production, and it requires prior same-month, "
         "same-weekday history so it may cover fewer days than the other methods on "
@@ -349,10 +351,10 @@ def _skill_vs_naive(method: str, method_paired, naive_paired) -> float | None:
 def _build_table(metrics_rows: dict, skills: dict, methods: list[str]) -> pd.DataFrame:
     """Flatten the per-method/per-split metrics into a display table.
 
-    Rows = method; columns = split x {mae, rmse, r2, mape, skill, n}. Cells that
+    Rows = method; columns = split x {mae, rmse, mbe, r2, mape, skill, n}. Cells that
     could not be computed (no fit step, or no coverage) are shown as ``N/A``.
     """
-    metric_keys = ["mae", "rmse", "r2", "mape"]
+    metric_keys = ["mae", "rmse", "mbe", "r2", "mape"]
     rows = []
     ordered = [m for m in methods if m in metrics_rows]
     for method in ordered:
