@@ -411,14 +411,14 @@ A pull request run checks out and scans a temporary merge of the head into `mast
 
 Only "Passed" counts as a pass. For a failed gate, follow the dashboard link in the log, fix the findings and run the analysis again on the new revision. On a timeout or other unavailable result, re-run the job (but never on a temporary verification pull request, see below); the analysis is not verified until a verdict is reported. On pushes to `master` the gate covers the project's whole new code period, so it can fail because of findings merged earlier.
 
-The check is not required for every pull request, because fork pull requests cannot produce it.
+The `CodeCov` Sonar quality gate is not a required check for every pull request because fork and Dependabot pull requests use the separate workflow below. Making Sonar checks mandatory remains a maintainer decision.
 
 (analysis-of-fork-pull-requests)=
 #### Analysis of fork pull requests
 
 The `SonarQube PR` workflow analyses pull requests from forks, and from Dependabot, without giving their code any secret. Branches of this repository are analysed by `CodeCov` as described above.
 
-> **Not yet verified on a live pull request.** Until it has produced a passing and a failing verdict, use the maintainer verification below where a result matters.
+> **Verified on live pull requests.** The workflow has returned both passing and failing quality-gate verdicts for fork contributions and a passing verdict for Dependabot. Use the maintainer verification below only when the automated workflow cannot produce a result and the contribution is explicitly trusted.
 
 | When | What happens |
 | --- | --- |
@@ -428,7 +428,7 @@ The `SonarQube PR` workflow analyses pull requests from forks, and from Dependab
 | The author, or an owner, member or collaborator, comments `/sonar review` (nothing else, apart from trailing whitespace) | It is analysed, drafts included, and the workflow replies with the state of the request. A verdict is reused until a new `CodeCov` run (a new push, not a re-run of the same run) exists for that commit. |
 | A maintainer runs `SonarQube PR` from `master` with a pull request number | It is analysed again, for example after the quality gate settings changed. |
 
-The verdict is the `sonar/pr-<number>` status on the head commit, together with one reply comment that is edited in place when someone has asked for the analysis. `success` is the only pass; `failure` is a failed gate; `error` means no verdict (`unavailable` or `superseded`). SonarQube Cloud should also add its own check and summary comment with the findings, but that has not been confirmed for fork pull requests.
+The verdict is the `sonar/pr-<number>` status on the head commit, together with one reply comment that is edited in place when someone has asked for the analysis. `success` is the only pass; `failure` is a failed gate; `error` means no verdict (`unavailable` or `superseded`). SonarQube Cloud can also add its own check and summary comment with the findings; both have been verified on live fork pull requests.
 
 - **Check the number in the status name.** Another pull request can be opened on the same commit, and its `sonar/pr-<number>` status is listed on the commit too.
 - **Coverage is advisory.** It is measured by the pull request's own test run, and a contributor can write any numbers into it. Judge the coverage condition of the gate accordingly.
