@@ -11229,10 +11229,11 @@ class Optimization:
                 opt_tp["cost_fun_cost"] = scale * unit_load_cost * opt_tp["P_grid_pos"]
 
         elif self.costfun == "self-consumption":
-            if "SC" in self.vars:
-                opt_tp["cost_fun_selfcons"] = scale * unit_load_cost * get_val(self.vars["SC"])
-            else:
-                opt_tp["cost_fun_selfcons"] = cost_profit
+            # The objective's grid flows without the big-M factor, which only drives the
+            # optimizer. Unlike cost_profit, independent of set_total_pv_sell.
+            opt_tp["cost_fun_selfcons"] = scale * (
+                unit_load_cost * opt_tp["P_grid_pos"] + unit_prod_price * opt_tp["P_grid_neg"]
+            )
 
         if self._shortened_hours is not None:
             opt_tp["step_duration_seconds"] = self._step_hours() * 3600

@@ -696,6 +696,30 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("cost_fun_selfcons", self.opt_res_dayahead.columns)
 
+    def test_costfun_selfconsumption_reports_the_net_energy_cost(self):
+        """``cost_fun_selfcons`` is the net energy cost of the grid flows, without the
+        big-M factor.
+
+        It used to be computed from the ``SC`` variable, which the big-M objective does
+        not contain, so the solver could leave it at any feasible value. The objective
+        prices the grid flows also with ``set_total_pv_sell``, and so does the column."""
+        self.optim_conf.update({"set_use_battery": False, "number_of_deferrable_loads": 0})
+        pv = np.array([3000.0, 3000.0, 0.0, 0.0])
+        load = np.full(4, 1000.0)
+        load_cost = np.full(4, 0.2)
+        prod_price = np.full(4, 0.05)
+        # 30 min steps: 2 kW exported at 0.05/kWh, then 1 kW imported at 0.2/kWh.
+        expected = [0.05, 0.05, -0.1, -0.1]
+        for total_pv_sell in (False, True):
+            with self.subTest(set_total_pv_sell=total_pv_sell):
+                self.optim_conf["set_total_pv_sell"] = total_pv_sell
+                self.opt = self.create_optimization(costfun="self-consumption")
+                res = self.opt.perform_optimization(
+                    self.df_input_data_dayahead.iloc[:4].copy(), pv, load, load_cost, prod_price
+                )
+                self.assertEqual(self.opt.optim_status, "Optimal")
+                np.testing.assert_allclose(res["cost_fun_selfcons"], expected, atol=1e-6)
+
     # Check formatting of output from dayahead optimization in cost
     def test_perform_dayahead_forecast_optim_costfun_cost(self):
         costfun = "cost"
