@@ -60,6 +60,10 @@ class MLForecaster:
     # decide everything. Not for the linear models: the default penalty of Lasso and
     # ElasticNet is sized for a load in W.
     SCALED_MODELS = (KNeighborsRegressor, SVR, MLPRegressor)
+    # With a training history of at least DAILY_LAGS_MIN_TRAIN_DAYS days, the load at the
+    # same time of the day on each of the DAILY_LAGS_DAYS previous days is added to the lags.
+    DAILY_LAGS_DAYS = 7
+    DAILY_LAGS_MIN_TRAIN_DAYS = 30
     # Logged when a saved model cannot be unpickled. A pickle names the modules of its
     # classes, and skforecast has moved them between versions (0.14, 0.23).
     OTHER_VERSION_TEXT = (
@@ -164,6 +168,37 @@ class MLForecaster:
         lags = sorted({max(1, lag) for lag in lags})
 
         return lags
+
+    @staticmethod
+    def add_daily_lags(num_lags: int, freq: pd.Timedelta, n_train: int) -> int | list[int]:
+        """Add the same time of the day on the previous days to the lags of the model.
+
+        With the last ``num_lags`` steps alone (one day by default) the model follows a
+        change in the level of the load slowly: when the load grows along the season, the
+        forecast stays too low. The load at the same time of the day on each of the last
+        ``DAILY_LAGS_DAYS`` days gives it the recent level. The model needs enough history
+        to learn from these lags: with less than ``DAILY_LAGS_MIN_TRAIN_DAYS`` days they
+        make the forecast worse, so the lags are left as they are.
+
+        :param num_lags: The number of consecutive lags of the model.
+        :type num_lags: int
+        :param freq: The frequency of the data.
+        :type freq: pd.Timedelta
+        :param n_train: The number of time steps of the training data.
+        :type n_train: int
+        :return: ``num_lags`` when the training data is too short, otherwise the list of \
+            lags: the ``num_lags`` consecutive ones and the daily ones beyond them.
+        :rtype: int | list[int]
+        """
+        steps_per_day = int(round(pd.Timedelta("24h") / freq))
+        if steps_per_day < 1 or n_train < MLForecaster.DAILY_LAGS_MIN_TRAIN_DAYS * steps_per_day:
+            return num_lags
+        daily_lags = [
+            day * steps_per_day
+            for day in range(1, MLForecaster.DAILY_LAGS_DAYS + 1)
+            if day * steps_per_day > num_lags
+        ]
+        return list(range(1, num_lags + 1)) + daily_lags
 
     @staticmethod
     def add_time_features(data: pd.DataFrame) -> pd.DataFrame:
@@ -358,9 +393,16 @@ class MLForecaster:
             scaling = {}
             if isinstance(base_model, MLForecaster.SCALED_MODELS):
                 scaling = {"transformer_y": StandardScaler(), "transformer_exog": StandardScaler()}
-            self.forecaster = ForecasterRecursive(
-                estimator=base_model, lags=self.num_lags, **scaling
+            lags = MLForecaster.add_daily_lags(
+                self.num_lags, pd.Timedelta(self.data_exo.index.freq), len(self.data_train)
             )
+            if isinstance(lags, list):
+                self.logger.info(
+                    f"{MLForecaster.DAILY_LAGS_MIN_TRAIN_DAYS} days of training data or more: "
+                    "the same time of the day on the "
+                    f"{MLForecaster.DAILY_LAGS_DAYS} previous days is added to the lags"
+                )
+            self.forecaster = ForecasterRecursive(estimator=base_model, lags=lags, **scaling)
             # Set together with the forecaster it describes: if the preparation above
             # fails, a model saved with the integer date features is still in place.
             self.periodic_time_features = True

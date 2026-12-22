@@ -514,6 +514,64 @@ class TestMLForecasterAsync(unittest.IsolatedAsyncioTestCase):
         )
         np.testing.assert_allclose(x_train.std(ddof=0), 1.0, rtol=0.05)
 
+    def test_add_daily_lags(self):
+        """The same time of the day on the 7 previous days, with 30 days of history or more."""
+        half_hour = pd.Timedelta("30min")
+        # Not enough training history: the lags are left as they are
+        self.assertEqual(MLForecaster.add_daily_lags(48, half_hour, 30 * 48 - 1), 48)
+        # One day of lags: the lag of one day is already there
+        self.assertEqual(
+            MLForecaster.add_daily_lags(48, half_hour, 30 * 48),
+            list(range(1, 49)) + [96, 144, 192, 240, 288, 336],
+        )
+        # Less than one day of lags: the lag of one day is added too
+        self.assertEqual(
+            MLForecaster.add_daily_lags(12, half_hour, 60 * 48),
+            list(range(1, 13)) + [48, 96, 144, 192, 240, 288, 336],
+        )
+        # More than one day of lags: only the daily lags beyond them
+        self.assertEqual(
+            MLForecaster.add_daily_lags(100, half_hour, 60 * 48),
+            list(range(1, 101)) + [144, 192, 240, 288, 336],
+        )
+        # The daily lags follow the frequency of the data
+        self.assertEqual(
+            MLForecaster.add_daily_lags(24, pd.Timedelta("1h"), 30 * 24),
+            list(range(1, 25)) + [48, 72, 96, 120, 144, 168],
+        )
+        self.assertEqual(MLForecaster.add_daily_lags(96, pd.Timedelta("15min"), 30 * 96 - 1), 96)
+
+    async def test_fit_adds_the_daily_lags_only_with_a_long_history(self):
+        idx = pd.date_range(end=pd.Timestamp("2025-03-22 12:00:00"), periods=48 * 40, freq="30min")
+        values = np.random.default_rng(42).random(len(idx)) * 1000 + 500
+        long_data = utils.set_df_index_freq(
+            pd.DataFrame({"sensor.power_load_no_var_loads": values}, index=idx)
+        )
+        for data, daily_lags in [(long_data, True), (self.data, False)]:
+            with self.subTest(days=len(data) // 48):
+                mlf = MLForecaster(
+                    data.copy(),
+                    "load_forecast",
+                    "sensor.power_load_no_var_loads",
+                    "LinearRegression",
+                    48,
+                    emhass_conf,
+                    logger,
+                )
+                await mlf.fit(split_date_delta="48h", perform_backtest=True)
+                expected = list(range(1, 49)) + (
+                    [96, 144, 192, 240, 288, 336] if daily_lags else []
+                )
+                self.assertEqual(mlf.forecaster.lags.tolist(), expected)
+                self.assertEqual(mlf.forecaster.window_size, 336 if daily_lags else 48)
+                self.assertGreater(mlf.backtest_metrics_["n_samples"], 0)
+                # The horizon is still num_lags, and 9 days of history (the least that
+                # forecast-model-predict retrieves) are enough for the last window
+                pred = await mlf.predict(data_last_window=data.iloc[-9 * 48 :])
+                self.assertEqual(len(pred), 48)
+                self.assertFalse(pred.isna().any())
+                self.assertTrue(500 < pred.mean() < 1500)
+
     async def test_predict_model_saved_with_integer_date_features(self):
         """A model saved before the periodic time features existed still predicts."""
         mlf = self._get_standard_mlf()
