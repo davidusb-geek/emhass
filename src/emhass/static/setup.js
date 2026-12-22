@@ -56,8 +56,8 @@ const STEPS = [
       {
         key: "weather_forecast_method",
         label: "Weather forecast",
-        type: "select",
-        tip: "How EMHASS predicts your solar production. Open-Meteo works straight away and is free. Solcast and Forecast.Solar are other services that need an account or key, which you add to your secrets file.",
+        type: "select", rerender: true,
+        tip: "How EMHASS predicts your solar production. Open-Meteo works straight away and is free. Solcast and Forecast.Solar are other services that need an account or key, which you add to your secrets file. With Solcast the panel angle and direction come from your Solcast account, so the wizard does not ask for them.",
         options: WEATHER_OPTIONS,
       },
       {
@@ -69,6 +69,12 @@ const STEPS = [
         type: "text",
         entity: { domain: "sensor", unit: "W,kW" },
       },
+      { key: "surface_tilt", label: "Panel tilt", type: "number", unit: "°", min: 0, max: 90, step: 1, list: true, visible: needsPanelAngles,
+        tip: "The angle of your panels from flat: 0° is flat, 90° is upright. A normal roof is about 30° to 40°. Open-Meteo only gives the weather and Forecast.Solar needs the angle too, so EMHASS needs this to work out your solar production." },
+      { key: "surface_azimuth", label: "Panel direction", type: "number", unit: "°", min: 0, max: 360, step: 1, list: true, visible: needsPanelAngles,
+        tip: "The compass direction your panels face: 180° is south, 90° east, 270° west, 0° north. Use the direction the panels look at, not the direction of the roof ridge." },
+      { key: "modules_per_string", label: "Panels in a row (string)", type: "number", min: 1, step: 1, list: true, visible: openMeteo,
+        tip: "How many solar panels are connected one after the other in a row (a string). Count the panels on one input of your inverter. With one row, this is simply the number of panels." },
     ],
   },
   {
@@ -197,6 +203,44 @@ const STEPS = [
 
 const ALL_FIELDS = STEPS.flatMap((step) => step.fields);
 
+// Open-Meteo gives the weather only: EMHASS calculates the production from the panel settings.
+function openMeteo(answers) {
+  return answers.weather_forecast_method === "open-meteo";
+}
+
+// Open-Meteo and Forecast.Solar both need the angle and direction of the panels.
+function needsPanelAngles(answers) {
+  return openMeteo(answers) || answers.weather_forecast_method === "solar.forecast";
+}
+
+// What to do in the secrets file for the weather services that need an account or a number.
+function secretsHelp(answers) {
+  const where = (names) =>
+    `Add ${names} to your secrets file (secrets_emhass.yaml) and restart EMHASS. In the Home Assistant add-on there is no such file: fill in the matching add-on options instead (Settings > Add-ons > EMHASS > Configuration).`;
+  if (answers.weather_forecast_method === "solcast") {
+    return {
+      title: "What to do for Solcast",
+      lines: [
+        "1. Make an account at solcast.com and add your solar panels there as a rooftop site. The free hobbyist plan is enough.",
+        "2. Copy your API key (in your Solcast account settings) and the ID of your rooftop site.",
+        `3. ${where("these two lines")} The add-on options are called optional_solcast_api_key and optional_solcast_rooftop_id. The panel angle and direction come from your Solcast site.`,
+      ],
+      example: 'solcast_api_key: "your-solcast-api-key"\nsolcast_rooftop_id: "your-rooftop-id"\n',
+    };
+  }
+  if (answers.weather_forecast_method === "solar.forecast") {
+    return {
+      title: "What to do for Forecast.Solar",
+      lines: [
+        "1. Find the peak power of all your solar panels together in kW (kWp). It is on the data sheet or the installer's papers. For example 10 panels of 400 W is 4 kWp. Forecast.Solar needs no account.",
+        `2. ${where("this line")} The add-on option is called optional_solar_forecast_kwp. Fill in the angle and direction of the panels below.`,
+      ],
+      example: "solar_forecast_kwp: 4\n",
+    };
+  }
+  return null;
+}
+
 function starterOn(answers) {
   return answers.starter_load === true;
 }
@@ -225,6 +269,15 @@ function visibleSteps(answers, config) {
   const prices = steps.findIndex((step) => step.id === "prices");
   if (dynamic > prices && prices >= 0) [steps[prices], steps[dynamic]] = [steps[dynamic], steps[prices]];
   return steps;
+}
+
+// The panel settings the wizard asks for when the settings hold one roof (a list of one value).
+const ROOF_KEYS = ["surface_tilt", "surface_azimuth", "modules_per_string"];
+
+// The value the settings hold for a field: the single item of a one-roof list.
+function configValue(field, config) {
+  const value = config[field.key];
+  return field.list && Array.isArray(value) ? value[0] : value;
 }
 
 // The page value of a config value (a fraction becomes a percentage).
@@ -298,7 +351,7 @@ function haStatusMessage(status) {
 function initialAnswers(config) {
   const answers = {};
   for (const field of ALL_FIELDS) {
-    answers[field.key] = field.uiOnly ? false : toAnswer(field, config[field.key]);
+    answers[field.key] = field.uiOnly ? false : toAnswer(field, configValue(field, config));
   }
   // The starter device starts from the first device in the settings
   const first = (key, fallback) => (Array.isArray(config[key]) && Number.isFinite(config[key][0]) ? config[key][0] : fallback);
@@ -306,11 +359,20 @@ function initialAnswers(config) {
   answers.starter_power = first("nominal_power_of_deferrable_loads", 3000) || 3000;
   answers.starter_hours = first("operating_hours_of_each_deferrable_load", 2) || 2;
   answers.time_step_minutes = Number(config.optimization_time_step) || 30;
+  // Open-Meteo works without an account: suggest it while the settings hold no known method
+  if (!WEATHER_OPTIONS.some((option) => option.value === answers.weather_forecast_method)) {
+    answers.weather_forecast_method = "open-meteo";
+  }
   // A price sensor in the settings means a dynamic contract
   answers.dynamic_contract = config.load_cost_forecast_method === "sensor";
   answers.feed_in_from_sensor = config.production_price_forecast_method === "sensor" || !answers.dynamic_contract;
   // A number the settings hold per battery (a list) is kept as it is: the wizard asks for one value
-  answers.kept = ALL_FIELDS.filter((field) => field.type === "number" && !field.uiOnly && Array.isArray(config[field.key])).map((field) => field.key);
+  // (several roofs keep the three panel settings together, as their lists must stay the same length)
+  const severalRoofs = ROOF_KEYS.some((key) => Array.isArray(config[key]) && config[key].length > 1);
+  answers.kept = ALL_FIELDS.filter((field) => {
+    if (field.type !== "number" || field.uiOnly || !Array.isArray(config[field.key])) return false;
+    return !field.list || severalRoofs;
+  }).map((field) => field.key);
   return answers;
 }
 
@@ -356,6 +418,7 @@ function buildConfigPatch(answers, config) {
       let value = answers[field.key];
       if (field.type === "number") {
         value = Math.round((value / (field.scale || 1)) * 1e6) / 1e6;
+        if (field.list && Array.isArray(config[field.key])) value = [value];
       } else if (field.type === "text") {
         value = String(value).trim();
       }
@@ -749,7 +812,10 @@ if (typeof document !== "undefined") {
     } else if (field.type === "select") {
       input = el("select", { id }, field.options.map((o) => el("option", { value: o.value, text: o.label })));
       input.value = value;
-      input.addEventListener("change", onChange((t) => t.value));
+      input.addEventListener("change", (event) => {
+        state.answers[field.key] = event.target.value;
+        if (field.rerender) render();
+      });
     } else if (field.type === "number") {
       input = el("input", { type: "number", id, step: String(field.step || 1) });
       if (field.min !== undefined) input.min = String(field.min);
@@ -816,9 +882,19 @@ if (typeof document !== "undefined") {
       content.push(el("div", { class: "wizard-callout", role: "note" }, [el("strong", { text: title }), ...lines.map((line) => el("p", { text: line }))]));
     }
     for (const field of visibleFields(step, state.answers)) content.push(fieldInput(field));
+    const secrets = step.id === "solar" ? secretsHelp(state.answers) : null;
+    if (secrets) {
+      content.push(
+        el("div", { class: "wizard-callout", role: "note" }, [
+          el("strong", { text: secrets.title }),
+          ...secrets.lines.map((line) => el("p", { text: line })),
+          copyBlock(secrets.example, "Lines for your secrets file"),
+        ])
+      );
+    }
     const kept = keptFields(step, state.answers);
     if (kept.length) {
-      content.push(el("p", { class: "wizard-help", text: `Kept as in your settings (they hold a value per battery): ${kept.map((field) => field.label).join(", ")}. Change them on the configuration page.` }));
+      content.push(el("p", { class: "wizard-help", text: `Kept as in your settings (they hold a value per battery or per roof): ${kept.map((field) => field.label).join(", ")}. Change them on the configuration page.` }));
     }
     if (step.id === "device" && !starterOn(state.answers)) content.push(el("p", { text: deviceNote(state.config) }));
     const extra = (step.info || []).map((paragraph) => el("p", { text: paragraph }));
@@ -1002,5 +1078,5 @@ if (typeof document !== "undefined") {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { emhassBaseUrl, restCommandYaml, SECRETS_YAML, automationYaml, STEPS, visibleSteps, visibleFields, initialAnswers, validateStep, buildConfigPatch, changedKeys, changedRows, haStatusMessage, starterPatch, optimizationHints, logLines, deviceNote, starterSummary };
+  module.exports = { emhassBaseUrl, restCommandYaml, SECRETS_YAML, automationYaml, STEPS, visibleSteps, visibleFields, initialAnswers, validateStep, buildConfigPatch, changedKeys, changedRows, secretsHelp, haStatusMessage, starterPatch, optimizationHints, logLines, deviceNote, starterSummary };
 }

@@ -35,6 +35,9 @@ _CONFIG = {
     "operating_hours_of_each_deferrable_load": [4, 0],
     "start_timesteps_of_each_deferrable_load": [0, 0],
     "end_timesteps_of_each_deferrable_load": [0, 0],
+    "surface_tilt": [30],
+    "surface_azimuth": [205],
+    "modules_per_string": [16],
 }
 
 
@@ -310,6 +313,73 @@ def test_save_refuses_when_a_setting_it_writes_was_changed_elsewhere():
 def test_save_goes_ahead_when_only_other_settings_changed_elsewhere():
     patch = "w.buildConfigPatch(w.initialAnswers(config), config)"
     assert _run(f"w.changedKeys({patch}, config, {{...config, some_other_setting: 1}})") == []
+
+
+def test_open_meteo_asks_for_the_panel_angle_direction_and_number_of_panels():
+    step = "w.STEPS.find(s => s.id === 'solar')"
+    answers = (
+        "{...w.initialAnswers(config), set_use_pv: true, weather_forecast_method: 'open-meteo'}"
+    )
+    keys = _run(f"w.visibleFields({step}, {answers}).map(f => f.key)")
+    assert {"surface_tilt", "surface_azimuth", "modules_per_string"} <= set(keys)
+    # the settings hold a list of one roof: the page shows its value and saves a list again
+    assert _run(f"({answers}).surface_tilt") == _run("config.surface_tilt[0]")
+    patch = _run(f"w.buildConfigPatch({{...{answers}, surface_tilt: 40}}, config)")
+    assert patch["surface_tilt"] == [40]
+
+
+def test_other_weather_methods_leave_the_panel_settings_alone():
+    step = "w.STEPS.find(s => s.id === 'solar')"
+    answers = "{...w.initialAnswers(config), set_use_pv: true, weather_forecast_method: 'solcast'}"
+    assert "surface_tilt" not in _run(f"w.visibleFields({step}, {answers}).map(f => f.key)")
+    assert "surface_tilt" not in _run(f"w.buildConfigPatch({answers}, config)")
+
+
+def test_several_roofs_are_kept_as_they_are():
+    config = "{...config, surface_tilt: [30, 20], surface_azimuth: [180, 90], modules_per_string: [8, 8]}"
+    answers = f"{{...w.initialAnswers({config}), set_use_pv: true, weather_forecast_method: 'open-meteo'}}"
+    step = "w.STEPS.find(s => s.id === 'solar')"
+    keys = _run(f"w.visibleFields({step}, {answers}).map(f => f.key)")
+    assert not {"surface_tilt", "surface_azimuth", "modules_per_string"} & set(keys)
+    assert "surface_tilt" not in _run(f"w.buildConfigPatch({answers}, {config})")
+
+
+def test_choosing_the_weather_method_redraws_the_step():
+    # the panel fields depend on the method, so the page must redraw when it changes
+    step = "w.STEPS.find(s => s.id === 'solar')"
+    assert _run(f"{step}.fields.find(f => f.key === 'weather_forecast_method').rerender") is True
+
+
+def test_solcast_and_forecast_solar_explain_what_goes_in_the_secrets():
+    solcast = _run("w.secretsHelp({weather_forecast_method: 'solcast'})")
+    assert "solcast_api_key:" in solcast["example"]
+    assert "solcast_rooftop_id:" in solcast["example"]
+    solar = _run("w.secretsHelp({weather_forecast_method: 'solar.forecast'})")
+    assert "solar_forecast_kwp:" in solar["example"]
+    assert _run("w.secretsHelp({weather_forecast_method: 'open-meteo'})") is None
+
+
+def test_forecast_solar_asks_for_the_panel_angle_but_not_the_number_of_panels():
+    step = "w.STEPS.find(s => s.id === 'solar')"
+    answers = (
+        "{...w.initialAnswers(config), set_use_pv: true, weather_forecast_method: 'solar.forecast'}"
+    )
+    keys = _run(f"w.visibleFields({step}, {answers}).map(f => f.key)")
+    assert {"surface_tilt", "surface_azimuth"} <= set(keys)
+    assert "modules_per_string" not in keys
+
+
+def test_open_meteo_is_suggested_while_no_weather_method_is_set():
+    assert (
+        _run("w.initialAnswers({...config, weather_forecast_method: ''}).weather_forecast_method")
+        == "open-meteo"
+    )
+    assert (
+        _run(
+            "w.initialAnswers({...config, weather_forecast_method: 'solcast'}).weather_forecast_method"
+        )
+        == "solcast"
+    )
 
 
 def test_csv_weather_method_has_an_option():
