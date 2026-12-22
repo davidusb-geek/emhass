@@ -186,12 +186,19 @@ class MLForecaster:
         :type freq: pd.Timedelta
         :param n_train: The number of time steps of the training data.
         :type n_train: int
-        :return: ``num_lags`` when the training data is too short, otherwise the list of \
-            lags: the ``num_lags`` consecutive ones and the daily ones beyond them.
+        :return: ``num_lags`` when the training data is too short or the time step does \
+            not divide a day, otherwise the list of lags: the ``num_lags`` consecutive ones \
+            and the daily ones beyond them.
         :rtype: int | list[int]
         """
-        steps_per_day = int(round(pd.Timedelta("24h") / freq))
-        if steps_per_day < 1 or n_train < MLForecaster.DAILY_LAGS_MIN_TRAIN_DAYS * steps_per_day:
+        # A time step that does not fit a whole number of times in a day (100 min) has no
+        # lag at the same time of the day
+        steps_per_day, rest = divmod(pd.Timedelta("24h"), freq)
+        if (
+            rest != pd.Timedelta(0)
+            or steps_per_day < 1
+            or n_train < MLForecaster.DAILY_LAGS_MIN_TRAIN_DAYS * steps_per_day
+        ):
             return num_lags
         daily_lags = [
             day * steps_per_day

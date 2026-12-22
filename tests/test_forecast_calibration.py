@@ -124,6 +124,16 @@ class TestForecastCalibration(unittest.TestCase):
         # Less history than the window: no forecast, as before with less than one day
         short = predict_day(load.iloc[57 * STEPS_PER_DAY : 60 * STEPS_PER_DAY], target)
         self.assertTrue(short.isna().all())
+        # The limit is the window of the model: 7 days
+        window_size = 7 * STEPS_PER_DAY
+        exact = predict_day(
+            load.iloc[60 * STEPS_PER_DAY - window_size : 60 * STEPS_PER_DAY], target
+        )
+        self.assertFalse(exact.isna().any())
+        one_less = predict_day(
+            load.iloc[60 * STEPS_PER_DAY - window_size + 1 : 60 * STEPS_PER_DAY], target
+        )
+        self.assertTrue(one_less.isna().all())
 
     def test_train_column_na_for_naive_and_typical(self):
         load = build_load(days=80)

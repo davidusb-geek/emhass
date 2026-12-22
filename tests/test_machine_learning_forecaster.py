@@ -540,6 +540,9 @@ class TestMLForecasterAsync(unittest.IsolatedAsyncioTestCase):
             list(range(1, 25)) + [48, 72, 96, 120, 144, 168],
         )
         self.assertEqual(MLForecaster.add_daily_lags(96, pd.Timedelta("15min"), 30 * 96 - 1), 96)
+        # A time step that does not divide a day has no lag at the same time of the day
+        self.assertEqual(MLForecaster.add_daily_lags(14, pd.Timedelta("100min"), 60 * 15), 14)
+        self.assertEqual(MLForecaster.add_daily_lags(1, pd.Timedelta("48h"), 400), 1)
 
     async def test_fit_adds_the_daily_lags_only_with_a_long_history(self):
         idx = pd.date_range(end=pd.Timestamp("2025-03-22 12:00:00"), periods=48 * 40, freq="30min")
