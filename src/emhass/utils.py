@@ -6140,6 +6140,8 @@ def compute_forecast_metrics(
     used; any leading warm-up NaNs are excluded. The guards mirror the degenerate
     cases the metrics can hit: r2_score requires at least 2 samples, MAE/RMSE
     require at least 1, and MAPE excludes zero actuals to avoid division by zero.
+    The mean bias error (MBE) is the mean of ``predicted - actual``: it keeps the
+    sign of the errors, so a negative value means the forecast is too low on average.
 
     :param actual: The realised values.
     :type actual: pd.Series | np.ndarray
@@ -6147,7 +6149,7 @@ def compute_forecast_metrics(
     :type predicted: pd.Series | np.ndarray
     :param logger: Optional logger for the degenerate-case warning.
     :type logger: logging.Logger, optional
-    :return: A dict with keys mae, rmse, r2, mape, n_samples.
+    :return: A dict with keys mae, rmse, mbe, r2, mape, n_samples.
     :rtype: dict
     """
     actual_values = pd.Series(np.asarray(actual, dtype=float))
@@ -6165,12 +6167,14 @@ def compute_forecast_metrics(
         return {
             "mae": float("nan"),
             "rmse": float("nan"),
+            "mbe": float("nan"),
             "r2": float("nan"),
             "mape": float("nan"),
             "n_samples": 0,
         }
     mae = float(mean_absolute_error(actual_valid, predicted_valid))
     rmse = float(np.sqrt(mean_squared_error(actual_valid, predicted_valid)))
+    mbe = float((predicted_valid - actual_valid).mean())
     # r2_score is undefined for a single sample (variance == 0)
     r2 = float(r2_score(actual_valid, predicted_valid)) if n_valid_samples > 1 else float("nan")
     # MAPE: exclude zero actuals to avoid division by zero
@@ -6190,6 +6194,7 @@ def compute_forecast_metrics(
     return {
         "mae": mae,
         "rmse": rmse,
+        "mbe": mbe,
         "r2": r2,
         "mape": mape,
         "n_samples": n_valid_samples,

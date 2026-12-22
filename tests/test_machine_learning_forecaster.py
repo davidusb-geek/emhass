@@ -357,7 +357,7 @@ class TestMLForecasterAsync(unittest.IsolatedAsyncioTestCase):
         await mlf.fit(split_date_delta="48h", perform_backtest=True)
         self.assertIsNotNone(mlf.backtest_metrics_)
         self.assertIsInstance(mlf.backtest_metrics_, dict)
-        for expected_key in ("mae", "rmse", "r2", "mape", "n_samples"):
+        for expected_key in ("mae", "rmse", "mbe", "r2", "mape", "n_samples"):
             self.assertIn(expected_key, mlf.backtest_metrics_)
         # Sanity: MAE and RMSE must be non-negative finite numbers
         self.assertGreaterEqual(mlf.backtest_metrics_["mae"], 0.0)
