@@ -388,19 +388,9 @@ function priceMethodPatch(answers, config) {
   return patch;
 }
 
-// What to save: only the answers the user changed since the page opened (compared with the
-// patch the untouched answers gave), so a change made elsewhere to another field is kept. The
-// price methods and the starter device come from the reviewed answers and the fresh settings.
-function savePatch(answers, fresh, baseline) {
-  const methods = priceMethodPatch(answers, fresh);
-  const patch = {};
-  for (const [key, value] of Object.entries(buildConfigPatch(answers, fresh))) {
-    if (key in methods) continue;
-    if (JSON.stringify(value) !== JSON.stringify(baseline[key])) patch[key] = value;
-  }
-  Object.assign(patch, methods);
-  if (answers.starter_load === true) Object.assign(patch, starterPatch(answers, fresh));
-  return patch;
+// The settings the wizard would write that another page changed since this one opened.
+function changedKeys(patch, opened, fresh) {
+  return Object.keys(patch).filter((key) => JSON.stringify(fresh[key]) !== JSON.stringify(opened[key]));
 }
 
 const PRICE_METHOD_LABELS = {
@@ -540,7 +530,7 @@ async function readProblem(response) {
 }
 
 if (typeof document !== "undefined") {
-  const state = { config: null, baseline: null, answers: null, index: 0, saved: false, saving: false, typed: new Set() };
+  const state = { config: null, opened: null, answers: null, index: 0, saved: false, saving: false, typed: new Set() };
 
   const el = (tag, attrs = {}, children = []) => {
     const node = document.createElement(tag);
@@ -878,7 +868,13 @@ if (typeof document !== "undefined") {
         showAlert([`The time step is now ${state.answers.time_step_minutes} minutes. Change the hours of the device to a multiple of it.`], "error");
         return;
       }
-      patch = savePatch(state.answers, state.config, state.baseline);
+      // Something the wizard writes was changed elsewhere: do not guess which value is right
+      patch = buildConfigPatch(state.answers, state.opened);
+      const clash = changedKeys(patch, state.opened, state.config);
+      if (clash.length) {
+        showAlert([`These settings were changed elsewhere since this page opened: ${clash.join(", ")}. Nothing was saved. Reload the page and go through the wizard again.`], "error");
+        return;
+      }
       const response = await requestJson("set-config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -995,7 +991,7 @@ if (typeof document !== "undefined") {
       return;
     }
     state.answers = initialAnswers(state.config);
-    state.baseline = buildConfigPatch(state.answers, state.config);
+    state.opened = JSON.parse(JSON.stringify(state.config));
     document.getElementById("wizard-next").addEventListener("click", next);
     document.getElementById("wizard-back").addEventListener("click", () => {
       state.index = Math.max(0, state.index - 1);
@@ -1006,5 +1002,5 @@ if (typeof document !== "undefined") {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { emhassBaseUrl, restCommandYaml, SECRETS_YAML, automationYaml, STEPS, visibleSteps, visibleFields, initialAnswers, validateStep, buildConfigPatch, savePatch, changedRows, haStatusMessage, starterPatch, optimizationHints, logLines, deviceNote, starterSummary };
+  module.exports = { emhassBaseUrl, restCommandYaml, SECRETS_YAML, automationYaml, STEPS, visibleSteps, visibleFields, initialAnswers, validateStep, buildConfigPatch, changedKeys, changedRows, haStatusMessage, starterPatch, optimizationHints, logLines, deviceNote, starterSummary };
 }

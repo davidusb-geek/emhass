@@ -2924,11 +2924,10 @@ async def _apply_sensor_prices(ctx: SetupContext) -> bool:
             )
             return False
         try:
-            fcst.params["passed_data"][key] = utils._align_runtime_forecast_mapping(
+            fcst.params["passed_data"][key] = utils._align_sensor_prices(
                 prices,
                 fcst.forecast_dates,
                 ctx.retrieve_hass_conf["optimization_time_step"],
-                ctx.retrieve_hass_conf["time_zone"],
             )
         except (ValueError, TypeError):
             ctx.logger.error(f"{entity_id} holds a 'start' that is not an ISO timestamp")

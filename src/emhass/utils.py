@@ -2437,6 +2437,28 @@ def _align_runtime_forecast_mapping(
     return forecast_data_df["value"].tolist()
 
 
+def _align_sensor_prices(
+    prices: dict, forecast_dates: list[str], optimization_time_step: int
+) -> list[float]:
+    """Align the price list of a sensor onto the forecast grid, weighted by duration.
+
+    Each price holds until the next start. A step takes the average of the minutes it covers,
+    so a 20-minute step over 15-minute prices counts each price for the time it applies. When
+    the prices divide the step evenly this equals the mean of the samples.
+    shortcut: minute resolution, so a start that is not on a whole minute is rounded down.
+    """
+    series = pd.Series(
+        list(prices.values()), index=pd.to_datetime(list(prices), format="ISO8601", utc=True)
+    )
+    series = series[~series.index.duplicated(keep="last")].sort_index()
+    dates = pd.to_datetime(forecast_dates, utc=True)
+    step = pd.Timedelta(minutes=optimization_time_step)
+    minutes = pd.date_range(dates[0], dates[-1] + step, freq="1min", inclusive="left")
+    held = series.reindex(series.index.union(minutes)).ffill().bfill().reindex(minutes)
+    per_step = held.groupby(np.arange(len(minutes)) // optimization_time_step).mean()
+    return per_step.round(10).tolist()[: len(dates)]
+
+
 def _validate_and_align_external_pv_pair(
     p50_input,
     p10_input,

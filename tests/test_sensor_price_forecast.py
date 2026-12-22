@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pandas as pd
 
 from emhass.command_line import _apply_sensor_prices
+from emhass.utils import _align_sensor_prices
 
 TZ = "Europe/Amsterdam"
 
@@ -100,3 +101,23 @@ class TestSensorPrices(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSensorPriceAlignment(unittest.TestCase):
+    def test_prices_are_weighted_by_the_time_they_apply(self):
+        # 15-minute prices on a 20-minute grid: the sample mean would give 0.3, 0.9, 1.3
+        prices = {
+            f"2026-01-01T00:{m:02d}:00+00:00": v
+            for m, v in ((0, 0.1), (15, 0.5), (30, 0.9), (45, 1.3))
+        }
+        dates = pd.date_range("2026-01-01 00:00", periods=3, freq="20min", tz="UTC")
+        got = _align_sensor_prices(prices, dates, 20)
+        self.assertEqual([round(v, 4) for v in got], [0.2, 0.7, 1.2])
+
+    def test_prices_that_divide_the_step_evenly_are_averaged_as_before(self):
+        prices = {
+            f"2026-01-01T00:{m:02d}:00+00:00": v
+            for m, v in ((0, 1.0), (15, 2.0), (30, 3.0), (45, 4.0))
+        }
+        dates = pd.date_range("2026-01-01 00:00", periods=2, freq="30min", tz="UTC")
+        self.assertEqual(_align_sensor_prices(prices, dates, 30), [1.5, 3.5])
