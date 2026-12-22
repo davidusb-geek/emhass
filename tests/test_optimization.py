@@ -5555,6 +5555,96 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(np.all(starts <= on), f"starts {starts} while on/off is {on}")
         self.assertEqual(int(starts.sum()), 1)
 
+    def _sequence_startup_charge(self, sequence, prices, *, min_power=0, state=None, completed=0):
+        """Solve one sequence load without and with a startup penalty of 0.5.
+
+        Returns the power with the penalty, and how much the penalty lowers the
+        objective. Both runs must be solved to status "Optimal"."""
+        n = len(prices)
+        zeros = np.zeros(n)
+        self.optim_conf.update(
+            {
+                "set_use_battery": False,
+                "number_of_deferrable_loads": 1,
+                "nominal_power_of_deferrable_loads": [sequence],
+                "minimum_power_of_deferrable_loads": [min_power],
+                "def_current_state": [bool(state)],
+                "def_current_operating_timesteps": [completed],
+            }
+        )
+        objectives = []
+        for penalty in (0.0, 0.5):
+            self.optim_conf["set_deferrable_startup_penalty"] = [penalty]
+            opt = self.create_optimization()
+            res = opt.perform_optimization(
+                self.df_input_data_dayahead.iloc[:n].copy(),
+                zeros,
+                zeros,
+                np.array(prices),
+                zeros,
+                min_power_of_deferrable_loads=[min_power],
+            )
+            self.assertEqual(opt.optim_status, "Optimal")
+            objectives.append(opt.prob.value)
+        return res["P_deferrable0"].to_numpy(), objectives[0] - objectives[1]
+
+    def test_startup_penalty_moves_sequence_load(self):
+        """The penalty is charged on the peak power, at the price where the sequence
+        begins. Before, the list-valued nominal power raised a TypeError."""
+        power, charge = self._sequence_startup_charge(
+            [500, 1500, 500], [0.5, 0.1, 0.1, 0.6, 0.6, 0.6]
+        )
+        # Energy alone costs 0.225 from step 0 and 0.25 from step 1. The penalty adds
+        # 0.5 * 1.5 kW * 0.5 h * price: 0.1875 at step 0 but 0.0375 at step 1.
+        np.testing.assert_allclose(power, [0, 500, 1500, 500, 0, 0], atol=1e-3)
+        self.assertAlmostEqual(charge, 0.25 + 0.0375 - 0.225, places=5)
+
+    def test_startup_penalty_on_sequence_load_uses_price_at_its_start(self):
+        """The on/off state may be on at 0 W before the sequence begins. That must not
+        book the start at a cheaper earlier step."""
+        self.optim_conf["start_timesteps_of_each_deferrable_load"] = [3]
+        self.optim_conf["end_timesteps_of_each_deferrable_load"] = [6]
+        power, charge = self._sequence_startup_charge(
+            [500, 1500, 500], [0.01, 0.5, 0.5, 0.5, 0.5, 0.5]
+        )
+        np.testing.assert_allclose(power, [0, 0, 0, 500, 1500, 500], atol=1e-3)
+        self.assertAlmostEqual(charge, 0.5 * 1.5 * 0.5 * 0.5, places=5)
+
+    def test_startup_penalty_on_sequence_load_with_zero_power_steps(self):
+        """Steps at 0 W are off when the load has a minimum power. The model must stay
+        feasible, and the sequence still counts as one start."""
+        one_start = 0.5 * 0.5 * 0.5 * 0.2
+        for sequence, n, expected in (
+            ([0, 500], 2, [0, 500]),
+            ([500, 0, 500], 3, [500, 0, 500]),
+        ):
+            with self.subTest(sequence=sequence):
+                power, charge = self._sequence_startup_charge(sequence, [0.2] * n, min_power=100)
+                np.testing.assert_allclose(power, expected, atol=1e-3)
+                self.assertAlmostEqual(charge, one_start, places=5)
+        with self.subTest("free placement"):
+            power, charge = self._sequence_startup_charge([0, 500], [0.2] * 4, min_power=100)
+            self.assertAlmostEqual(power.sum(), 500.0, places=3)
+            self.assertAlmostEqual(charge, one_start, places=5)
+
+    def test_startup_penalty_on_sequence_load_without_a_start(self):
+        """A sequence that is running or already complete has no start to charge."""
+        with self.subTest("running"):
+            power, charge = self._sequence_startup_charge(
+                [0, 500], [0.2] * 2, min_power=100, state=True
+            )
+            np.testing.assert_allclose(power, [0, 500], atol=1e-3)
+            self.assertAlmostEqual(charge, 0.0, places=6)
+        with self.subTest("complete"):
+            power, charge = self._sequence_startup_charge([500, 1500, 500], [0.2] * 6, completed=3)
+            np.testing.assert_allclose(power, np.zeros(6), atol=1e-3)
+            self.assertAlmostEqual(charge, 0.0, places=6)
+
+    def test_startup_penalty_on_sequence_load_at_negative_prices(self):
+        """A negative price counts as zero, so a start is never rewarded."""
+        _, charge = self._sequence_startup_charge([500, 1500, 500], [-0.2] * 6)
+        self.assertAlmostEqual(charge, 0.0, places=6)
+
     def test_running_single_const_pinned_from_start(self):
         """A running single-constant load is pinned ON from t=0 regardless of cost."""
         # Cheap at t=5..9, expensive at t=0..4 — without pinning the solver would defer.
