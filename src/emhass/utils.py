@@ -2452,10 +2452,12 @@ def _align_sensor_prices(
     )
     series = series[~series.index.duplicated(keep="last")].sort_index()
     dates = pd.to_datetime(forecast_dates, utc=True)
-    step = pd.Timedelta(minutes=optimization_time_step)
+    # a number of minutes, or the Timedelta that get_yaml_parse makes of it
+    step = pd.to_timedelta(optimization_time_step, "minutes")
+    step_minutes = int(step / pd.Timedelta(minutes=1))
     minutes = pd.date_range(dates[0], dates[-1] + step, freq="1min", inclusive="left")
     held = series.reindex(series.index.union(minutes)).ffill().bfill().reindex(minutes)
-    per_step = held.groupby(np.arange(len(minutes)) // optimization_time_step).mean()
+    per_step = held.groupby(np.arange(len(minutes)) // step_minutes).mean()
     return per_step.round(10).tolist()[: len(dates)]
 
 

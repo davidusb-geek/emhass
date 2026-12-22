@@ -99,10 +99,6 @@ class TestSensorPrices(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(await _apply_sensor_prices(_ctx(attributes)))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestSensorPriceAlignment(unittest.TestCase):
     def test_prices_are_weighted_by_the_time_they_apply(self):
         # 15-minute prices on a 20-minute grid: the sample mean would give 0.3, 0.9, 1.3
@@ -121,3 +117,15 @@ class TestSensorPriceAlignment(unittest.TestCase):
         }
         dates = pd.date_range("2026-01-01 00:00", periods=2, freq="30min", tz="UTC")
         self.assertEqual(_align_sensor_prices(prices, dates, 30), [1.5, 3.5])
+
+    def test_the_step_may_be_the_timedelta_the_configuration_parser_makes(self):
+        prices = {
+            f"2026-01-01T00:{m:02d}:00+00:00": v
+            for m, v in ((0, 1.0), (15, 2.0), (30, 3.0), (45, 4.0))
+        }
+        dates = pd.date_range("2026-01-01 00:00", periods=2, freq="30min", tz="UTC")
+        self.assertEqual(_align_sensor_prices(prices, dates, pd.Timedelta(minutes=30)), [1.5, 3.5])
+
+
+if __name__ == "__main__":
+    unittest.main()

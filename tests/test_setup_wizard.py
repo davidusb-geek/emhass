@@ -382,6 +382,12 @@ def test_open_meteo_is_suggested_while_no_weather_method_is_set():
     )
 
 
+def test_a_fractional_number_of_panels_is_refused():
+    step = "w.STEPS.find(s => s.id === 'solar')"
+    answers = "{...w.initialAnswers(config), set_use_pv: true, weather_forecast_method: 'open-meteo', modules_per_string: 16.5}"
+    assert any("whole number" in p for p in _run(f"w.validateStep({step}, {answers})"))
+
+
 def test_csv_weather_method_has_an_option():
     step = "w.STEPS.find(s => s.id === 'solar')"
     assert "csv" in _run(

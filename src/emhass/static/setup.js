@@ -73,7 +73,7 @@ const STEPS = [
         tip: "The angle of your panels from flat: 0° is flat, 90° is upright. A normal roof is about 30° to 40°. Open-Meteo only gives the weather and Forecast.Solar needs the angle too, so EMHASS needs this to work out your solar production." },
       { key: "surface_azimuth", label: "Panel direction", type: "number", unit: "°", min: 0, max: 360, step: 1, list: true, visible: needsPanelAngles,
         tip: "The compass direction your panels face: 180° is south, 90° east, 270° west, 0° north. Use the direction the panels look at, not the direction of the roof ridge." },
-      { key: "modules_per_string", label: "Panels in a row (string)", type: "number", min: 1, step: 1, list: true, visible: openMeteo,
+      { key: "modules_per_string", label: "Panels in a row (string)", type: "number", integer: true, min: 1, step: 1, list: true, visible: openMeteo,
         tip: "How many solar panels are connected one after the other in a row (a string). Count the panels on one input of your inverter. With one row, this is simply the number of panels." },
     ],
   },
@@ -390,6 +390,8 @@ function validateStep(step, answers) {
     if (field.type === "number") {
       if (typeof value !== "number" || !Number.isFinite(value)) {
         problems.push(`${field.label}: enter a number.`);
+      } else if (field.integer && !Number.isInteger(value)) {
+        problems.push(`${field.label}: enter a whole number.`);
       } else if (field.min !== undefined && value < field.min) {
         problems.push(`${field.label}: must be at least ${field.min}.`);
       } else if (field.max !== undefined && value > field.max) {
