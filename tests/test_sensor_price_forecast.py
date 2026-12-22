@@ -126,6 +126,12 @@ class TestSensorPriceAlignment(unittest.TestCase):
         dates = pd.date_range("2026-01-01 00:00", periods=2, freq="30min", tz="UTC")
         self.assertEqual(_align_sensor_prices(prices, dates, pd.Timedelta(minutes=30)), [1.5, 3.5])
 
+    def test_a_start_between_two_minutes_applies_from_the_minute_before(self):
+        # 00:00:30 is floored to 00:00, so a 30-minute step is entirely the first price
+        prices = {"2026-01-01T00:00:30+00:00": 1.0, "2026-01-01T00:30:30+00:00": 2.0}
+        dates = pd.date_range("2026-01-01 00:00", periods=2, freq="30min", tz="UTC")
+        self.assertEqual(_align_sensor_prices(prices, dates, 30), [1.0, 2.0])
+
 
 if __name__ == "__main__":
     unittest.main()

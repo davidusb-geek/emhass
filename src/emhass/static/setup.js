@@ -156,7 +156,7 @@ const STEPS = [
         type: "text",
         entity: { domain: "sensor" },
       },
-      { key: "feed_in_from_sensor", label: "Use the same sensor for the price I get for energy I send back", type: "bool", uiOnly: true, rerender: true,
+      { key: "feed_in_from_sensor", label: "Use the same sensor for the price I get for energy I send back", type: "bool", uiOnly: true, rerender: true, visible: (a) => a.separate_feed_in !== true,
         tip: "Leave this on if you get the market price for the energy you send back. Turn it off if you get a fixed price: the wizard then asks for it." },
     ],
     info: [
@@ -366,6 +366,11 @@ function initialAnswers(config) {
   // A price sensor in the settings means a dynamic contract
   answers.dynamic_contract = config.load_cost_forecast_method === "sensor";
   answers.feed_in_from_sensor = config.production_price_forecast_method === "sensor" || !answers.dynamic_contract;
+  // Two different sensors in the settings stay as they are: "the same sensor" would replace one
+  const loadSensor = String(config.load_cost_forecast_sensor || "").trim();
+  const feedInSensor = String(config.production_price_forecast_sensor || "").trim();
+  answers.separate_feed_in =
+    answers.dynamic_contract && config.production_price_forecast_method === "sensor" && feedInSensor !== "" && feedInSensor !== loadSensor;
   // A number the settings hold per battery (a list) is kept as it is: the wizard asks for one value
   // (several roofs keep the three panel settings together, as their lists must stay the same length)
   const severalRoofs = ROOF_KEYS.some((key) => Array.isArray(config[key]) && config[key].length > 1);
@@ -438,7 +443,9 @@ function priceMethodPatch(answers, config) {
   const sensor = String(answers.load_cost_forecast_sensor || "").trim();
   if (answers.dynamic_contract === true) {
     const patch = { load_cost_forecast_method: "sensor" };
-    if (answers.feed_in_from_sensor === true) {
+    if (answers.separate_feed_in === true && answers.feed_in_from_sensor === true) {
+      // the sensor for the price of energy sent back is not the wizard's to change
+    } else if (answers.feed_in_from_sensor === true) {
       patch.production_price_forecast_method = "sensor";
       patch.production_price_forecast_sensor = sensor;
     } else {
@@ -730,6 +737,8 @@ if (typeof document !== "undefined") {
         typeIt("This sensor is not in the list. Check that the name is right.");
         return;
       }
+      // The step may have been left while the sensors loaded: then the answer stays as it is
+      if (!box.isConnected) return;
       if (!known) set("");
       const select = el("select");
       // The sensors matching the filter, and always the chosen one
@@ -886,6 +895,9 @@ if (typeof document !== "undefined") {
       content.push(el("div", { class: "wizard-callout", role: "note" }, [el("strong", { text: title }), ...lines.map((line) => el("p", { text: line }))]));
     }
     for (const field of visibleFields(step, state.answers)) content.push(fieldInput(field));
+    if (step.id === "dynamic" && state.answers.separate_feed_in === true) {
+      content.push(el("p", { class: "wizard-help", text: "Your settings read the price for energy you send back from another sensor. The wizard leaves that sensor as it is." }));
+    }
     const secrets = step.id === "solar" ? secretsHelp(state.answers) : null;
     if (secrets) {
       content.push(

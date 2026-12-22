@@ -388,6 +388,28 @@ def test_a_fractional_number_of_panels_is_refused():
     assert any("whole number" in p for p in _run(f"w.validateStep({step}, {answers})"))
 
 
+def test_two_different_price_sensors_in_the_settings_are_left_alone():
+    config = (
+        "{...config, load_cost_forecast_method: 'sensor', load_cost_forecast_sensor: 'sensor.in',"
+        " production_price_forecast_method: 'sensor', production_price_forecast_sensor: 'sensor.out'}"
+    )
+    answers = f"w.initialAnswers({config})"
+    assert _run(f"{answers}.separate_feed_in") is True
+    patch = _run(f"w.buildConfigPatch({answers}, {config})")
+    assert patch["load_cost_forecast_method"] == "sensor"
+    assert "production_price_forecast_sensor" not in patch
+    assert "production_price_forecast_method" not in patch
+
+
+def test_the_same_price_sensor_for_both_is_still_the_same_sensor():
+    config = (
+        "{...config, load_cost_forecast_method: 'sensor', load_cost_forecast_sensor: 'sensor.in',"
+        " production_price_forecast_method: 'sensor', production_price_forecast_sensor: 'sensor.in'}"
+    )
+    answers = f"w.initialAnswers({config})"
+    assert _run(f"{answers}.separate_feed_in") is False
+
+
 def test_csv_weather_method_has_an_option():
     step = "w.STEPS.find(s => s.id === 'solar')"
     assert "csv" in _run(
