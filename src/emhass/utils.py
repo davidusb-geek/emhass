@@ -2450,8 +2450,10 @@ def _align_sensor_prices(
     series = pd.Series(
         list(prices.values()), index=pd.to_datetime(list(prices), format="ISO8601", utc=True)
     )
+    # sort on the original start first, so the latest price wins when two share a minute
+    series = series.sort_index()
     series.index = series.index.floor("min")
-    series = series[~series.index.duplicated(keep="last")].sort_index()
+    series = series[~series.index.duplicated(keep="last")]
     dates = pd.to_datetime(forecast_dates, utc=True)
     # a number of minutes, or the Timedelta that get_yaml_parse makes of it
     step = pd.to_timedelta(optimization_time_step, "minutes")

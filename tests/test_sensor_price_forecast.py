@@ -132,6 +132,12 @@ class TestSensorPriceAlignment(unittest.TestCase):
         dates = pd.date_range("2026-01-01 00:00", periods=2, freq="30min", tz="UTC")
         self.assertEqual(_align_sensor_prices(prices, dates, 30), [1.0, 2.0])
 
+    def test_the_latest_start_wins_when_two_share_a_minute(self):
+        # listed out of order: 00:00:40 is later than 00:00:20, so its price applies
+        prices = {"2026-01-01T00:00:40+00:00": 2.0, "2026-01-01T00:00:20+00:00": 1.0}
+        dates = pd.date_range("2026-01-01 00:00", periods=1, freq="30min", tz="UTC")
+        self.assertEqual(_align_sensor_prices(prices, dates, 30), [2.0])
+
 
 if __name__ == "__main__":
     unittest.main()
