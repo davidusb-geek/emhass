@@ -68,6 +68,7 @@ import asyncio
 import errno
 import hashlib
 import hmac
+import html
 import ipaddress
 import json
 import logging
@@ -1224,12 +1225,12 @@ def _unavailable() -> Response:
 
 
 _LOGIN_PAGE = """<!doctype html>
-<html lang="en">
+<html lang="{lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="same-origin">
-<title>EMHASS login</title>
+<title>{title}</title>
 <style>
 body {{ font-family: sans-serif; max-width: 22rem; margin: 4rem auto; padding: 0 1rem; }}
 input {{ width: 100%; box-sizing: border-box; padding: .5rem; margin: .5rem 0; }}
@@ -1240,9 +1241,9 @@ input {{ width: 100%; box-sizing: border-box; padding: .5rem; margin: .5rem 0; }
 <h1>EMHASS</h1>
 {message}
 <form method="post" action="login">
-<label for="token">API token</label>
+<label for="token">{token_label}</label>
 <input id="token" name="token" type="password" autocomplete="current-password" required autofocus>
-<input type="submit" value="Log in">
+<input type="submit" value="{submit}">
 </form>
 </body>
 </html>
@@ -1250,9 +1251,24 @@ input {{ width: 100%; box-sizing: border-box; padding: .5rem; margin: .5rem 0; }
 
 
 def _login_page(status: int = 200, failed: bool = False) -> Response:
-    message = '<p class="error">That token is not right.</p>' if failed else ""
+    from emhass.web_ui_i18n import request_lang, ui_text
+
+    lang = request_lang(request.args.get("lang"), request.headers.get("Accept-Language"))
+    message = (
+        f'<p class="error">{html.escape(ui_text("ui.login_failed", lang=lang))}</p>'
+        if failed
+        else ""
+    )
     response = Response(
-        _LOGIN_PAGE.format(message=message), status=status, content_type="text/html"
+        _LOGIN_PAGE.format(
+            lang=html.escape(lang, quote=True),
+            title=html.escape(ui_text("ui.login_title", lang=lang)),
+            message=message,
+            token_label=html.escape(ui_text("ui.login_token", lang=lang)),
+            submit=html.escape(ui_text("ui.login_submit", lang=lang), quote=True),
+        ),
+        status=status,
+        content_type="text/html",
     )
     response.headers["Cache-Control"] = "no-store"
     return response

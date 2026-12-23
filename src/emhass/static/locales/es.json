@@ -1,0 +1,1093 @@
+{
+  "ui": {
+    "language": "Idioma",
+    "dashboard_title": "EMHASS — Sistema de gestión energética",
+    "config_title": "EMHASS — Configuración",
+    "logo_alt": "Logotipo de EMHASS",
+    "subtitle_dashboard": "Gestión energética y optimización MILP",
+    "subtitle_config": "Planta, previsión, tarifa y ajuste térmico",
+    "config_heading": "Configuración de EMHASS",
+    "installed_version": "Versión de EMHASS instalada",
+    "last_run_title": "Duración y acción de la última ejecución",
+    "solver_title": "Estado del último solucionador de optimización",
+    "ready": "Listo",
+    "switch_mode": "Cambiar entre vista básica y avanzada",
+    "mode": "Modo",
+    "basic": "Básico",
+    "advanced": "Avanzado",
+    "open_config": "Abrir la página de configuración",
+    "config": "Configuración",
+    "api_token": "Token de la API",
+    "api_token_label": "Token API",
+    "open_docs": "Abrir la documentación de EMHASS",
+    "docs": "Documentación",
+    "status_optimal_value": "óptimo",
+    "status_infeasible_value": "inviable",
+    "status_unavailable": "Estado no disponible",
+    "method_naive": "ingenuo",
+    "method_cost": "coste",
+    "method_profit": "beneficio",
+    "method_self_consumption": "autoconsumo",
+    "badge_pv_method": "Método de previsión FV: ",
+    "badge_pv_bias": "Sesgo de la previsión FV: ",
+    "badge_pv_bias_p10": "Sesgo de la previsión FV (P10/P50): ",
+    "badge_load_method": "Método de previsión de carga: ",
+    "badge_objective": "Objetivo: ",
+    "plot_charged_pv": "Cargada con el excedente FV ({kwh} kWh)",
+    "plot_charged_grid": "Cargada desde la red ({kwh} kWh)",
+    "plot_charged_other": "Cargada desde otro origen / bus CC ({kwh} kWh)",
+    "plot_discharged_loads": "Descargada hacia el consumo de casa ({kwh} kWh)",
+    "plot_discharged_grid": "Descargada hacia la red (est., {kwh} kWh)",
+    "plot_forecast_pload": "Previsión de P_Load ({method})",
+    "plot_pv_quantiles_title": "Previsión FV y de carga con cuantiles de incertidumbre ({detail})",
+    "plot_deferrable_load": "Carga diferible {n}",
+    "plot_calib_window": "Consumo real frente a los métodos de previsión en la ventana de validación ({start} a {end})",
+    "system_overview": "Resumen del sistema configurado",
+    "results": "Resultados de la optimización",
+    "result_views": "Vistas de resultados de la optimización",
+    "main_schedule": "Plan principal",
+    "advanced_analytics": "Análisis avanzado",
+    "federated_coordinator": "Coordinador federado",
+    "performance_times": "Rendimiento y tiempos",
+    "data_tables": "Tablas de datos",
+    "all_view": "Vista completa",
+    "mit_license": "Licencia MIT",
+    "back_dashboard": "Volver al panel de optimización",
+    "dashboard": "Panel",
+    "toggle_yaml": "Cambiar entre vista YAML y formulario",
+    "yaml_box": "Editor YAML",
+    "open_config_docs": "Abrir la documentación de configuración",
+    "onboarding_basic_title": "Si empiezas con EMHASS (configuración básica):",
+    "onboarding_basic_body": "Empieza por Home Assistant y datos (zona horaria, coordenadas, sensores), define las tarifas y activa solo el equipo que tienes (FV, batería, cargas diferibles o térmicas).",
+    "onboarding_adv_title": "Uso avanzado:",
+    "onboarding_adv_body": "Usa el Editor YAML para cambios masivos, filtra los parámetros de abajo o configura varios inversores, cuantiles meteorológicos P10/P50, descomposición federada Dantzig-Wolfe y cargas térmicas.",
+    "search_placeholder": "Buscar parámetro por nombre o descripción...",
+    "search_aria": "Filtrar parámetros de configuración por palabra clave",
+    "filter_aria": "Filtrar parámetros por nivel de complejidad",
+    "filter_basic": "Solo lo esencial",
+    "filter_all": "Todos los parámetros (básicos + avanzados)",
+    "convert_yaml": "Convertir YAML a formulario",
+    "reset_defaults": "Restablecer valores predeterminados",
+    "save_config": "Guardar configuración",
+    "quick_optimization": "Optimización rápida",
+    "quick_optimization_body": "Ejecuta un plan completo del día siguiente con la configuración guardada de la planta y la tarifa. Cambia al modo Avanzado de arriba para ciclos MPC, entrenamiento de modelos o datos de ejecución personalizados.",
+    "dayahead": "Calcular el plan de mañana",
+    "action_categories": "Categorías de acciones de EMHASS",
+    "optim_publish": "Optimización y publicación",
+    "forecast_calibration_tab": "Previsión de carga y calibración",
+    "ml_export_tab": "Regresor ML y exportación de datos",
+    "thermal_tuning_tab": "Ajuste del modelo térmico",
+    "mpc": "Optimización MPC",
+    "perfect": "Optimización perfecta",
+    "publish": "Publicar datos",
+    "ml_forecast_fit": "Ajustar modelo de previsión ML",
+    "ml_forecast_predict": "Predecir con modelo de previsión ML",
+    "ml_forecast_tune": "Afinar modelo de previsión ML",
+    "forecast_calibration": "Calibración de la previsión",
+    "ml_regressor_fit": "Ajustar modelo regresor ML",
+    "ml_regressor_predict": "Predecir con modelo regresor ML",
+    "export_influx": "Exportar InfluxDB a CSV",
+    "thermal_hint": "Compara las temperaturas interiores previstas y reales en ventanas históricas (8 h / 12 h / 24 h+) y ajusta heating_rate, cooling_constant y thermal_inertia con los sensores configurados de InfluxDB o Home Assistant (si no hay base de datos en vivo, usa una demostración sintética sin conexión).",
+    "load_index": "Índice de carga",
+    "load_index_aria": "Índice de la carga diferible",
+    "nominal_power_override": "Potencia nominal (W, anulación opcional)",
+    "configured_load_power": "Potencia de carga configurada",
+    "heater_nominal_aria": "Potencia nominal del calefactor en vatios",
+    "window": "Ventana",
+    "lookback_aria": "Horas de retrospectiva de la validación térmica",
+    "last_8h": "Últimas 8 horas",
+    "last_12h": "Últimas 12 horas",
+    "last_24h": "Últimas 24 horas",
+    "last_48h": "Últimas 48 horas",
+    "last_72h": "Últimas 72 horas",
+    "current_heating_rate": "heating_rate actual (°C/h, opcional)",
+    "from_load_config": "De la configuración de la carga",
+    "heating_rate_aria": "Constante actual de tasa de calentamiento",
+    "current_cooling": "cooling_constant actual (1/h, opcional)",
+    "cooling_aria": "Constante de enfriamiento actual",
+    "current_inertia": "thermal_inertia actual (h, opcional)",
+    "inertia_aria": "Horas actuales de inercia térmica",
+    "indoor_temp_entity": "Entidad de temperatura interior",
+    "indoor_temp_aria": "Entidad del sensor de temperatura interior",
+    "outdoor_temp_entity": "Entidad de temperatura exterior",
+    "outdoor_temp_aria": "Entidad del sensor de temperatura exterior",
+    "power_entity": "Entidad de potencia (opcional)",
+    "power_entity_aria": "Entidad del sensor de potencia del calefactor",
+    "setpoint_entity": "Entidad de temperatura prevista / consigna",
+    "setpoint_aria": "Entidad de temperatura prevista o consigna",
+    "heater_switch": "Entidad del interruptor del calefactor",
+    "heater_switch_aria": "Entidad del interruptor del calefactor",
+    "utc_start": "Inicio UTC (opcional)",
+    "utc_start_aria": "Marca temporal UTC opcional de inicio de ventana",
+    "utc_end": "Fin UTC (opcional)",
+    "utc_end_aria": "Marca temporal UTC opcional de fin de ventana",
+    "thermal_autotune": "Validar y autoajustar el modelo térmico",
+    "runtime_override": "Anulación de parámetros de ejecución",
+    "runtime_hint": "Adjunta anulaciones JSON opcionales (previsiones, horizontes MPC, objetivos térmicos) a la siguiente petición de acción.",
+    "preset": "Preajuste",
+    "preset_aria": "Preajuste rápido de parámetros de ejecución",
+    "preset_insert": "Insertar preajuste rápido...",
+    "preset_mpc": "Horizonte MPC (prediction_horizon + soc_init)",
+    "preset_pv": "Previsión FV (muestra de lista P50 + P10)",
+    "preset_deferrable": "Anulaciones de ventana diferible",
+    "preset_raw": "JSON directo",
+    "add_field": "+ Añadir campo",
+    "add_field_title": "Añadir un parámetro de ejecución",
+    "remove_field": "- Quitar",
+    "remove_field_title": "Quitar el último parámetro de ejecución",
+    "runtime_mode_aria": "Modo de entrada de parámetros de ejecución",
+    "key_value_list": "Lista clave : valor",
+    "json_box": "Editor JSON",
+    "clear": "Borrar",
+    "clear_title": "Borrar todas las entradas de ejecución",
+    "config_sections": "Secciones de configuración",
+    "all_sections": "Todas las secciones",
+    "tab_local": "Home Assistant y datos",
+    "tab_system": "Sistema y previsión",
+    "tab_tariff": "Tarifa",
+    "tab_pv": "Solar (FV)",
+    "tab_inverters": "Inversores y red",
+    "tab_battery": "Batería",
+    "tab_loads": "Cargas diferibles y térmicas",
+    "section_local": "Home Assistant y fuentes de datos",
+    "section_local_hint": "Zona horaria, geolocalización, sensores de Home Assistant y backends opcionales de historial InfluxDB / VictoriaMetrics.",
+    "section_system": "Sistema, solucionador y previsión",
+    "section_system_hint": "Paso de optimización, función de coste, método de previsión de carga, solucionador COP y backend centralizado o federado.",
+    "section_tariff": "Tarifa y precios",
+    "section_tariff_hint": "Métodos de coste de la electricidad y precio de venta FV, horarios y ventanas punta / valle.",
+    "section_pv": "Sistema solar (FV)",
+    "section_pv_hint": "Activa la producción FV para mostrar series de módulos, azimut/inclinación, dimensionado del inversor y proveedores de previsión solar.",
+    "enable_pv": "Activar FV",
+    "enable_pv_aria": "Activar el sistema de producción solar FV",
+    "section_inverters": "Inversores y conexión a red",
+    "section_inverters_hint": "Límites de importación/exportación, topología híbrida CC/CA, número de inversores, eficiencia y recorte FV.",
+    "section_battery": "Almacenamiento en batería",
+    "section_battery_hint": "Activa la batería para mostrar capacidad, límites de SOC, modelos dinámicos de envejecimiento/ciclado e identificación de parámetros.",
+    "enable_battery": "Activar batería",
+    "enable_battery_aria": "Activar el sistema de almacenamiento en batería",
+    "batteries": "Baterías",
+    "batteries_aria": "Número de baterías",
+    "section_loads": "Cargas diferibles y térmicas",
+    "section_loads_hint": "Define el número de cargas controlables (cargadores de VE, termos, bombas de calor, climatización) y personaliza los modelos térmicos sin escribir JSON a mano.",
+    "number_of_loads": "Número de cargas",
+    "number_of_loads_aria": "Número de cargas diferibles",
+    "view_error": "No se ha podido cargar la vista: {error}",
+    "json_error": "Error JSON: los valores de texto no pueden ir entre comillas",
+    "infeasible": "Inviable",
+    "last_run_error": "Error en la última ejecución",
+    "no_run": "No hay ninguna ejecución registrada",
+    "solver_optimal": "Solucionador: óptimo",
+    "solver_infeasible": "Solucionador: inviable",
+    "solver_error": "Solucionador: error",
+    "solver_status": "Solucionador: {status}",
+    "configured_system": "Sistema configurado:",
+    "pv_plant": "Planta FV",
+    "pv_plant_method": "Planta FV ({method})",
+    "no_pv": "Sin FV",
+    "one_battery": "1 batería",
+    "n_batteries": "{n} baterías",
+    "no_battery": "Sin batería",
+    "one_load": "{n} carga diferible",
+    "n_loads": "{n} cargas diferibles",
+    "one_thermal": "{n} carga térmica",
+    "n_thermal": "{n} cargas térmicas",
+    "one_inverter": "1 inversor",
+    "n_inverters": "{n} inversores",
+    "hybrid_inverter": "Inversor híbrido",
+    "capacity_tariff": "Tarifa de capacidad",
+    "objective": "Objetivo: {value}",
+    "load_method": "Carga: {value}",
+    "min_step": "{n} min por paso",
+    "stage_times": "Tiempos de ejecución de las etapas (total: {total} s)",
+    "reload_retry": "Vuelve a cargar la página para reintentarlo.",
+    "render_fields": "No se han podido mostrar uno o más campos de configuración ({error}). Puedes cambiar al Editor YAML o restablecer los valores predeterminados.",
+    "definitions_failed": "No se ha podido obtener el archivo de definiciones: {error}",
+    "obtain_failed": "No se ha podido obtener {what}: {error}",
+    "list_template_failed": "No se ha podido obtener la plantilla de la lista de configuración.",
+    "list_template_incomplete": "La plantilla de la lista de configuración está incompleta (faltan: {missing}).",
+    "the_configuration": "la configuración",
+    "the_default_configuration": "la configuración predeterminada",
+    "save_failed": "No se ha podido guardar la configuración: {error}. Vuelve a cargar la página para comprobar los ajustes guardados.",
+    "save_failed_timeout": "No se ha podido guardar la configuración: {error}. El servidor puede haberla guardado igualmente. Vuelve a cargar la página para comprobar los ajustes guardados.",
+    "held_title": "Retenido: un acceso o token guardado cuyo servidor no está confirmado",
+    "held_line": "{label}: confirmado {confirmed}; config.json nombra {named}",
+    "held_cannot": " No se puede confirmar aquí: {reason}. Acórtalo en config.json.",
+    "held_send": "Enviarlo a {named}",
+    "held_rebuild": "Reconstruir con estos servidores",
+    "held_check_failed": "No se han podido comprobar ahora los cambios de servidor retenidos. Vuelve a cargar la página para comprobarlo.",
+    "held_confirm_failed": "No se ha podido confirmar el servidor: {error}. Vuelve a cargar la página para comprobarlo.",
+    "yaml_failed": "No se ha podido convertir el YAML: {error}",
+    "box_list_verify_error": "Ha habido un error al verificar la vista de caja o de lista",
+    "config_container_missing": "No se ha encontrado el contenedor de configuración",
+    "config_box_missing": "No se ha podido obtener la caja de configuración",
+    "save_blocked_render": "No se puede guardar mientras el formulario de configuración no se haya mostrado por completo. Cambia primero al Editor YAML o restablece los valores predeterminados.",
+    "json_numeric_table": "{name}: introduce un array JSON de filas o tablas numéricas, por ejemplo [[0.5, 0.84]].",
+    "invalid_json": "{name}: JSON no válido; revisa el valor e inténtalo de nuevo.",
+    "config_box_aria": "Editor de texto JSON o YAML de configuración",
+    "held_unreadable": "No se puede leer server_pins.json en la carpeta DATA_PATH, así que se retiene cada acceso y token guardado.",
+    "held_mismatch": "config.json nombra otro servidor distinto del confirmado para estos. No se envía nada hasta que se confirme.",
+    "held_rebuild_note": "Tras una reconstrucción, un acceso o token guardado más tarde también queda retenido hasta que se confirme aquí.",
+    "held_admin": "Un administrador de Home Assistant puede confirmarlo en la interfaz web de EMHASS abierta desde la barra lateral de Home Assistant. Fuera del complemento, borra server_pins.json en la carpeta DATA_PATH y reinicia EMHASS.",
+    "thermal_step_invalid": "optimization_time_step debe ser un número positivo de minutos.",
+    "thermal_days_invalid": "delta_forecast_daily debe ser un número positivo de días.",
+    "thermal_horizon_limit": "La longitud calculada del horario térmico ({horizon}) supera el límite admitido ({limit} pasos). Revisa optimization_time_step y delta_forecast_daily.",
+    "request_http": "La petición ha fallado con HTTP {status}",
+    "request_failed": "La petición ha fallado",
+    "results_update_failed": "La acción se ha completado, pero no se han podido actualizar los resultados: {error}",
+    "thermal_min": "min_temperatures (°C separados por comas)",
+    "thermal_max": "max_temperatures (°C separados por comas)",
+    "thermal_min_aria": "Carga {n} temperaturas mínimas",
+    "thermal_max_aria": "Carga {n} temperaturas máximas",
+    "comfort_schedule": "Horario de confort día/noche ({n} pasos):",
+    "start_h": "Hora de inicio: ",
+    "first_step_hour": "Hora del primer paso de optimización (0-23)",
+    "first_step_aria": "Carga {n} hora del primer paso",
+    "day_start": "Hora de inicio del día",
+    "day_start_aria": "Carga {n} hora de inicio del día",
+    "day_end": "Hora de fin del día",
+    "day_end_aria": "Carga {n} hora de fin del día",
+    "day_min_aria": "Carga {n} temperatura mínima diurna",
+    "night_min_aria": "Carga {n} temperatura mínima nocturna",
+    "max_temp_aria": "Carga {n} temperatura máxima",
+    "fill_schedule": "Rellenar horario",
+    "thermal_builder_title": "Configurador del modelo térmico y de bomba de calor ({config_key})",
+    "thermal_builder_hint": "Configura modelos térmicos simples ({thermal_config}) o bombas de calor ({thermal_battery}) por carga, con un generador de horario de confort día/noche anclado a la hora del primer paso de optimización.",
+    "thermal_need_loads": "Pon Número de cargas > 0 para configurar cargas diferibles o térmicas.",
+    "load_n": "Carga {n}",
+    "thermal_kind_aria": "Carga diferible {n} tipo de modelo térmico",
+    "kind_standard": "Carga diferible estándar ({})",
+    "kind_thermal": "Carga térmica simple (thermal_config)",
+    "kind_battery": "Bomba de calor / batería térmica (thermal_battery)",
+    "kind_custom": "Entrada personalizada / conservada ({keys})",
+    "passthrough_hint": "Se conservan las claves de configuración existentes: {keys}. Cambia el tipo de modelo de arriba solo si quieres sustituirlas.",
+    "standard_hint": "Carga eléctrica estándar (sin simulación de envolvente térmica; se exporta como {empty_object}).",
+    "heating_rate": "Ritmo de calentamiento (°C/h)",
+    "heating_rate_load_aria": "Carga {n} ritmo de calentamiento",
+    "cooling_constant": "Constante de enfriamiento",
+    "cooling_constant_aria": "Carga {n} constante de enfriamiento",
+    "thermal_inertia": "Inercia térmica (h)",
+    "thermal_inertia_aria": "Carga {n} inercia térmica",
+    "start_temp": "Temperatura inicial (°C)",
+    "start_temp_aria": "Carga {n} temperatura inicial",
+    "sense": "Modo",
+    "sense_aria": "Carga {n} modo térmico",
+    "sense_heat": "calentar",
+    "sense_cool": "enfriar",
+    "supply_temp": "Temperatura de impulsión (°C)",
+    "supply_temp_aria": "Carga {n} temperatura de impulsión",
+    "buffer_volume": "Volumen del acumulador (m³/unidad)",
+    "volume_aria": "Carga {n} volumen",
+    "carnot": "Eficiencia de Carnot",
+    "carnot_aria": "Carga {n} eficiencia de Carnot",
+    "u_value": "Coeficiente U",
+    "u_value_aria": "Carga {n} coeficiente U",
+    "envelope_area": "Área de la envolvente (m²)",
+    "envelope_aria": "Carga {n} área de la envolvente",
+    "ventilation": "Caudal de ventilación",
+    "ventilation_aria": "Carga {n} caudal de ventilación",
+    "heated_volume": "Volumen calefactado (m³)",
+    "heated_aria": "Carga {n} volumen calefactado",
+    "login_title": "Inicio de sesión de EMHASS",
+    "login_token": "Token de la API",
+    "login_submit": "Entrar",
+    "login_failed": "Ese token no es correcto."
+  },
+  "params": {
+    "costfun": {
+      "friendly_name": "Objetivo de la optimización",
+      "Description": "Elige qué busca el plan: el máximo beneficio, el mínimo coste o el máximo autoconsumo."
+    },
+    "optimization_backend": {
+      "friendly_name": "Motor de optimización",
+      "Description": "cvxpy (predeterminado): un MILP sobre todos los dispositivos, como hasta ahora. dantzig_wolfe: cada dispositivo (o grupo, véase site) se planifica como su propio subproblema con el modelo de EMHASS, y un coordinador hace que los planes coincidan en el contador y en cada límite de site. Lo que el coordinador aún no puede planificar se ejecuta en cvxpy, con una línea en el registro."
+    },
+    "site": {
+      "friendly_name": "Instalación",
+      "Description": "Opcional, con un motor coordinador: la casa en una sola lista. Cada elemento tiene un id. 'grid' es el contador principal (max_import / max_export, W). Todo elemento salvo el contador principal y los límites nombra a su padre ('grid', el contador principal, o un nodo). Un nodo (cualquier otro id: un inversor, un cuadro, un magnetotérmico) tiene su padre, un tipo (hybrid_inverter, inverter, panel, breaker, meter), max_import / max_export (W) en su conexión con el padre, y efficiency_import / efficiency_export. Un límite (tipo 'limit') acota lo que consumen juntos los dispositivos etiquetados con él (max_import / max_export, W), estén donde estén. Un dispositivo (pv, battery0 o battery, deferrable0, ...) tiene un padre, un grupo (los dispositivos de un mismo grupo se planifican juntos con el modelo de EMHASS) y límites (ids de límite). Un solucionador remoto (solver: {url, token_secret, trusted_network}, solo desde la configuración; su token viaja por http:// en claro a otra máquina solo con trusted_network: true) es otro EMHASS, o cualquier solucionador que sirva la API de participante, como un participante. Un dispositivo omitido lo planifica EMHASS solo, en el contador principal. Los límites del contador principal y un nodo hybrid_inverter sobre él que contenga solo la FV y la batería también fijan las claves propias de EMHASS, de modo que el solucionador predeterminado planifica el mismo contador e inversor. Ejemplo: [{\"id\": \"inverter\", \"parent\": \"grid\", \"type\": \"hybrid_inverter\", \"max_import\": 4000, \"max_export\": 4000}, {\"id\": \"garage\", \"parent\": \"grid\", \"type\": \"panel\", \"max_import\": 7400, \"max_export\": 0}, {\"id\": \"pv\", \"parent\": \"inverter\"}, {\"id\": \"battery0\", \"parent\": \"inverter\"}, {\"id\": \"deferrable0\", \"parent\": \"garage\", \"group\": \"loads\"}, {\"id\": \"deferrable1\", \"parent\": \"garage\", \"group\": \"loads\"}]"
+    },
+    "participant_api": {
+      "friendly_name": "Servir este EMHASS a un coordinador",
+      "Description": "Opcional: sirve los dispositivos de este EMHASS a un coordinador en otro sitio (otro EMHASS cuyo site nombra este como solucionador remoto) mediante la API de participante en /participant/v1/. Desactivado si está vacío. Un objeto: publish_prefix antepone un prefijo a los sensores en los que se publica un plan comprometido (para que dos EMHASS en un mismo Home Assistant no choquen); key lo nombra en el registro del coordinador. Cada llamada presenta el secreto participant_token."
+    },
+    "sensor_power_photovoltaics": {
+      "friendly_name": "Sensor de potencia fotovoltaica",
+      "Description": "Nombre del sensor de potencia fotovoltaica producida, en vatios, de Home Assistant. Por ejemplo: ‘sensor.power_photovoltaics’."
+    },
+    "sensor_power_photovoltaics_forecast": {
+      "friendly_name": "Sensor de previsión de potencia fotovoltaica",
+      "Description": "Nombre del sensor de previsión fotovoltaica, en vatios, de Home Assistant. Por ejemplo: ‘sensor.p_pv_forecast’."
+    },
+    "sensor_power_battery": {
+      "friendly_name": "Sensor de potencia de batería con signo",
+      "Description": "Nombre del sensor de potencia de batería en el lado CA, con signo, en vatios, de Home Assistant, usado por la autoidentificación de batería. Sirve cualquiera de los dos convenios de signo (se detecta solo). Solo se consulta cuando set_use_battery_identification es true. Por ejemplo: ‘sensor.power_battery’. Con number_of_batteries > 1, indica una lista de exactamente number_of_batteries entity ids, uno por batería, alineados con las listas de configuración de batería; un único sensor nunca se reparte a más de una batería."
+    },
+    "sensor_battery_state_of_charge": {
+      "friendly_name": "Sensor de estado de carga de la batería",
+      "Description": "Nombre del sensor medido de estado de carga de la batería, en porcentaje, de Home Assistant, usado por la autoidentificación de batería. Solo se consulta cuando set_use_battery_identification es true. Por ejemplo: ‘sensor.battery_state_of_charge’. Con number_of_batteries > 1, indica una lista de exactamente number_of_batteries entity ids, uno por batería, alineados con las listas de configuración de batería; un único sensor nunca se reparte a más de una batería."
+    },
+    "sensor_power_load_no_var_loads": {
+      "friendly_name": "Sensor de potencia de cargas sin cargas variables",
+      "Description": "Nombre del sensor de consumo de la vivienda, en vatios, de Home Assistant. Las cargas diferibles que se quieran incluir en el problema de optimización deben restarse de este sensor en HASS. Por ejemplo: ‘sensor.power_load_no_var_loads’"
+    },
+    "sensor_replace_zero": {
+      "friendly_name": "Sensores cuyos NAN se sustituyen por 0",
+      "Description": "Lista de variables recuperadas cuyos NAN (si existen) se sustituyen por ceros."
+    },
+    "sensor_linear_interp": {
+      "friendly_name": "Sensores cuyos NAN se interpolan linealmente",
+      "Description": "Lista de variables recuperadas cuyos NAN se interpolan con interpolación lineal"
+    },
+    "ssl_no_verify": {
+      "friendly_name": "No verificar SSL",
+      "Description": "Ponlo a true para desactivar la verificación SSL al conectar con Home Assistant. Útil con certificados autofirmados (HTTPS con dirección IP)."
+    },
+    "use_websocket": {
+      "friendly_name": "Usar el websocket de Home Assistant para recuperar datos",
+      "Description": "Activa el websocket de Home Assistant como fuente de datos en lugar de la API de Home Assistant. Permite conservar más historial y mejora el rendimiento de los modelos de aprendizaje automático."
+    },
+    "use_influxdb": {
+      "friendly_name": "Usar InfluxDB (1.x) para recuperar datos",
+      "Description": "Activa InfluxDB como fuente de datos en lugar de la API de Home Assistant. Permite conservar más historial y mejora el rendimiento de los modelos de aprendizaje automático. Solo admite la versión 1.x."
+    },
+    "influxdb_host": {
+      "friendly_name": "Host de InfluxDB",
+      "Description": "Dirección IP o nombre de host de tu instancia de InfluxDB. El valor predeterminado es localhost."
+    },
+    "influxdb_port": {
+      "friendly_name": "Puerto de InfluxDB",
+      "Description": "Número de puerto de tu instancia de InfluxDB. El valor predeterminado es 8086."
+    },
+    "influxdb_database": {
+      "friendly_name": "Nombre de la base de datos InfluxDB",
+      "Description": "Nombre de la base de datos InfluxDB que contiene los datos de Home Assistant. El valor predeterminado es 'homeassistant'."
+    },
+    "influxdb_measurement": {
+      "friendly_name": "Nombre de la medición InfluxDB",
+      "Description": "Nombre de la medición donde se guardan los datos de sensores. El valor predeterminado es 'W' para la integración de Home Assistant."
+    },
+    "influxdb_retention_policy": {
+      "friendly_name": "Política de retención de InfluxDB",
+      "Description": "Política de retención usada en las consultas a InfluxDB. El valor predeterminado es 'autogen'."
+    },
+    "influxdb_use_ssl": {
+      "friendly_name": "Usar HTTPS en la conexión a InfluxDB",
+      "Description": "Activa HTTPS en las conexiones a InfluxDB. El valor predeterminado es 'false'."
+    },
+    "influxdb_verify_ssl": {
+      "friendly_name": "Verificar HTTPS en la conexión a InfluxDB",
+      "Description": "Activa la verificación SSL del certificado (p. ej. Let's Encrypt) en las conexiones a InfluxDB. El valor predeterminado es 'false'."
+    },
+    "use_victoriametrics": {
+      "friendly_name": "Usar VictoriaMetrics para recuperar datos",
+      "Description": "Activa VictoriaMetrics como fuente de datos en lugar de la API de Home Assistant. Como InfluxDB, permite conservar más historial para los modelos de aprendizaje automático. Se esperan datos en el formato que escribe la integración InfluxDB de Home Assistant (métrica '<unit>_value' con una etiqueta 'entity_id'), o extraídos de la integración Prometheus de Home Assistant (véase el parámetro de etiqueta de entidad)."
+    },
+    "victoriametrics_host": {
+      "friendly_name": "Host de VictoriaMetrics",
+      "Description": "Dirección IP o nombre de host de tu instancia de VictoriaMetrics. El valor predeterminado es localhost."
+    },
+    "victoriametrics_port": {
+      "friendly_name": "Puerto de VictoriaMetrics",
+      "Description": "Puerto HTTP de tu instancia de VictoriaMetrics. El valor predeterminado es 8428."
+    },
+    "victoriametrics_database": {
+      "friendly_name": "Etiqueta de base de datos de VictoriaMetrics",
+      "Description": "Valor opcional de la etiqueta 'db' para filtrar (el nombre de base de datos InfluxDB usado al escribir, p. ej. 'homeassistant'). Déjalo vacío para no filtrar por ella."
+    },
+    "victoriametrics_metric_regex": {
+      "friendly_name": "Expresión regular del nombre de métrica de VictoriaMetrics",
+      "Description": "Expresión regular comparada con el nombre de métrica para encontrar un sensor. El valor predeterminado es '.+_value', que coincide con las métricas '<unit>_value' que escribe la integración InfluxDB de Home Assistant sea cual sea la unidad del sensor."
+    },
+    "victoriametrics_entity_label": {
+      "friendly_name": "Etiqueta de entidad de VictoriaMetrics",
+      "Description": "Nombre de una etiqueta que contiene el entity id completo (p. ej. 'sensor.power_load'), para datos extraídos de la integración Prometheus de Home Assistant: ponla a 'entity' y la expresión regular del nombre de métrica a 'homeassistant_sensor_.+'. Déjala vacía para datos escritos por la integración InfluxDB de Home Assistant, que se comparan con sus etiquetas 'entity_id' y 'domain'."
+    },
+    "victoriametrics_use_ssl": {
+      "friendly_name": "Usar HTTPS en la conexión a VictoriaMetrics",
+      "Description": "Activa HTTPS en las conexiones a VictoriaMetrics. El valor predeterminado es 'false'."
+    },
+    "victoriametrics_verify_ssl": {
+      "friendly_name": "Verificar HTTPS en la conexión a VictoriaMetrics",
+      "Description": "Activa la verificación SSL del certificado en las conexiones a VictoriaMetrics. El valor predeterminado es 'false'."
+    },
+    "continual_publish": {
+      "friendly_name": "Publicar de forma continua los resultados de optimización",
+      "Description": "Ponlo a True para guardar las entidades en .json tras una ejecución de optimización. Luego se vuelven a publicar automáticamente las entidades guardadas (con el valor de estado actual actualizado) cada freq minutos. Los datos de entidad se guardan en data_path/entities."
+    },
+    "publish_horizon_attributes": {
+      "friendly_name": "Publicar atributos de Home Assistant de todo el horizonte",
+      "Description": "El valor predeterminado es true (comportamiento existente): las entidades publicadas de previsión y horario que exponen valores futuros (previsiones FV/carga, horarios diferibles, potencia/SOC programados de batería, temperaturas previstas, previsiones de coste/precio unitario) llevan el horizonte de optimización como atributo de estado de lista/horario (forecasts, deferrables_schedule, battery_scheduled_power, etc.). Ponlo a false para mantener esas entidades compactas —solo el estado escalar actual más los metadatos que ya tienen (friendly_name, device_class, unit_of_measurement, state_class)— de modo que horizontes grandes queden por debajo del límite de tamaño de atributos del Recorder de Home Assistant. Las entidades solo escalares no cambian, y la optimización, su horizonte y el endpoint /api/v1/plan no cambian."
+    },
+    "logging_level": {
+      "friendly_name": "Nivel de registro",
+      "Description": "DEBUG da información de diagnóstico detallada, INFO da mensajes operativos generales, WARNING destaca posibles problemas y ERROR indica problemas críticos que pueden interrumpir el funcionamiento."
+    },
+    "optimization_time_step": {
+      "friendly_name": "Paso de optimización (minutos)",
+      "Description": "Paso temporal para remuestrear los datos recuperados de hass. Este parámetro se da en minutos. No debe ser demasiado bajo o habrá problemas de memoria al definir la optimización de programación lineal. El valor predeterminado es 30. Un número entero de 1 a 1440. Con la previsión de carga típica predeterminada (load_forecast_method typical) una ejecución necesita un paso en el que el perfil típico de 30 minutos, remuestreado al paso, tenga un valor en cada instante de previsión; con cualquier otro paso la ejecución obtiene un 400. Funcionan 20, 30 y 60 minutos; 7, 45, 61, 90, 120 y 1440 minutos, por ejemplo, no. Para esos casos envía load_power_forecast como lista en tiempo de ejecución. Un load_cost_forecast o prod_price_forecast dado como lista (o leído de un archivo) necesita al menos dos pasos temporales (delta_forecast_daily x 1440 / optimization_time_step), o la ejecución obtiene un 400: un paso de 1440 minutos con delta_forecast_daily 1 tiene uno, y solo funciona con las demás previsiones."
+    },
+    "historic_days_to_retrieve": {
+      "friendly_name": "Días de histórico a recuperar",
+      "Description": "Se recuperan datos desde ahora hasta days_to_retrieve días. El valor predeterminado es 2. Un número entero de 0 a 730."
+    },
+    "load_negative": {
+      "friendly_name": "La carga tiene valores negativos",
+      "Description": "Pon este parámetro a True si la variable de carga recuperada es negativa por convenio. El valor predeterminado es False"
+    },
+    "set_zero_min": {
+      "friendly_name": "Eliminar negativos",
+      "Description": "Pon este parámetro a True para tratar de forma especial la saturación a cero del valor mínimo de los datos de consumo. Los valores por debajo de cero se sustituyen por nans. El valor predeterminado es True."
+    },
+    "method_ts_round": {
+      "friendly_name": "Método de redondeo de la marca temporal",
+      "Description": "Redondeo del primer paso de optimización, aplicado una vez por petición: first = redondear hacia abajo, last = redondear hacia arriba, nearest = paso más cercano (en el reloj UTC)."
+    },
+    "delta_forecast_daily": {
+      "friendly_name": "Número de días previstos",
+      "Description": "Número de días naturales locales cubiertos por los datos previstos; se puede anular en tiempo de ejecución con runtimeparams. El valor predeterminado es 1. No es una duración fija de 24 horas: el número de pasos sigue la zona horaria configurada (normalmente 24 horas, 23 en el cambio de primavera y 25 en el de otoño). Si un extremo nominal de día natural cae en un intervalo de reloj omitido o repetido, EMHASS lo resuelve de forma determinista con la transición de zona horaria. En naive-mpc, la ventana de previsión se amplía sola para cubrir un prediction_horizon más largo, así que este parámetro no suele tener que fijarse a mano en ejecuciones MPC de varios días. Un número entero de 1 a 5760; con optimization_time_step puede dar como máximo 5760 pasos en total (días x 1440 / optimization_time_step), tanto en una petición como al guardar."
+    },
+    "load_forecast_method": {
+      "friendly_name": "Método de previsión de carga",
+      "Description": "Método de previsión de carga que se usará. Las opciones son ‘csv’ para cargar un archivo CSV o ‘naive’ para un modelo simple de persistencia de 1 día."
+    },
+    "mlforecaster_weather_features": {
+      "friendly_name": "Columnas meteorológicas del previsor ML",
+      "Description": "Lista opcional de columnas meteorológicas para alimentar el modelo de previsión de carga 'mlforecaster' como entradas exógenas, además de las características de calendario siempre presentes. Útil cuando la carga depende del tiempo (p. ej. una bomba de calor). Déjala vacía para desactivarla (predeterminado). Valores admitidos: temp_air, relative_humidity, cloud_cover, wind_speed, ghi, direct_radiation, diffuse_radiation, precipitation, heating_degree, cooling_degree. Los valores proceden de la previsión meteorológica de Open-Meteo; heating_degree/cooling_degree se derivan de la temperatura."
+    },
+    "num_threads": {
+      "friendly_name": "Número de hilos del solucionador LP",
+      "Description": "Número de hilos que usará el solucionador LP, cuando el solucionador lo admite. El valor predeterminado es 0, que no pasa ningún recuento: HiGHS usa entonces su propio valor, alrededor de la mitad de los núcleos lógicos. Un número entero de 0 al número de núcleos de la máquina donde corre EMHASS, y como máximo 64. HiGHS dimensiona un grupo de hilos por proceso en su primera resolución, así que una resolución posterior con otro recuento falla; 0 siempre funciona. La memoria de un problema con variables binarias crece con los hilos; en una máquina pequeña, ponlo a 1 o 2."
+    },
+    "lp_solver_timeout": {
+      "friendly_name": "Tiempo máximo del solucionador de programación lineal",
+      "Description": "Tiempo máximo (en segundos) del solucionador LP. El valor predeterminado es 45. Un número mayor que 0 y como máximo 300."
+    },
+    "lp_solver_mip_rel_gap": {
+      "friendly_name": "Tolerancia de hueco relativo MIP",
+      "Description": "En problemas de enteros mixtos (con variables binarias), el solucionador se detiene cuando la solución está dentro de este porcentaje del óptimo. Rango válido: 0 a 1 (0 % a 100 %). Valores más altos (p. ej. 0,05 = 5 %) resuelven más rápido con una pérdida de calidad mínima. El valor predeterminado es 0,01 (dentro del 1 % del óptimo), lo que evita que problemas de horizonte largo agoten el tiempo sin publicar un plan. Ponlo a 0 para el óptimo exacto."
+    },
+    "maximum_power_from_grid": {
+      "friendly_name": "Potencia máxima desde la red",
+      "Description": "Potencia máxima que puede suministrar la red eléctrica, en vatios (consumo). El valor predeterminado es 9000."
+    },
+    "maximum_power_to_grid": {
+      "friendly_name": "Potencia máxima de exportación a la red",
+      "Description": "Potencia máxima que se puede inyectar a la red eléctrica, en vatios (inyección). El valor predeterminado es 9000."
+    },
+    "inverter_is_hybrid": {
+      "friendly_name": "El inversor es híbrido",
+      "Description": "Ponlo a True para considerar que el inversor de la instalación es híbrido para FV y baterías (predeterminado False). Se ignora cuando number_of_inverters es mayor que 1"
+    },
+    "inverter_ac_output_max": {
+      "friendly_name": "Potencia máxima de salida CA del inversor híbrido",
+      "Description": "Potencia máxima de salida del inversor híbrido combinando FV y descarga de batería, en vatios. Con number_of_inverters = 1 es un único valor. Por encima de un inversor debe ser una lista de exactamente number_of_inverters entradas, un tope por inversor: allí se rechaza un único valor, porque sería el predeterminado de 5000 W o un total de instalación de un inversor, no un tope por inversor."
+    },
+    "inverter_ac_input_max": {
+      "friendly_name": "Potencia máxima de entrada CA del inversor híbrido",
+      "Description": "Potencia máxima de entrada del inversor híbrido desde la red para cargar la batería, en vatios. Con number_of_inverters = 1 es un único valor. Por encima de un inversor debe ser una lista de exactamente number_of_inverters entradas, un tope por inversor: allí se rechaza un único valor, porque sería el predeterminado de 5000 W o un total de instalación de un inversor, no un tope por inversor."
+    },
+    "inverter_efficiency_dc_ac": {
+      "friendly_name": "Eficiencia CC a CA del inversor híbrido",
+      "Description": "Eficiencia del inversor híbrido desde el bus CC a la salida CA. Acepta valores entre 0 y 1. Ejemplo: 85 % -> 0,85 (porcentaje/100). Con number_of_inverters > 1, acepta un escalar (repartido a cada inversor) o una lista de exactamente number_of_inverters entradas."
+    },
+    "inverter_efficiency_ac_dc": {
+      "friendly_name": "Eficiencia CA a CC del inversor híbrido",
+      "Description": "Eficiencia del inversor híbrido al cargar desde la entrada CA al bus CC. Acepta valores entre 0 y 1. Ejemplo: 85 % -> 0,85 (porcentaje/100). Con number_of_inverters > 1, acepta un escalar (repartido a cada inversor) o una lista de exactamente number_of_inverters entradas."
+    },
+    "inverter_power_curve_dc_ac": {
+      "friendly_name": "Curva de potencia CC a CA del inversor híbrido",
+      "Description": "Curva opcional de eficiencia CC a CA (descarga) dependiente de la potencia del inversor híbrido, que sustituye al escalar inverter_efficiency_dc_ac cuando está definida. Una lista de puntos [ac_output_power_w, efficiency]: la potencia CA entregada por el inversor en vatios (el lado que se ordena y se mide) y la eficiencia CC a CA a esa potencia como fracción (0,97 para 97 %, no 97), donde la entrada CC es ac_output / efficiency. La eficiencia debe ser mayor que 0 y como máximo 1: entregar salida CA positiva con 0 % de eficiencia exigiría una entrada CC infinita. No hace falta un punto a 0 W (allí la eficiencia no está definida); EMHASS añade él mismo el origen de potencia cero. La potencia CA debe ser positiva y estrictamente creciente, se aceptan como máximo 20 puntos y la potencia convertida del lado CC no debe decrecer. EMHASS convierte cada punto a un punto de transferencia de potencia e interpola esa transferencia linealmente entre puntos (la eficiencia en sí no se interpola); el último punto es el límite de potencia admitido (sin extrapolación). El consumo en espera no forma parte de la curva. Solo se usa mientras inverter_is_hybrid es true (se conserva pero se ignora en caso contrario). Vacío (el predeterminado) mantiene la eficiencia escalar; cualquier otro valor mal formado se rechaza en lugar de ignorarse. Esto es solo la etapa de conversión del inversor; battery_charge_efficiency y battery_discharge_efficiency siguen siendo eficiencias separadas de batería/SOC. Una curva no válida se rechaza al guardar o al pasarla en tiempo de ejecución; una curva no válida ya guardada en la configuración se borra con un error en el registro. Con number_of_inverters > 1, da una lista de exactamente number_of_inverters entradas, cada una una curva o [] (se aplica la eficiencia escalar de ese inversor); una sola curva no se reparte, porque sus puntos son vatios CA absolutos de un inversor. Una curva de sentido CA a CC en un inversor sin batería en battery_inverter_index se conserva pero se ignora. Por encima de un inversor no se consulta inverter_is_hybrid."
+    },
+    "inverter_power_curve_ac_dc": {
+      "friendly_name": "Curva de potencia CA a CC del inversor híbrido",
+      "Description": "Curva opcional de eficiencia CA a CC (carga) dependiente de la potencia del inversor híbrido, que sustituye al escalar inverter_efficiency_ac_dc cuando está definida. Una lista de puntos [ac_input_power_w, efficiency]: la potencia CA tomada de la red en vatios (el lado que se ordena y se mide) y la eficiencia CA a CC a esa potencia como fracción (0,97 para 97 %, no 97), donde la salida CC es ac_input * efficiency. La eficiencia puede ser 0 a una potencia positiva (por ejemplo [50, 0.0]: 50 W de entrada CA llegan al bus CC como 0 W, porque las pérdidas fijas los consumen), pero no debe superar 1. No hace falta un punto a 0 W (allí la eficiencia no está definida); EMHASS añade él mismo el origen de potencia cero. La potencia CA debe ser positiva y estrictamente creciente, se aceptan como máximo 20 puntos y la potencia convertida del lado CC no debe decrecer. EMHASS convierte cada punto a un punto de transferencia de potencia e interpola esa transferencia linealmente entre puntos (la eficiencia en sí no se interpola); el último punto es el límite de potencia admitido (sin extrapolación). El consumo en espera no forma parte de la curva. Solo se usa mientras inverter_is_hybrid es true (se conserva pero se ignora en caso contrario). Vacío (el predeterminado) mantiene la eficiencia escalar; cualquier otro valor mal formado se rechaza en lugar de ignorarse. Esto es solo la etapa de conversión del inversor; battery_charge_efficiency y battery_discharge_efficiency siguen siendo eficiencias separadas de batería/SOC. Una curva no válida se rechaza al guardar o al pasarla en tiempo de ejecución; una curva no válida ya guardada en la configuración se borra con un error en el registro. Con number_of_inverters > 1, da una lista de exactamente number_of_inverters entradas, cada una una curva o [] (se aplica la eficiencia escalar de ese inversor); una sola curva no se reparte, porque sus puntos son vatios CA absolutos de un inversor. Una curva de sentido CA a CC en un inversor sin batería en battery_inverter_index se conserva pero se ignora. Por encima de un inversor no se consulta inverter_is_hybrid."
+    },
+    "inverter_stress_cost": {
+      "friendly_name": "Coste de estrés del inversor híbrido",
+      "Description": "Coste virtual (moneda/kWh) aplicado a la potencia nominal del inversor para penalizar cargas altas. Ahora se implementa como una curva cuadrática (Coste ∝ Potencia²), que incentiva un funcionamiento «bajo y lento» para reducir el estrés térmico y suavizar los flujos de potencia. Con number_of_inverters > 1, acepta un escalar (repartido a cada inversor) o una lista de exactamente number_of_inverters entradas."
+    },
+    "inverter_stress_segments": {
+      "friendly_name": "Segmentos de estrés del inversor híbrido",
+      "Description": "Número de segmentos lineales usados para aproximar la curva de coste de estrés. Valores más altos aumentan la precisión pero pueden alargar un poco el cálculo. Un número entero de 1 a 100."
+    },
+    "compute_curtailment": {
+      "friendly_name": "Calcular el recorte (límite de exportación a red)",
+      "Description": "Ponlo a True para calcular una variable especial de recorte FV (predeterminado False). Cuando está activo, el recorte de coste equivalente se programa lo más tarde posible en el horizonte de optimización. Con number_of_inverters > 1, acepta un escalar (repartido a cada inversor) o una lista de exactamente number_of_inverters entradas."
+    },
+    "number_of_inverters": {
+      "friendly_name": "Número de inversores",
+      "Description": "Número de inversores físicos de la planta (predeterminado 1). Con más de un inversor, los ajustes por inversor y cómo los modela el optimizador se describen en docs/config.md."
+    },
+    "battery_inverter_index": {
+      "friendly_name": "Inversor de cada batería",
+      "Description": "A qué inversor está conectada cada batería: un número de inversor con base 0 por batería, en el orden de las listas de batería, así que la lista necesita exactamente number_of_batteries entradas. Obligatorio cuando number_of_inverters es mayor que 1; se ignora, con un aviso, cuando es 1. Dos baterías pueden compartir un inversor. Cada inversor debe aparecer en esta lista o en pv_plant_inverter_index."
+    },
+    "pv_plant_inverter_index": {
+      "friendly_name": "Inversor de cada planta FV",
+      "Description": "A qué inversor está conectada cada planta FV: un número de inversor con base 0 por planta FV, en el orden de pv_module_model. Obligatorio cuando number_of_inverters es mayor que 1; se ignora, con un aviso, cuando es 1. Varias plantas pueden compartir un inversor. Cada inversor debe aparecer en esta lista o en battery_inverter_index."
+    },
+    "cop_solver": {
+      "friendly_name": "Solucionador COP de bomba de calor",
+      "Description": "Cómo se resuelve el COP de la bomba de calor dependiente de la temperatura para acumuladores térmicos compartidos. 'static' (predeterminado) mantiene el COP constante de la curva de calefacción —el comportamiento anterior—. 'auto' ejecuta un refinamiento exacto de programación dinámica cuando el COP de la resolución estática es incoherente con la temperatura alcanzada del acumulador; 'dp' lo ejecuta siempre. Actívalo con 'auto' para acumuladores cuya bomba de calor acumula calor muy por encima de su suministro de curva."
+    },
+    "cop_solver_tolerance": {
+      "friendly_name": "Tolerancia de activación del solucionador COP",
+      "Description": "El refinamiento COP por DP se activa cuando el COP usado difiere de COP(temperatura alcanzada del acumulador) en más de estas unidades de COP. El valor predeterminado es 0,5."
+    },
+    "cop_hx_approach": {
+      "friendly_name": "Aproximación del intercambiador para el COP",
+      "Description": "Diferencia de temperatura (°C) entre un acumulador térmico y el fluido de trabajo de la bomba de calor usada al evaluar el COP dependiente de la temperatura: el condensador trabaja a la temperatura del acumulador más esta aproximación (calefacción), el evaporador a la temperatura del acumulador menos esta (refrigeración). Lo usan la comprobación de coherencia del COP y el refinamiento DP. El valor predeterminado es 5."
+    },
+    "load_cost_forecast_method": {
+      "friendly_name": "Método de coste de la carga",
+      "Description": "Define el método que se usará para la previsión de coste de la carga. Las opciones son ‘hp_hc_periods’ para contratos de horas punta y valle, y ‘csv’ para cargar un coste personalizado desde un archivo CSV."
+    },
+    "load_peak_hour_periods": {
+      "friendly_name": "Lista de periodos de horas punta",
+      "Description": "Lista de periodos de horas punta para el consumo de carga desde la red. Útil si tienes un contrato con horas punta y valle."
+    },
+    "tariff_schedule_time_zone": {
+      "friendly_name": "Zona horaria del horario tarifario",
+      "Description": "Identificador opcional de zona horaria (por ejemplo Etc/GMT-10 para un reloj fijo UTC+10) en el que están escritos los periodos de horas punta, cuando el reloj de la tarifa difiere de la zona horaria de la instalación. Déjalo vacío para usar la zona horaria de la instalación."
+    },
+    "load_peak_hours_cost": {
+      "friendly_name": "Coste de la energía eléctrica en horas punta",
+      "Description": "Coste de la energía eléctrica durante las horas punta"
+    },
+    "load_offpeak_hours_cost": {
+      "friendly_name": "Coste de la energía eléctrica en horas valle",
+      "Description": "Coste de la energía eléctrica durante las horas valle"
+    },
+    "production_price_forecast_method": {
+      "friendly_name": "Método de previsión del precio de producción FV",
+      "Description": "Define el método que se usará para la previsión del precio de producción FV. Es el precio que paga la compañía por la energía inyectada a la red. Las opciones son ‘constant’ para un valor fijo constante o ‘csv’ para cargar previsiones de precio personalizadas desde un archivo CSV."
+    },
+    "photovoltaic_production_sell_price": {
+      "friendly_name": "Precio constante de producción FV",
+      "Description": "Precio pagado por la energía inyectada a la red desde el excedente de producción FV, en moneda/kWh."
+    },
+    "capacity_cost_per_kw": {
+      "friendly_name": "Coste del cargo por capacidad (demanda)",
+      "Description": "Coste en moneda por kW aplicado una vez al pico de capacidad/demanda modelado. 0 (predeterminado) desactiva la función. Con capacity_charge_interval_timesteps=1 el pico es el paso de importación positiva elegible más alto; con N>1 es el promedio más alto de intervalo tarifario completado elegible. Pon aquí el coste facturado marginal de aumentar el pico aplicable en 1 kW. Una lista de dos o más tarifas valora ese número de componentes independientes de capacidad/demanda en una sola optimización (véase docs/cookbook/tariff_demand_charge.md, incidencia #540)."
+    },
+    "capacity_charge_interval_timesteps": {
+      "friendly_name": "Intervalo de medida del cargo por capacidad",
+      "Description": "Número de pasos nativos de optimización en un intervalo de medida de demanda de la tarifa. 1 (predeterminado) conserva el cargo por capacidad por paso; N>1 valora la importación media de N pasos completados. Ejemplo: una demanda de 30 minutos con un paso de optimización de 5 minutos usa 6. Solo tiene efecto cuando capacity_cost_per_kw > 0. Si capacity_cost_per_kw es una lista de K tarifas, esto es un único valor compartido o una lista de exactamente K; cualquier otra longitud se rechaza (véase docs/cookbook/tariff_demand_charge.md, incidencia #540)."
+    },
+    "set_use_pv": {
+      "friendly_name": "Activar el sistema FV",
+      "Description": "Actívalo si la casa tiene placas solares. Por defecto está desactivado."
+    },
+    "weather_forecast_method": {
+      "friendly_name": "Origen de la previsión solar",
+      "Description": "De dónde sale la previsión de producción FV: open-meteo, Solcast, Forecast.Solar (solar.forecast) o un CSV con la potencia FV en vatios."
+    },
+    "weather_forecast_pv_quantile_bias": {
+      "friendly_name": "Sesgo conservador de la previsión FV",
+      "Description": "Factor de mezcla que sesga una previsión FV central P50 hacia su compañera conservadora P10 (baja). 0 (predeterminado) usa P50 y conserva el comportamiento existente. 1 usa P10. Los valores intermedios mezclan linealmente: estimación = sesgo*P10 + (1-sesgo)*P50. Con weather_forecast_method en solcast, EMHASS usa Solcast pv_estimate/pv_estimate10. Para previsiones suministradas por el llamador, la misma mezcla se aplica cuando se aporta pv_power_forecast_p10 junto a pv_power_forecast; sin esa compañera, el camino P50 existente no cambia. El valor predeterminado es 0."
+    },
+    "open_meteo_cache_max_age": {
+      "friendly_name": "Edad máxima de la caché de Open-Meteo",
+      "Description": "Edad máxima, en minutos, de la respuesta JSON de Open-Meteo en caché, tras la cual se pedirá una versión nueva a Open-Meteo. El valor predeterminado es 30."
+    },
+    "set_total_pv_sell": {
+      "friendly_name": "FV directa a la red",
+      "Description": "Pon este parámetro a true para considerar que toda la potencia FV producida se inyecta a la red. Sin autoconsumo directo. El valor predeterminado es false, para un sistema con autoconsumo directo."
+    },
+    "set_use_adjusted_pv": {
+      "friendly_name": "Activar el sistema FV ajustado",
+      "Description": "Ponlo a True si hay que considerar un sistema solar FV ajustado. El valor predeterminado es False"
+    },
+    "adjusted_pv_regression_model": {
+      "friendly_name": "Modelo de regresión para la FV ajustada",
+      "Description": "Tipo de modelo de regresión que se usará para ajustar la producción solar FV a las condiciones locales. Los modelos disponibles se definen en REGRESSION_METHODS (machine_learning_regressor.py). El valor predeterminado es LassoRegression"
+    },
+    "adjusted_pv_solar_elevation_threshold": {
+      "friendly_name": "Umbral de elevación solar",
+      "Description": "Parámetro de umbral de elevación solar usado para identificar los periodos de primera mañana o última tarde. El valor predeterminado es 10."
+    },
+    "adjusted_pv_model_max_age": {
+      "friendly_name": "Edad máxima del modelo FV ajustado",
+      "Description": "Edad máxima en horas antes de volver a ajustar el modelo de regresión FV. Si el modelo guardado es más antiguo que este valor, se entrenará un modelo nuevo con datos históricos recientes. Ponlo a 0 para forzar el reajuste en cada llamada. El valor predeterminado es 24 horas (1 día)."
+    },
+    "pv_module_model": {
+      "friendly_name": "Modelo de las placas",
+      "Description": "Nombre exacto del módulo en la base CEC, o su potencia nominal en vatios (p. ej. 500) para usar la placa más parecida. Puede ser una lista si hay varias orientaciones."
+    },
+    "pv_inverter_model": {
+      "friendly_name": "Modelo del inversor",
+      "Description": "Nombre exacto del inversor en la base CEC, o su potencia CA nominal en vatios (p. ej. 5000) para usar el inversor más parecido. Puede ser una lista si hay varias orientaciones."
+    },
+    "surface_tilt": {
+      "friendly_name": "Inclinación de las placas",
+      "Description": "Ángulo de inclinación de las placas, en grados. El valor habitual es 30. Puede ser una lista si hay varias orientaciones."
+    },
+    "surface_azimuth": {
+      "friendly_name": "Orientación de las placas",
+      "Description": "Orientación de las placas, en grados: 180 es sur. Puede ser una lista si hay varias orientaciones."
+    },
+    "modules_per_string": {
+      "friendly_name": "Placas en serie por string",
+      "Description": "Cuántas placas van conectadas en serie en cada string. Puede ser una lista si hay varias orientaciones."
+    },
+    "strings_per_inverter": {
+      "friendly_name": "Strings en paralelo por inversor",
+      "Description": "Cuántos strings en paralelo usa cada inversor. Puede ser una lista si hay varias orientaciones."
+    },
+    "number_of_deferrable_loads": {
+      "friendly_name": "Número de cargas diferibles",
+      "Description": "Define el número de cargas diferibles (aparatos a desplazar) a considerar. El valor predeterminado es 2. Como máximo 100. Cada carga y cada batería en uso cuentan contra un presupuesto de 100000 en total: (cargas diferibles + baterías en uso) x los pasos temporales de una resolución (prediction_horizon para naive-mpc-optim, si no delta_forecast_daily x 1440 / optimization_time_step), tanto en una petición como al guardar. Una petición que no da más de lo que da la configuración guardada sobre su propia malla de previsión se juzga como la configuración guardada (aviso, y rechazo por encima de cuatro veces el presupuesto); un horizonte naive-mpc-optim también se mide contra esa malla. Los números por carga (potencias, horas, pasos, penalización de arranque, coste máximo, arranques) deben ser finitos y como máximo 1e15 de tamaño, las potencias no negativas, los pasos y arranques enteros; cada entrada de las banderas por carga true o false, o 1 o 0 (una petición también puede dar el texto true o false); un número por carga no puede ser true o false. Un guardado que incumple uno obtiene un 400 que nombra la clave; un valor guardado antes y reenviado sin cambios se conserva."
+    },
+    "nominal_power_of_deferrable_loads": {
+      "friendly_name": "Potencia nominal de la carga diferible",
+      "Description": "Potencia nominal (máximo calculado) de cada carga diferible, en vatios."
+    },
+    "minimum_power_of_deferrable_loads": {
+      "friendly_name": "Potencia mínima de la carga diferible",
+      "Description": "Potencia mínima de cada carga diferible, en vatios."
+    },
+    "cost_forecast_per_deferrable_load": {
+      "friendly_name": "Previsión de coste por carga",
+      "Description": "Pista opcional de previsión de coste por carga diferible (moneda/kWh) que sustituye el load_cost_forecast compartido para esa carga. Útil en calefacción híbrida donde una carga (caldera de gas) se valora con una tarifa de gas y otra (bomba de calor) con electricidad. Pasa null/None para cualquier carga que deba conservar la tarifa compartida. Parámetro de tiempo de ejecución; no se guarda en caché."
+    },
+    "heat_topology": {
+      "friendly_name": "Topología de calor (modelo de grafo)",
+      "Description": "Grafo dirigido declarativo de fuentes de calor, almacenamiento térmico, consumidores y flujos. Cuando está definido, EMHASS lo compila automáticamente a las primitivas planas de optim_conf (def_load_config, shared_thermal_tanks, deferrable_load_groups, cost_forecast_per_deferrable_load). Permite expresar calefacción híbrida (gas + bomba de calor alimentando el mismo ACS + acumulador) sin escribir a mano los índices de cargas diferibles. Véase docs/heat_topology.md para el esquema."
+    },
+    "is_electric_load": {
+      "friendly_name": "Pertenencia de cada carga al bus eléctrico",
+      "Description": "Booleano por carga diferible. True (predeterminado) significa que la carga toma del balance eléctrico (bombas de calor, calefactores eléctricos). False significa que la carga consume un producto no eléctrico (gas, gasóleo, calefacción de distrito) y solo contribuye a su objetivo térmico, no al balance de potencia eléctrica. El compilador de heat_topology lo rellena según el tipo de fuente, pero se puede anular directamente."
+    },
+    "operating_hours_of_each_deferrable_load": {
+      "friendly_name": "Horas de funcionamiento de cada carga diferible",
+      "Description": "Número total de horas que debe funcionar cada carga diferible. Se aceptan valores fraccionarios (p. ej. 4,5) y la energía entregada es nominal_power * hours; un valor que no es un número entero de pasos se entrega, en cargas semicontinuas, como pasos enteros a la potencia nominal más un último paso resto cuya potencia media en el paso es la fracción sobrante de la potencia nominal (la carga en sí no se modula), y la formulación del resto no exige por sí sola una resolución relajada cuando las demás restricciones son factibles. La energía es exacta dentro de 1e-5 pasos (como máximo 1e-5 * nominal_power * timestep Wh). Esto aplica a cargas diferibles semicontinuas ordinarias, no a cargas de secuencia/térmicas/batería térmica. Un ejecutor solo de interruptor debe funcionar a potencia nominal durante la fracción resto del paso; los vatios informados son solo una media de intervalo, no el consumo instantáneo de la carga, así que los límites instantáneos de red, inversor y equipos deben imponerse de forma independiente de la media del paso. Para pasos enteros a potencia nominal, naive-mpc-optim acepta operating_timesteps_of_each_deferrable_load en tiempo de ejecución, una entrada por carga (hace que EMHASS ignore las horas de todas las cargas)."
+    },
+    "treat_deferrable_load_as_semi_cont": {
+      "friendly_name": "Carga diferible como variable semicontinua (on/off)",
+      "Description": "Al configurar una carga diferible, pon treat_deferrable_load_as_semi_cont = True si el aparato solo debe encenderse o apagarse del todo (por ejemplo, un termo básico), o False si admite control de potencia variable dentro de su rango (por ejemplo, un cargador de VE con tasa de carga ajustable)."
+    },
+    "set_deferrable_load_single_constant": {
+      "friendly_name": "Carga diferible con un único valor constante por optimización",
+      "Description": "Define si cada carga diferible debe tratarse como una variable de valor fijo constante con un solo arranque en cada tarea de optimización"
+    },
+    "set_deferrable_startup_penalty": {
+      "friendly_name": "Penalización de arranque de la carga diferible",
+      "Description": "Para una penalización P, cada vez que la carga diferible se enciende se añade un coste de nominal_power (kW) * cost_of_electricity * paso temporal en ese instante"
+    },
+    "deferrable_power_change_cost": {
+      "friendly_name": "Coste de cambio de potencia de la carga diferible",
+      "Description": "Preferencia suave opcional por consignas de potencia más suaves en cargas eléctricas modulantes ordinarias. Cada kW de cambio absoluto de consigna cuesta estas unidades de moneda, incluidos los cambios entre pasos de optimización adyacentes; cero lo desactiva. Las cargas semicontinuas, de constante única, de secuencia, térmicas y no eléctricas no se ven afectadas. Esto no limita rampas ni cambia la energía requerida, y no asume un cambio a cero después del horizonte de previsión."
+    },
+    "deferrable_load_max_cost": {
+      "friendly_name": "Coste máximo de la carga diferible",
+      "Description": "Coste máximo aceptable para programar cada carga diferible. Si el coste de programar la carga (incluida la penalización de arranque) supera este umbral, la carga no se programa. Ponlo a 0 para desactivarlo y hacer obligatoria la programación de la carga."
+    },
+    "set_deferrable_max_startups": {
+      "friendly_name": "Arranques máximos de las cargas diferibles",
+      "Description": "Número máximo de veces que cada carga diferible puede encenderse durante el horizonte de optimización. Ponlo a 0 para desactivar este límite."
+    },
+    "def_minimum_on_time": {
+      "friendly_name": "Tiempo mínimo en ON de las cargas diferibles",
+      "Description": "Número mínimo por carga de pasos de optimización consecutivos que una carga debe permanecer ON una vez arrancada (tiempo mínimo de marcha / protección contra ciclos cortos). Un entero por carga diferible. Ponlo a 0 (predeterminado) para desactivarlo en esa carga —desactivado por defecto, sin efecto—. 1 paso = optimization_time_step minutos (p. ej. 3 pasos a 30 min = 90 minutos mínimos de marcha). Pensado sobre todo para cargas treat_deferrable_load_as_semi_cont (bombas de calor, climatización, bombas) donde el binario ON/OFF está acoplado a la potencia nominal completa. En cargas de potencia continua la restricción mantiene el estado binario ON pero el nivel de potencia puede ser fraccionario. Se combina bien con set_deferrable_max_startups (restricciones independientes). Nota: cuando la ventana mínima ON no cabe dentro del final de la ventana de funcionamiento de la carga, el solucionador simplemente no arranca la carga en ese horizonte en lugar de forzar inviabilidad. Cada entrada es como máximo 5760. Con def_minimum_off_time, como máximo 5000000 términos en total, en una petición y al guardar: para cada carga, los pasos de una resolución x el menor de su tiempo mínimo y esos pasos (las restricciones crecen con ambos). El recuento va por el lado seguro: incluye todas las cargas salvo las de secuencia, también aquellas para las que el optimizador no añade restricciones de tiempo mínimo (una carga que no es semicontinua y no tiene potencia mínima ni penalización de arranque, y una carga de constante única, para la que el reintento relajado tras una resolución fallida las construye), y cuenta la ventana de cada paso como un tiempo mínimo entero donde el optimizador recorta las ventanas al final del horizonte, así que puede ser hasta el doble de los términos que tiene la resolución. Una petición que no da más términos de los que da la configuración guardada sobre su propia malla de previsión se juzga como la configuración guardada (aviso, y rechazo por encima de cuatro veces el límite); un horizonte naive-mpc-optim también se mide contra esa malla."
+    },
+    "def_minimum_off_time": {
+      "friendly_name": "Tiempo mínimo en OFF de las cargas diferibles",
+      "Description": "Número mínimo por carga de pasos de optimización consecutivos que una carga debe permanecer OFF una vez que se detiene (tiempo mínimo de parada / protección contra ciclos cortos). Un entero por carga diferible. Ponlo a 0 (predeterminado) para desactivarlo en esa carga —desactivado por defecto, sin efecto—. 1 paso = optimization_time_step minutos (p. ej. 3 pasos a 30 min = 90 minutos mínimos de parada). Pensado sobre todo para cargas treat_deferrable_load_as_semi_cont (bombas de calor, climatización, compresores) donde el ciclo rápido ON-OFF-ON causa desgaste o incumple límites del fabricante. Se combina bien con def_minimum_on_time y set_deferrable_max_startups (restricciones independientes). Nota: cuando la ventana mínima OFF no cabe en el horizonte restante, el solucionador simplemente aplaza el siguiente arranque; el problema sigue siendo Optimal. Excluye cargas de constante única y de secuencia (la misma puerta que def_minimum_on_time). Cada entrada es como máximo 5760. Con def_minimum_on_time, como máximo 5000000 términos en total, en una petición y al guardar: para cada carga, los pasos de una resolución x el menor de su tiempo mínimo y esos pasos (las restricciones crecen con ambos). El recuento va por el lado seguro: incluye todas las cargas salvo las de secuencia, también aquellas para las que el optimizador no añade restricciones de tiempo mínimo (una carga que no es semicontinua y no tiene potencia mínima ni penalización de arranque, y una carga de constante única, para la que el reintento relajado tras una resolución fallida las construye), y cuenta la ventana de cada paso como un tiempo mínimo entero donde el optimizador recorta las ventanas al final del horizonte, así que puede ser hasta el doble de los términos que tiene la resolución. Una petición que no da más términos de los que da la configuración guardada sobre su propia malla de previsión se juzga como la configuración guardada (aviso, y rechazo por encima de cuatro veces el límite); un horizonte naive-mpc-optim también se mide contra esa malla."
+    },
+    "start_timesteps_of_each_deferrable_load": {
+      "friendly_name": "Paso de inicio de la carga diferible",
+      "Description": "Paso a partir del cual cada carga diferible puede funcionar (si no quieres que use toda la ventana de optimización). Si indicas 0 (o un valor negativo), la carga diferible se optimiza desde el comienzo de toda la ventana del horizonte de predicción."
+    },
+    "end_timesteps_of_each_deferrable_load": {
+      "friendly_name": "Paso de fin de la carga diferible",
+      "Description": "Paso antes del cual debe funcionar cada carga diferible. La carga diferible no puede funcionar después del paso indicado. Si se da 0 (o un valor negativo), la carga diferible puede funcionar en toda la ventana de optimización)"
+    },
+    "publish_deferrable_load_states": {
+      "friendly_name": "Publicar estados de orden de las cargas diferibles",
+      "Description": "Cuando es true, EMHASS publica además un sensor de orden interpretable por carga diferible (sensor.p_deferrableN_state) cuyo estado es 'on', 'off' o 'variable' en el paso actual, con el plan completo optimizado on/off/variable como atributo 'schedule'. Así las automatizaciones pueden actuar sobre una orden clara en lugar de umbralizar ellas mismas la previsión de potencia. El valor predeterminado es false."
+    },
+    "set_use_battery": {
+      "friendly_name": "Activar la batería",
+      "Description": "Ponlo a True si hay que considerar un dispositivo de almacenamiento como una batería de iones de litio. El valor predeterminado es False"
+    },
+    "number_of_batteries": {
+      "friendly_name": "Número de baterías",
+      "Description": "Define el número de baterías físicas de la planta. El valor predeterminado es 1. Cuando es mayor que 1, cada parámetro de array por batería de abajo (capacidad, límites de potencia, eficiencias, SOC mín/máx/objetivo, coste de estrés, weight_battery_charge/discharge, umbral/coste de déficit/excedente de SOC) acepta un único escalar (repartido a cada batería) o una lista de exactamente este número de entradas. Véase docs/config.md para la semántica completa de reparto/anidación. Como máximo 100. Con set_use_battery, cada carga y cada batería en uso cuentan contra un presupuesto de 100000 en total: (cargas diferibles + baterías en uso) x los pasos de una resolución (prediction_horizon para naive-mpc-optim, si no delta_forecast_daily x 1440 / optimization_time_step), tanto en una petición como al guardar."
+    },
+    "set_use_battery_identification": {
+      "friendly_name": "Usar autoidentificación de la batería",
+      "Description": "Opcional, desactivado por defecto. Cuando está activo, EMHASS aprende la capacidad útil y la eficiencia de ida y vuelta de la batería a partir del historial de Home Assistant (potencia de batería con signo y estado de carga medido) en lugar de fiarse solo de los valores introducidos a mano. Requiere set_use_battery a true y los sensores sensor_power_battery y sensor_battery_state_of_charge. En v1 es solo orientativo: nunca cambia los valores de batería configurados que usa el optimizador. El valor predeterminado es false."
+    },
+    "battery_identification_trust_tier": {
+      "friendly_name": "Nivel de confianza de la identificación de batería",
+      "Description": "Controla qué hace la autoidentificación de batería con su estimación. 'observe' (predeterminado) escribe la estimación solo en un archivo JSON y en el registro. 'suggest' publica además dos sensores de solo lectura de Home Assistant (capacidad identificada y eficiencia de ida y vuelta) y registra una recomendación. Ningún nivel cambia los valores de batería configurados que usa el optimizador. El valor predeterminado es 'observe'."
+    },
+    "battery_identification_model_max_age": {
+      "friendly_name": "Edad máxima del modelo de identificación de batería",
+      "Description": "Edad máxima en horas antes de volver a ajustar la estimación de identificación de batería con historial reciente de Home Assistant. Si el resultado guardado es más antiguo que este valor, se produce una estimación nueva. Ponlo a 0 para forzar el reajuste en cada llamada. El valor predeterminado es 24 horas (1 día)."
+    },
+    "set_nocharge_from_grid": {
+      "friendly_name": "Prohibir cargar la batería desde la red",
+      "Description": "Ponlo a true si quieres prohibir cargar la batería desde la red. La batería solo se cargará con el excedente FV"
+    },
+    "set_nodischarge_to_grid": {
+      "friendly_name": "Prohibir descargar la batería a la red",
+      "Description": "Ponlo a true si quieres prohibir descargar potencia de la batería a la red."
+    },
+    "set_battery_first_priority": {
+      "friendly_name": "Vaciar la batería antes de importar de la red",
+      "Description": "Ponlo a true para preferir vaciar la energía almacenada en la batería antes de importar de la red, de modo que la batería se use antes de cualquier importación mientras siga por encima de su SOC mínimo. Útil en una tarifa plana (sin discriminación horaria). Es una penalización suave, no una restricción dura: importar con la batería cargada se penaliza mucho para que vaciar primero gane en una tarifa plana, pero el optimizador aún puede importar cuando es la única opción factible, así que no vuelve inviable el problema."
+    },
+    "set_battery_dynamic": {
+      "friendly_name": "Limitar dinámicamente la potencia de (des)carga de la batería",
+      "Description": "Aplica una condición de limitación dinámica a la potencia de la batería. Es una restricción adicional sobre la dinámica de potencia por unidad de tiempo (paso), que permite fijar un porcentaje de la potencia nominal completa de la batería como potencia máxima permitida de (des)carga."
+    },
+    "battery_dynamic_max": {
+      "friendly_name": "Porcentaje máximo de descarga de batería por hora",
+      "Description": "Acepta valores entre 0 y 1. Variación máxima positiva (para descarga) de potencia permitida (en porcentaje de la potencia máxima de la batería) por hora. El solucionador reduce este límite automáticamente según la duración del paso elegido."
+    },
+    "battery_dynamic_min": {
+      "friendly_name": "Porcentaje máximo de carga de batería por hora",
+      "Description": "Variación máxima negativa (para carga) de potencia permitida (en porcentaje de la potencia máxima de la batería) por hora. El solucionador reduce este límite automáticamente según la duración del paso elegido."
+    },
+    "weight_battery_discharge": {
+      "friendly_name": "Peso de coste de la descarga de batería",
+      "Description": "Peso adicional (moneda/kWh) aplicado en la función de coste al uso de la batería para descargar. Con number_of_batteries > 1, acepta un escalar (repartido) o una lista de una entrada por batería, cada una a su vez un escalar o una serie temporal; véase docs/config.md para las reglas de anidación."
+    },
+    "weight_battery_charge": {
+      "friendly_name": "Peso de coste de la carga de batería",
+      "Description": "Peso adicional (moneda/kWh) aplicado en la función de coste al uso de la batería para cargar. Con number_of_batteries > 1, acepta un escalar (repartido) o una lista de una entrada por batería, cada una a su vez un escalar o una serie temporal; véase docs/config.md para las reglas de anidación."
+    },
+    "battery_discharge_power_max": {
+      "friendly_name": "Potencia máxima de descarga de la batería",
+      "Description": "Potencia máxima de descarga, en vatios. Con number_of_batteries > 1, acepta un escalar (repartido a cada batería) o una lista de exactamente number_of_batteries entradas."
+    },
+    "battery_charge_power_max": {
+      "friendly_name": "Potencia máxima de carga de la batería",
+      "Description": "Potencia máxima de carga, en vatios. Con number_of_batteries > 1, acepta un escalar (repartido a cada batería) o una lista de exactamente number_of_batteries entradas."
+    },
+    "battery_self_discharge_power": {
+      "friendly_name": "Potencia de autodescarga de la batería",
+      "Description": "Potencia CC constante en el lado de la batería perdida por autodescarga, en vatios. El valor predeterminado es 0 (desactivado). El optimizador tiene en cuenta este drenaje en el estado de carga, deja de extraer cuando la energía almacenada llega a 0 Wh y recarga para respetar el estado de carga mínimo cuando puede. Con number_of_batteries > 1, acepta un escalar (repartido a cada batería) o una lista de exactamente number_of_batteries entradas."
+    },
+    "battery_charge_power_derating": {
+      "friendly_name": "Reducción de potencia de carga",
+      "Description": "Tabla opcional que describe cómo el BMS reduce su límite de carga a medida que se llena la batería, para que el optimizador deje de planificar una carga que la batería no puede entregar. Cada fila es [soc_threshold, power_max], ambos como porcentaje/100, en orden creciente de estado de carga: por encima de soc_threshold la potencia de carga se limita a esa fracción de la potencia máxima de carga. [[0.5, 0.84], [0.7, 0.42], [0.9, 0.23]] significa 84 % del máximo por encima del 50 % de estado de carga, 42 % por encima del 70 % y 23 % por encima del 90 %; por debajo del primer umbral se aplica el máximo plano. Vacío (el predeterminado) mantiene el único máximo plano. Con number_of_batteries > 1, acepta una tabla compartida o una lista de exactamente number_of_batteries tablas. Un valor inutilizable se ignora, con un error en el registro."
+    },
+    "battery_discharge_efficiency": {
+      "friendly_name": "Eficiencia de descarga de la batería",
+      "Description": "Eficiencia de descarga. (porcentaje/100). Con number_of_batteries > 1, acepta un escalar (repartido a cada batería) o una lista de exactamente number_of_batteries entradas."
+    },
+    "battery_charge_efficiency": {
+      "friendly_name": "Eficiencia de carga de la batería",
+      "Description": "Eficiencia de carga. (porcentaje/100). Con number_of_batteries > 1, acepta un escalar entre 0 y 1 (repartido a cada batería) o una lista de exactamente number_of_batteries entradas."
+    },
+    "battery_nominal_energy_capacity": {
+      "friendly_name": "Capacidad total de la batería",
+      "Description": "Capacidad total del banco de baterías, en Wh. Con number_of_batteries > 1, acepta un escalar entre 0 y 1 (repartido a cada batería) o una lista de exactamente number_of_batteries entradas."
+    },
+    "battery_minimum_state_of_charge": {
+      "friendly_name": "Porcentaje mínimo de carga de la batería",
+      "Description": "Acepta valores entre 0 y 1. Estado de carga mínimo permitido de la batería. (porcentaje/100). Con number_of_batteries > 1, acepta un escalar (repartido a cada batería) o una lista de exactamente number_of_batteries entradas."
+    },
+    "battery_maximum_state_of_charge": {
+      "friendly_name": "Porcentaje máximo de carga de la batería",
+      "Description": "Acepta valores entre 0 y 1. Estado de carga máximo permitido de la batería. (porcentaje/100). Con number_of_batteries > 1, acepta un escalar (repartido a cada batería) o una lista de exactamente number_of_batteries entradas."
+    },
+    "battery_target_state_of_charge": {
+      "friendly_name": "Porcentaje deseado de la batería tras la optimización",
+      "Description": "Acepta valores entre 0 y 1. Estado de carga deseado de la batería al final de cada ciclo de optimización. (porcentaje/100). Con number_of_batteries > 1, acepta un escalar (repartido a cada batería) o una lista de exactamente number_of_batteries entradas; también es el objetivo de reserva por batería usado por la cadena de tiempo de ejecución soc_init/soc_final."
+    },
+    "battery_stress_cost": {
+      "friendly_name": "Coste de estrés de la batería",
+      "Description": "Coste virtual (moneda/kWh) aplicado a la potencia nominal de la batería para penalizar cargas altas. Ahora se implementa como una curva cuadrática (Coste ∝ Potencia²), que incentiva un funcionamiento «bajo y lento» para reducir el estrés térmico y suavizar los flujos de potencia. Con number_of_batteries > 1, acepta un escalar (repartido a cada batería) o una lista de exactamente number_of_batteries entradas."
+    },
+    "battery_stress_segments": {
+      "friendly_name": "Segmentos de estrés de la batería",
+      "Description": "Número de segmentos lineales usados para aproximar la curva de coste de estrés. Valores más altos aumentan la precisión pero pueden alargar un poco el cálculo. Un número entero de 1 a 100."
+    },
+    "battery_soc_deficit_threshold": {
+      "friendly_name": "Umbral de déficit de SOC de la batería",
+      "Description": "Umbral de SOC por debajo del cual se aplican penalizaciones de déficit. Por ejemplo, 0,20 para un SOC del 20 %. Las penalizaciones se aplican por cada hora y cada kWh en que el SOC está por debajo de este valor. Con number_of_batteries > 1, acepta un escalar (repartido a cada batería) o una lista de exactamente number_of_batteries entradas."
+    },
+    "battery_soc_deficit_cost": {
+      "friendly_name": "Coste de déficit de SOC de la batería",
+      "Description": "Coste virtual (moneda/kWh/h) aplicado por cada kWh de déficit de SOC por hora. Penaliza los periodos en que el SOC de la batería cae por debajo del umbral de déficit. Con number_of_batteries > 1, acepta un escalar (repartido a cada batería) o una lista de exactamente number_of_batteries entradas."
+    },
+    "battery_soc_surplus_threshold": {
+      "friendly_name": "Umbral de excedente de SOC de la batería",
+      "Description": "Umbral de SOC por encima del cual se aplican penalizaciones de excedente. Por ejemplo, 0,90 para un SOC del 90 %. Las penalizaciones se aplican por cada hora y cada kWh en que el SOC está por encima de este valor. Úsalo junto con battery_soc_surplus_cost para desaconsejar una permanencia larga cerca de la carga completa. Con number_of_batteries > 1, acepta un escalar (repartido a cada batería) o una lista de exactamente number_of_batteries entradas."
+    },
+    "battery_soc_surplus_cost": {
+      "friendly_name": "Coste de excedente de SOC de la batería",
+      "Description": "Coste virtual (moneda/kWh/h) aplicado por cada kWh de SOC por encima del umbral de excedente por hora. Penaliza los periodos en que el SOC de la batería permanece por encima del umbral de excedente, retrasando la carga hacia los picos solares esperados y reduciendo el tiempo cerca de la carga completa (longevidad de la batería). El valor predeterminado es 0,0 (desactivado). Con number_of_batteries > 1, acepta un escalar (repartido a cada batería) o una lista de exactamente number_of_batteries entradas."
+    },
+    "battery_soc_final_reward_factor": {
+      "friendly_name": "Factor de recompensa del SOC final de la batería",
+      "Description": "Si no es cero, se da una recompensa por cada kWh en la batería al final de la ventana de optimización que supere el soc_final indicado, igual al load_cost al final de la ventana multiplicado por este factor. Si este parámetro se deja a cero, no alcanzar el SOC final se penaliza igual en ambos sentidos."
+    },
+    "ignore_pv_feedback_during_curtailment": {
+      "friendly_name": "Ignorar la realimentación FV durante el recorte",
+      "Description": "Cuando es true, impide que la previsión FV se actualice con datos FV reales, evitando un comportamiento de ida y vuelta durante las operaciones de recorte"
+    }
+  },
+  "runtime": {
+    "first_time_step_effective_time": {
+      "friendly_name": "Instante efectivo del primer paso",
+      "Description": "Instante ISO 8601 opcional con zona horaria, estrictamente dentro del primer paso nativo activo, no anterior al reloj de la petición. Solo para naive-mpc-optim. Acorta el primer paso sin mover la malla de previsión. Véase passing_data.md para combinaciones admitidas y responsabilidades del llamador."
+    },
+    "first_time_step_elapsed_import": {
+      "friendly_name": "Importación transcurrida del primer paso",
+      "Description": "Potencia media no negativa de importación de red (W) desde el inicio del primer paso nativo hasta el instante efectivo, incluida cualquier proyección anterior a la actuación. Obligatorio con cargos de capacidad positivos al acortar el primer paso. No es una muestra histórica nativa completada. Véase passing_data.md."
+    },
+    "prediction_horizon": {
+      "friendly_name": "Horizonte de predicción",
+      "Description": "Número de pasos que mira hacia delante la optimización naive-MPC. El valor predeterminado es 10. Un número entero de 2 a 5760. Solo lo usa la acción naive-mpc-optim, que necesita al menos 5 para planificar. Véase passing_data.md / study_cases/mpc.md."
+    },
+    "soc_init": {
+      "friendly_name": "Estado de carga inicial de la batería",
+      "Description": "Estado de carga de la batería al inicio del horizonte, como fracción en [0,1] (NO porcentaje). Si se omite, el valor predeterminado es battery_target_state_of_charge. Si se pasa fuera de [battery_minimum_state_of_charge, battery_maximum_state_of_charge] se registra un aviso y se conserva el SOC real para recuperar la optimización. Solo lo usa naive-mpc-optim. Véase passing_data.md."
+    },
+    "soc_final": {
+      "friendly_name": "Estado de carga final de la batería",
+      "Description": "Estado de carga objetivo de la batería al final del horizonte, como fracción en [0,1] (NO porcentaje). Si se omite, el valor predeterminado es battery_target_state_of_charge; se recorta a [battery_minimum_state_of_charge, battery_maximum_state_of_charge] si está fuera de rango. Independiente de soc_init. Solo lo usa naive-mpc-optim. Véase passing_data.md."
+    },
+    "soc_target": {
+      "friendly_name": "Objetivo intermedio de estado de carga de la batería",
+      "Description": "Estado de carga mínimo opcional de la batería, como fracción en [0,1] (NO porcentaje), que debe alcanzarse en soc_target_timestep, tras lo cual la batería puede volver a descargarse. Si se omite, no hay objetivo intermedio (None) y el comportamiento no cambia. Se recorta a [battery_minimum_state_of_charge, battery_maximum_state_of_charge] si está fuera de rango. Un objetivo inalcanzable en su paso vuelve inviable el problema. Solo lo usa naive-mpc-optim. Véase la incidencia #553 y passing_data.md."
+    },
+    "soc_target_timestep": {
+      "friendly_name": "Paso del objetivo intermedio de SOC",
+      "Description": "Paso del horizonte, con base 0, en el que debe cumplirse soc_target. Si se da soc_target y se omite esto, el valor predeterminado es el último paso; se recorta a [0, prediction_horizon-1]. Se ignora cuando soc_target no está definido. Solo lo usa naive-mpc-optim. Véase la incidencia #553 y passing_data.md."
+    },
+    "battery_availability": {
+      "friendly_name": "Disponibilidad de la batería (VE / V2G)",
+      "Description": "Opcional, una entrada por batería: null (siempre disponible), un número o una lista con un valor por paso. Cada valor es una fracción en [0,1] (NO porcentaje) que escala los límites de potencia de carga y descarga de la batería; 0 = no conectada, y entonces su SOC queda congelado. Un soc_target sin paso se aplica en el último paso disponible de la batería (la salida). Si se omite, siempre disponible, así que el comportamiento no cambia. Solo lo usa naive-mpc-optim. Véase passing_data.md."
+    },
+    "battery_discharge_energy_max": {
+      "friendly_name": "Presupuesto de energía de descarga de la batería (VE / V2G)",
+      "Description": "Opcional, una entrada por batería: la energía máxima (Wh, lado batería) que la batería puede entregar en el horizonte, o null para no limitar, p. ej. un presupuesto de garantía V2G. Aplica a una ejecución: pasa el presupuesto que aún queda en cada llamada. Debe ser >= 0. Solo lo usa naive-mpc-optim. Véase passing_data.md."
+    },
+    "battery_discharge_availability": {
+      "friendly_name": "Disponibilidad de descarga de la batería",
+      "Description": "Opcional, una entrada por batería: null (sin tope), un número o una lista con un valor por paso. Cada valor es una fracción en [0,1] (NO porcentaje) que escala solo el límite de potencia de descarga de la batería; 0 = la batería no puede descargar en ese paso, mientras que la carga sigue permitida. Misma forma y validación que battery_availability, y se multiplica con ella. Si se omite, no hay tope, así que el comportamiento no cambia. Solo lo usa naive-mpc-optim. Véase passing_data.md."
+    },
+    "soc_floor": {
+      "friendly_name": "Suelo de estado de carga de la batería por paso",
+      "Description": "Estado de carga mínimo opcional de la batería en cada paso, como fracción en [0,1] (NO porcentaje), mantenido a lo largo de cada paso (su inicio y su final). Una entrada por batería: null (sin suelo) o una lista con un valor por paso; con una batería, una lista plana es su serie. null o un valor igual o inferior a battery_minimum_state_of_charge significa sin suelo en ese paso; un valor por encima de battery_maximum_state_of_charge se baja a él; una lista más corta que el horizonte significa sin suelo después. El suelo es suave: se mantiene siempre que la batería pueda, y un plan que no pueda aún se hace, con un aviso registrado. Una ejecución que empieza bajo el suelo conserva ese déficit en lugar de recargar: la batería se mantiene en soc_init (sin descarga) y una subida posterior se construye con su propio aumento. Un suelo fuera de alcance se baja a lo que la batería puede alcanzar para entonces (aviso registrado). Si se omite, no hay suelo, así que el comportamiento no cambia. Solo lo usa naive-mpc-optim. Véase passing_data.md."
+    },
+    "def_availability": {
+      "friendly_name": "Disponibilidad de la carga diferible",
+      "Description": "Opcional, una entrada por carga diferible: null (siempre disponible), un número o una lista con un valor por paso. Cada valor es una fracción en [0,1] (NO porcentaje) que escala el techo de potencia nominal de la carga en ese paso; 0 = la carga no debe funcionar, aunque otra cosa la forzara a encenderse (def_current_state, def_current_power, tiempo mínimo en ON). Una carga semicontinua funciona a su nivel ON o no funciona, así que para ella cualquier valor por debajo de 1 bloquea el paso. Misma forma y validación que battery_availability. Si se omite, siempre disponible, así que el comportamiento no cambia. Solo lo usa naive-mpc-optim. Véase passing_data.md."
+    },
+    "current_period_peak": {
+      "friendly_name": "Pico de importación de red del periodo de facturación actual",
+      "Description": "Pico opcional de importación de red ya incurrido durante el periodo de facturación actual, en vatios, usado para fijar un suelo al cargo de demanda/capacidad de modo que la optimización no persiga un pico nuevo por debajo de uno ya consolidado en este periodo. Solo merece la pena recortar la importación por encima de este valor. Solo tiene efecto cuando capacity_cost_per_kw > 0; se ignora en caso contrario. Si se omite, no hay suelo (None -> 0,0) y el comportamiento no cambia. Un valor negativo, no finito (NaN/inf) o no numérico se ignora con un aviso. Lo usan naive-mpc-optim y dayahead-optim. Con capacity_charge_interval_timesteps=1 usa el paso de importación positiva elegible más alto; con N>1 current_period_peak debe expresarse en la misma base de medida que el epígrafo: el promedio más alto de intervalo de medida tarifario ya completado y elegible. El intervalo ahora abierto lo representa capacity_charge_current_interval_history (solo naive-mpc-optim), no current_period_peak. Cuando capacity_cost_per_kw es una lista de K tarifas (incidencia #540 Parte B) esto debe ser una lista de exactamente K entradas (un titular por componente, validadas de forma independiente) en lugar de un único valor; un valor que no es lista o de longitud incorrecta se ignora para todos los componentes con un aviso, nunca se aplica en parte. Véase la incidencia #623 y passing_data.md."
+    },
+    "capacity_charge_window": {
+      "friendly_name": "Máscara de ventana de demanda del cargo por capacidad",
+      "Description": "Máscara opcional por paso que restringe el cargo de demanda/capacidad a la ventana de demanda de una tarifa: una lista de pesos en [0, 1] de longitud prediction_horizon, alineada como load_cost_forecast. Con N=1 la máscara se aplica por paso nativo (el epígrafo peak_import solo valora los pasos donde la máscara no es cero); con N>1 el valor de la máscara en el extremo de cada intervalo tarifario completado determina la elegibilidad/peso de ese intervalo, así que los límites de la ventana de demanda deben alinearse con los del intervalo de medida. El llamador es dueño del calendario de días laborables / festivos / temporada; EMHASS no interpreta la tarifa. Solo tiene efecto cuando capacity_cost_per_kw > 0; se ignora en caso contrario. Si no está definido (None -> todos los pasos valorados), el comportamiento es idéntico a no tener esta clave. Una máscara no válida (no numérica, NaN/inf, más corta que el horizonte) se ignora con un aviso; una máscara más larga se recorta; los valores fuera de [0, 1] se recortan. Cuando capacity_cost_per_kw es una lista de K tarifas (incidencia #540 Parte B) esto debe ser una lista de exactamente K máscaras independientes de longitud prediction_horizon (una por componente, nunca compartidas ni reutilizadas entre componentes) en lugar de una sola máscara; un valor exterior que no es lista o de longitud incorrecta se ignora para todos los componentes con un aviso. Solo lo usa naive-mpc-optim. Véase las incidencias #540 / #623 y passing_data.md."
+    },
+    "capacity_charge_consideration": {
+      "friendly_name": "Peso de consideración MPC del cargo por capacidad",
+      "Description": "Peso opcional de consideración de capacidad MPC por paso, SEPARADO de capacity_charge_window: una lista de pesos en [0, 1] de longitud prediction_horizon, alineada como capacity_charge_window. capacity_charge_window dice dónde permite la tarifa fijar un pico facturado (elegibilidad); capacity_charge_consideration dice si un paso/intervalo prospectivo, por lo demás elegible por tarifa, participa en el pico de capacidad prospectivo de ESTA resolución. Solo puede estrechar lo que capacity_charge_window ya permite, nunca ampliarlo, y nunca escala ni borra current_period_peak (historial de facturación realizado). Un paso excluido sigue siendo elegible por tarifa y solo queda sin valorar en capacidad en esta resolución: quitar su contribución de capacidad también lo hace comparativamente atractivo para importar/cargar, así que el término interno de pico de capacidad puede seguir bajo o en 0 mientras el plan aún programa una importación sustancial allí. El uso habitual es 0/1 (considerado o no); no es un descuento de facturación fraccionario ni una probabilidad. Con N=1 el peso se aplica por paso nativo; con N>1 el peso en el extremo de cada intervalo tarifario completado determina la consideración de ese intervalo, así que los límites de consideración deben alinearse con los del intervalo de medida. Solo tiene efecto cuando capacity_cost_per_kw > 0; se ignora en caso contrario. Si no está definido (None -> se considera cada paso/intervalo elegible por tarifa), el comportamiento es idéntico a no tener esta clave. Un vector no válido (no numérico, NaN/inf, más corto que el horizonte) se ignora con un aviso; un vector más largo se recorta; los valores fuera de [0, 1] se recortan. Cuando capacity_cost_per_kw es una lista de K tarifas (incidencia #540 Parte B) esto debe ser una lista de exactamente K vectores de peso independientes de longitud prediction_horizon (uno por componente) en lugar de un único vector; un valor exterior que no es lista o de longitud incorrecta se ignora para todos los componentes con un aviso. Solo lo usa naive-mpc-optim. Véase la incidencia #540 y passing_data.md."
+    },
+    "capacity_charge_current_interval_history": {
+      "friendly_name": "Historial de importación realizado del intervalo tarifario abierto",
+      "Description": "Potencia media opcional de importación positiva de red, en vatios, de los pasos nativos ya transcurridos en el intervalo tarifario ahora abierto, del más antiguo al más reciente. Una longitud 0..capacity_charge_interval_timesteps-1 codifica la fase del intervalo. Solo lo usa naive-mpc-optim cuando capacity_cost_per_kw > 0 y N>1; un historial no válido se ignora con un aviso y se trata como vacío. Cuando capacity_cost_per_kw es una lista de K tarifas (incidencia #540 Parte B) esto debe ser una lista de exactamente K historiales independientes (uno por componente, cada uno contra el capacity_charge_interval_timesteps propio de ese componente) en lugar de un único historial; un valor exterior que no es lista o de longitud incorrecta se ignora para todos los componentes con un aviso."
+    },
+    "operating_timesteps_of_each_deferrable_load": {
+      "friendly_name": "Pasos de funcionamiento de cada carga diferible",
+      "Description": "Número total por carga diferible de pasos de funcionamiento en el horizonte (la alternativa basada en pasos a operating_hours_of_each_deferrable_load, preferible en pasos de menos de una hora). Un entero por carga diferible. Solo lo usa naive-mpc-optim. Véase passing_data.md."
+    },
+    "alpha": {
+      "friendly_name": "Alfa (peso de la previsión)",
+      "Description": "Peso aplicado al término de previsión al mezclar carga prevista y medida en el modelo now/current. El valor predeterminado es 0,5. Se usa junto con beta. Véase forecasts.md."
+    },
+    "beta": {
+      "friendly_name": "Beta (peso de lo medido)",
+      "Description": "Peso aplicado al término medido/de persistencia al mezclar carga prevista y medida en el modelo now/current. El valor predeterminado es 0,5. Complemento de alpha. Véase forecasts.md."
+    },
+    "weather_forecast_cache": {
+      "friendly_name": "Caché de previsión meteorológica (escritura)",
+      "Description": "Si es true, guarda la previsión meteorológica/FV calculada en un archivo de caché para reutilizarla después (p. ej. Solcast), de modo que las llamadas siguientes eviten volver a consultar la API de previsión. El valor predeterminado es false. Véase forecasts.md."
+    },
+    "weather_forecast_cache_only": {
+      "friendly_name": "Solo caché de previsión meteorológica",
+      "Description": "Si es true, usa solo datos de previsión meteorológica/FV en caché y lanza un error si falta la caché (evita llamadas accidentales a la API). El valor predeterminado es false. Véase forecasts.md."
+    },
+    "def_current_state": {
+      "friendly_name": "Estado actual de la carga diferible",
+      "Description": "Lista booleana por carga diferible que indica si cada carga está funcionando ahora en t0, para que el optimizador no penalice un arranque de una carga que ya está encendida. Un booleano por carga diferible. Véase passing_data.md."
+    },
+    "def_current_on_timesteps": {
+      "friendly_name": "Pasos ON ya transcurridos de la carga diferible",
+      "Description": "Lista de enteros por carga: cuántos pasos de optimización consecutivos lleva ya ON cada carga al inicio de este horizonte. Se usa junto con minimum_on_time_of_each_deferrable_load (def_minimum_on_time) para forzar el tiempo ON restante de una ventana mínima ON en curso. Ejemplo: si N=3 y la carga lleva 2 pasos encendida, remaining=1 paso se fuerza ON desde t=0. Solo tiene sentido cuando def_current_state[k]=true y minimum_on_time_of_each_deferrable_load[k]>0. Si falta, no se fuerza la marcha inicial (NO se asume cero). Relacionado con la incidencia #605 (seguimiento de ventana móvil). Un entero no negativo por carga diferible."
+    },
+    "def_current_off_timesteps": {
+      "friendly_name": "Pasos OFF ya transcurridos de la carga diferible",
+      "Description": "Lista de enteros por carga: cuántos pasos de optimización consecutivos lleva ya OFF cada carga al inicio de este horizonte. Se usa junto con def_minimum_off_time para imponer el tiempo OFF restante de una ventana mínima OFF en curso. Ejemplo: si N=3 y la carga lleva 1 paso apagada, remaining=2 pasos se fuerzan OFF desde t=0. Solo tiene sentido cuando def_current_state[k]=false y def_minimum_off_time[k]>0. Si falta, no se fuerza la parada inicial (NO se asume cero). Un entero no negativo por carga diferible."
+    },
+    "def_current_power": {
+      "friendly_name": "Potencia actual de las cargas diferibles",
+      "Description": "Potencia real por carga (vatios) que cada carga diferible está consumiendo ahora, al inicio del horizonte de optimización. Cuando es mayor que 0, el optimizador fija P_deferrable[k] en el primer paso a este valor, fuerza la carga ON en ese paso y suprime la penalización de arranque fantasma. Un float no negativo por carga diferible, en el mismo orden que nominal_power_of_deferrable_loads; el valor predeterminado null (clave ausente) no tiene efecto, así que se conserva el comportamiento actual. Es una entrada de tiempo de ejecución aparte, no una extensión de def_current_state, para que la decisión binaria on/off siga siendo estricta y unos vatios fraccionarios no puedan debilitarla. En cargas treat_deferrable_load_as_semi_cont la potencia es nominal cuando están encendidas, así que los vatios suministrados actúan solo como señal on/off (la carga se fuerza ON en t=0, a potencia nominal o, cuando queda menos de un paso de energía, a la potencia media del paso resto fraccionario; se omite el anclaje del valor). En cargas con minimum_power_of_deferrable_loads > 0 el valor suministrado debe ser >= el mínimo configurado, y en todas las cargas debe ser <= nominal_power_of_deferrable_loads; valores fuera de esos límites vuelven inviable la resolución (el valor nunca se recorta en silencio). Las cargas de constante única, de secuencia (potencia nominal en lista) y térmicas ignoran esta entrada; usa def_current_state para una carga de constante única que ya está funcionando. Se puede anular en cada ciclo de optimización sin reconstruir la caché. Relacionado con la incidencia #605."
+    },
+    "def_current_operating_timesteps": {
+      "friendly_name": "Pasos de funcionamiento ya completados de las cargas diferibles",
+      "Description": "Lista de enteros por carga: cuántos pasos de funcionamiento ha completado ya hoy cada carga diferible de marcha obligatoria al inicio de este horizonte de optimización. El optimizador programa solo el RESTO: required_timesteps y target_energy se decrementan cada uno por la cantidad transcurrida, recortados a 0. Aplica tanto a cargas de marcha obligatoria estándar como single_constant. El valor predeterminado null (clave ausente) no tiene efecto —el plan actual no cambia—. Ejemplo: si una carga requiere 6 pasos en total y ya ha funcionado 2, solo quedan 4 para esta resolución. Un entero no negativo por carga diferible, en el mismo orden que nominal_power_of_deferrable_loads. El contador cuenta pasos enteros, no energía: un paso resto fraccionario de una carga semicontinua cuenta como un paso, así que si el requisito puede cambiar después de haber funcionado, calcula las horas restantes a partir de la energía realmente entregada (nuevo total menos energía entregada dividida por la potencia nominal) y deja este contador a 0 para esa carga; si no, los pasos entregados se cuentan dos veces. No envíes también operating_timesteps_of_each_deferrable_load en esa petición: anula las horas de todas las cargas, así que se ignorarían las horas restantes y se volvería a programar el requisito completo de pasos. Las etiquetas de estado no son una medida de energía entregada. El límite de reinicio diario es responsabilidad del llamador (EMHASS no sigue el cambio de día del reloj). Se puede anular en cada ciclo de optimización sin reconstruir la caché. Relacionado con la incidencia #983."
+    },
+    "def_load_config": {
+      "friendly_name": "Configuración especial de la carga diferible",
+      "Description": "Configuración especial por carga diferible que lleva los modelos thermal_config / thermal_battery. Esquema anidado profundo y en evolución; no se detalla aquí. Véase la documentación enlazada para la estructura completa."
+    },
+    "shared_thermal_tanks": {
+      "friendly_name": "Acumuladores térmicos compartidos",
+      "Description": "Lista de tiempo de ejecución de acumuladores térmicos compartidos (almacenamiento de varias fuentes): la alternativa plana manual a heat_topology (incidencia #539). Cada objeto de acumulador lleva id, load_ids, volume, start_temperature, min/max_temperatures y campos de demanda —el mismo esquema que emite el compilador de heat_topology—; cada carga en load_ids necesita una entrada def_load_config con un bloque thermal_source (efficiency, supply_temperature o heating_curve). Se ignora con un aviso si no es una lista de objetos. Cuando también está definido heat_topology, la topología compilada sustituye esta lista (salvo que extend_deferrable_loads sea true, que la conserva y añade los acumuladores de la topología)."
+    },
+    "shared_tank_start_temperatures": {
+      "friendly_name": "Temperaturas iniciales de los acumuladores compartidos",
+      "Description": "Anulación de temperatura inicial por acumulador, indexada por id de acumulador, p. ej. {\"dhw\": 48.5}. Se aplica después de compilar heat_topology, así que parchea tanto acumuladores manuales como compilados —el análogo por ejecución de soc_init / heater_start_temperatures para bucles MPC que leen un sensor de acumulador en vivo—. Los ids de acumulador desconocidos y los valores no numéricos se ignoran con un aviso."
+    },
+    "shared_tank_prior_heat": {
+      "friendly_name": "Calor previo de los acumuladores compartidos",
+      "Description": "Calor por acumulador ya producido pero aún no llegado por thermal_inertia, indexado por id de acumulador: kWh térmicos de cada uno de los últimos L pasos, del más antiguo al más reciente, p. ej. {\"house\": [0.8, 1.4]}. Condición inicial del retardo bajo MPC rodante. Si falta, se conserva el arranque en frío. Una entrada mal formada se ignora con un aviso."
+    }
+  },
+  "plots": {
+    "results_title": "Resultados de la optimización de EMHASS",
+    "results_plots": "Gráficos del último plan",
+    "results_table": "Tabla del último plan",
+    "results_summary": "Resumen del último plan",
+    "analytics_title": "Cómo leer el análisis avanzado",
+    "analytics_balance_title": "Anillos de balance energético (kWh):",
+    "analytics_balance_body": "Compara de dónde ha salido la energía (producción FV, importación de red, descarga de batería) con dónde se ha consumido o guardado (consumo base de casa, cada carga diferible, carga de batería, exportación a red) a lo largo del horizonte.",
+    "analytics_hist_title": "Histogramas de potencia:",
+    "analytics_hist_body": "Muestran con qué frecuencia cada equipo trabaja a cada nivel de vatios. Sirven para distinguir el consumo de fondo de los picos de los aparatos.",
+    "analytics_heatmap_title": "Mapa de calor de potencias:",
+    "analytics_heatmap_body": "Muestra la intensidad de cada flujo a lo largo del tiempo (rojo/positivo = aporte, importación o descarga; azul/negativo = exportación o carga de batería).",
+    "analytics_load_title": "Acierto de la previsión de carga:",
+    "analytics_load_body": "Compara la carga base prevista con la mediana diaria histórica y su banda intercuartílica, e indica MAE, RMSE, MAPE y R² respecto a esa referencia.",
+    "power_schedule": "Potencias del sistema según el plan",
+    "soc_schedule": "Estado de carga de la batería según el plan",
+    "thermal_schedule": "Temperatura de las cargas térmicas",
+    "cost_schedule": "Costes del sistema según el plan",
+    "energy_balance": "Balance energético y reparto (kWh)",
+    "supply_mix": "Origen de la energía (kWh)",
+    "allocation_mix": "Destino de la energía (kWh)",
+    "histograms": "Histogramas de distribución de potencia",
+    "heatmap": "Mapa de calor de potencias del sistema",
+    "load_effectiveness": "Acierto de la previsión de carga",
+    "pv_load_overview": "Previsión de FV y de carga",
+    "pv_load_quantiles": "Previsión FV y de carga con cuantiles de incertidumbre ({detail})",
+    "battery_sources": "Origen de la carga y destino de la descarga de la batería (estimado)",
+    "fed_prices": "Precios duales y sombra del coordinador federado",
+    "fed_nodes": "Flujos de potencia de subcontadores y nodos federados",
+    "fed_shares": "Reparto de coste o valor por dispositivo federado{detail}",
+    "stage_times": "Tiempos de cada etapa{detail}",
+    "calib_errors": "Error de previsión por método (MAE y RMSE)",
+    "calib_actual": "Calibración de la previsión de carga: real frente a cada método",
+    "calib_title": "Calibración de la previsión de carga",
+    "calib_window": "Consumo real frente a los métodos de previsión en la ventana de validación ({start} a {end})",
+    "calib_metrics": "Métricas de acierto por método y partición (entrenamiento / prueba / validación)",
+    "calib_caveats": "El método typical se calcula con la ventana de historial recuperada, no con el perfil típico a largo plazo que se usa en producción, y necesita historial previo del mismo mes y del mismo día de la semana, así que en una ventana corta puede cubrir menos días que los otros métodos (compara las columnas n). La puntuación de habilidad compara cada método con naive en los días que ambos cubren. La columna de entrenamiento es dentro de muestra para mlforecaster y no aplica (no hay ajuste) para naive y typical. Mlforecaster se ajusta de nuevo con una base LinearRegression.",
+    "thermal_trajectory": "Temperatura interior prevista frente a la real",
+    "thermal_lag_sweep": "Barrido del retardo de inercia térmica (0 a 4 pasos)",
+    "thermal_step": "Cambio de temperatura interior en cada paso (real frente al modelo ajustado)",
+    "axis_timestamp": "Hora",
+    "axis_power": "Potencia (W)",
+    "axis_system_powers": "Potencias del sistema (W)",
+    "axis_soc": "Carga de la batería (%)",
+    "axis_temperature_html": "Temperatura (°C)",
+    "axis_temperature": "Temperatura (°C)",
+    "axis_costs": "Costes del sistema (moneda)",
+    "axis_timestep_count": "Número de pasos",
+    "axis_channel": "Canal",
+    "axis_load_power": "Potencia de carga (W)",
+    "axis_battery_power": "Potencia de batería (+ carga / − descarga, W)",
+    "axis_shadow_price": "Precio sombra (moneda/kWh)",
+    "axis_device": "Dispositivo / grupo",
+    "axis_share": "Coste o parte asignada",
+    "axis_node_power": "Potencia del nodo (W)",
+    "axis_duration": "Duración (segundos)",
+    "axis_stage": "Etapa",
+    "axis_load_method": "Método de previsión de carga",
+    "axis_error": "Error (W)",
+    "axis_thermal_lag": "Retardo de inercia térmica",
+    "axis_heater_power": "Potencia del calefactor (W)",
+    "axis_heating_rate": "Ritmo de calentamiento ajustado (°C/h)",
+    "axis_rmse": "RMSE de la trayectoria (°C)",
+    "axis_delta_t": "Salto de temperatura por paso (°C)",
+    "pv_p90": "FV P90 (optimista)",
+    "pv_p50": "FV P50 (mediana)",
+    "pv_p10": "FV P10 (conservadora)",
+    "pv_forecast_used": "Previsión FV usada (P_PV)",
+    "pv_forecast": "Previsión FV (P_PV)",
+    "load_forecast": "Previsión de carga base (P_Load)",
+    "supply": "Origen",
+    "allocation": "Destino",
+    "pv_generation": "Producción FV",
+    "pv_curtailment": "Recorte FV",
+    "grid_import": "Importación de red",
+    "grid_export": "Exportación a red",
+    "battery_discharge": "Descarga de batería",
+    "battery_charge": "Carga de batería",
+    "base_home_load": "Consumo base de casa",
+    "conversion_loss": "Pérdidas del inversor / conversión",
+    "deferrable_load": "Carga diferible {n}",
+    "iqr_75": "Rango intercuartílico histórico (75 %)",
+    "iqr_25": "Rango intercuartílico histórico (25 %)",
+    "diurnal_median": "Mediana diaria histórica",
+    "rolling_mean": "Media móvil",
+    "forecast_pload": "Previsión de P_Load ({method})",
+    "charged_pv": "Cargada con el excedente FV ({kwh} kWh)",
+    "charged_grid": "Cargada desde la red ({kwh} kWh)",
+    "charged_other": "Cargada desde otro origen / bus CC ({kwh} kWh)",
+    "discharged_loads": "Descargada hacia el consumo de casa ({kwh} kWh)",
+    "discharged_grid": "Descargada hacia la red (est., {kwh} kWh)",
+    "test_mae": "MAE de prueba (W)",
+    "val_mae": "MAE de validación (W)",
+    "test_rmse": "RMSE de prueba (W)",
+    "val_rmse": "RMSE de validación (W)",
+    "temp_in": "Temperatura interior real (T_in)",
+    "temp_set": "Consigna / temperatura del plan (T_set)",
+    "temp_out": "Temperatura exterior (T_out)",
+    "heater_power": "Potencia del calefactor (P_def, W)",
+    "fitted_heating_rate": "Ritmo de calentamiento ajustado (°C/h)",
+    "actual_step": "Salto real de temperatura (°C)",
+    "tuned_step": "Salto de temperatura del modelo ajustado (°C)",
+    "table_variable": "Variable",
+    "table_value": "Valor",
+    "heatmap_hover": "Hora: %{customdata}<br>Canal: %{y}<br>Potencia: %{z:.1f} W<extra></extra>",
+    "badge_pv_method": "Método de previsión FV: ",
+    "badge_pv_bias": "Sesgo de la previsión FV: ",
+    "badge_pv_bias_p10": "Sesgo de la previsión FV (P10/P50): ",
+    "badge_load_method": "Método de previsión de carga: ",
+    "badge_objective": "Objetivo: ",
+    "axis_time": "Tiempo",
+    "load_subtitle": "Método: {method} | Media: {mean} W | Pico: {peak} W",
+    "load_subtitle_baseline": "Método: {method} | Frente a la mediana diaria (n={n}): MAE={mae} W, RMSE={rmse} W, MAPE={mape}, R2={r2}",
+    "ml_fit_title": "Ajuste del modelo de previsión por aprendizaje automático",
+    "ml_fit_body": "Resultados de entrenamiento y prueba del modelo para {model}",
+    "ml_predict_title": "Predicción del modelo de previsión por aprendizaje automático",
+    "ml_predict_body": "Se ha hecho una predicción con un modelo ya entrenado",
+    "ml_tune_title": "Ajuste de hiperparámetros del modelo de previsión",
+    "ml_tune_body": "Se ha hecho un ajuste bayesiano para {model}",
+    "ml_forecast_var": "Variable prevista: {variable}",
+    "thermal_title": "Validación del modelo térmico y ajuste automático de parámetros",
+    "thermal_lag_results": "Resultados del ajuste del retardo de inercia térmica (curve_fit)",
+    "thermal_sample": "Muestra de la serie prevista frente a la real",
+    "thermal_pred_tuned": "Prevista (ajustada: α={alpha}, γ={gamma}, retardo={lag}h)",
+    "thermal_pred_current": "Prevista (actual: α={alpha}, γ={gamma}, retardo={lag}h)",
+    "thermal_traj_subtitle": "Origen: {source} | RMSE de la trayectoria: actual={current} → ajustada={tuned}",
+    "thermal_lag_tick": "{hours}h ({steps} pasos)",
+    "source_influx": "Historial de InfluxDB",
+    "source_ha": "Historial de Home Assistant",
+    "source_runtime": "Datos de ejecución",
+    "source_offline": "Demostración sintética sin Home Assistant ni InfluxDB",
+    "thermal_recommended": "thermal_config recomendado para la carga diferible {n}",
+    "thermal_rmse_improvement": "Mejora del RMSE: {current} → {tuned}",
+    "thermal_fit_warning_title": "Transiciones contiguas insuficientes:",
+    "thermal_fit_warning_body": "No había bastantes pasos de temperatura seguidos para ajustar el modelo; se muestran los coeficientes actuales sin una puntuación de predicción válida.",
+    "thermal_cooling_title": "Nota (ventana solo de refrigeración):",
+    "thermal_cooling_body": "La potencia del calefactor se mantuvo en 0 W en el historial elegido, así que solo se ajustó cooling_constant; heating_rate y thermal_inertia se quedan como están."
+  }
+}

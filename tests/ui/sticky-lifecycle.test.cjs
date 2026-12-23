@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync('src/emhass/static/script.js','utf8');
+const source = ('window.EMHASS_UI_EN = ' + JSON.stringify(JSON.parse(fs.readFileSync('src/emhass/static/locales/en.json', 'utf8')).ui) + ';') + '\n' + fs.readFileSync('src/emhass/static/script.js','utf8');
 function target() {
   const events = new Map();
   return { events, addEventListener: (k,f) => { if(!events.has(k)) events.set(k,new Set());events.get(k).add(f); },

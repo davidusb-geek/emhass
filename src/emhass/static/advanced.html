@@ -1,16 +1,16 @@
 <div id="advance">
   <div class="advanced-toolbar">
-    <div class="action-tabs" role="tablist" aria-label="EMHASS action categories">
-      <button type="button" class="action-tab-btn active" data-action-tab="optim">
+    <div class="action-tabs" role="tablist" aria-label="EMHASS action categories" data-i18n-aria="ui.action_categories">
+      <button type="button" class="action-tab-btn active" data-action-tab="optim" data-i18n="ui.optim_publish">
         Optimization &amp; Publish
       </button>
-      <button type="button" class="action-tab-btn" data-action-tab="forecast">
+      <button type="button" class="action-tab-btn" data-action-tab="forecast" data-i18n="ui.forecast_calibration_tab">
         Load Forecasting &amp; Calibration
       </button>
-      <button type="button" class="action-tab-btn" data-action-tab="ml-export">
+      <button type="button" class="action-tab-btn" data-action-tab="ml-export" data-i18n="ui.ml_export_tab">
         ML Regressor &amp; Data Export
       </button>
-      <button type="button" class="action-tab-btn" data-action-tab="thermal-tuning">
+      <button type="button" class="action-tab-btn" data-action-tab="thermal-tuning" data-i18n="ui.thermal_tuning_tab">
         Thermal Model Tuning
       </button>
     </div>
@@ -22,16 +22,16 @@
   <div class="action-tab-panels">
     <div class="action-tab-panel active" data-action-panel="optim">
       <div class="action-btn-grid">
-        <button type="button" id="dayahead-optim" class="action-btn primary-action">
+        <button type="button" id="dayahead-optim" class="action-btn primary-action" data-i18n="ui.dayahead">
           Day-ahead Optimization
         </button>
-        <button type="button" id="naive-mpc-optim" class="action-btn">
+        <button type="button" id="naive-mpc-optim" class="action-btn" data-i18n="ui.mpc">
           MPC Optimization
         </button>
-        <button type="button" id="perfect-optim" class="action-btn">
+        <button type="button" id="perfect-optim" class="action-btn" data-i18n="ui.perfect">
           Perfect Optimization
         </button>
-        <button type="button" id="publish-data" class="action-btn accent-action">
+        <button type="button" id="publish-data" class="action-btn accent-action" data-i18n="ui.publish">
           Publish Data
         </button>
       </div>
@@ -39,16 +39,16 @@
 
     <div class="action-tab-panel" data-action-panel="forecast" style="display: none">
       <div class="action-btn-grid">
-        <button type="button" id="forecast-model-fit" class="action-btn">
+        <button type="button" id="forecast-model-fit" class="action-btn" data-i18n="ui.ml_forecast_fit">
           ML Forecast Model Fit
         </button>
-        <button type="button" id="forecast-model-predict" class="action-btn">
+        <button type="button" id="forecast-model-predict" class="action-btn" data-i18n="ui.ml_forecast_predict">
           ML Forecast Model Predict
         </button>
-        <button type="button" id="forecast-model-tune" class="action-btn">
+        <button type="button" id="forecast-model-tune" class="action-btn" data-i18n="ui.ml_forecast_tune">
           ML Forecast Model Tune
         </button>
-        <button type="button" id="forecast-calibration" class="action-btn">
+        <button type="button" id="forecast-calibration" class="action-btn" data-i18n="ui.forecast_calibration">
           Forecast Calibration
         </button>
       </div>
@@ -56,14 +56,14 @@
 
     <div class="action-tab-panel" data-action-panel="ml-export" style="display: none">
       <div class="action-btn-grid">
-        <button type="button" id="regressor-model-fit" class="action-btn">
+        <button type="button" id="regressor-model-fit" class="action-btn" data-i18n="ui.ml_regressor_fit">
           ML Regressor Model Fit
         </button>
-        <button type="button" id="regressor-model-predict" class="action-btn">
+        <button type="button" id="regressor-model-predict" class="action-btn" data-i18n="ui.ml_regressor_predict">
           ML Regressor Model Predict
         </button>
         <div id="export-influxdb-section" class="inline-action-group">
-          <button type="button" id="export-influxdb-to-csv" class="action-btn">
+          <button type="button" id="export-influxdb-to-csv" class="action-btn" data-i18n="ui.export_influx">
             Export InfluxDB to CSV
           </button>
         </div>
@@ -71,36 +71,36 @@
     </div>
 
     <div class="action-tab-panel thermal-tuning-panel" data-action-panel="thermal-tuning" style="display: none">
-      <p class="muted-hint">
+      <p class="muted-hint" data-i18n="ui.thermal_hint">
         Compare predicted vs. actual indoor temperatures over historical windows (8h / 12h / 24h+) and fit
-        <code>heating_rate</code>, <code>cooling_constant</code>, and <code>thermal_inertia</code> using your configured
+        heating_rate, cooling_constant, and thermal_inertia using your configured
         InfluxDB or Home Assistant sensors (falls back to an offline synthetic validation demo when no live DB is attached).
       </p>
       <div class="thermal-fields-grid">
-        <label>Load Index<input id="thermal-tune-load-index" type="number" min="0" step="1" value="0" aria-label="Deferrable load index" /></label>
-        <label>Nominal Power (W, optional override)<input id="thermal-tune-p-nom" type="number" min="1" step="any" placeholder="Configured load power" aria-label="Heater nominal power in Watts" /></label>
-        <label>Window
-          <select id="thermal-tune-lookback-hours" aria-label="Thermal validation lookback hours">
-            <option value="8">Last 8 hours</option>
-            <option value="12">Last 12 hours</option>
-            <option value="24" selected>Last 24 hours</option>
-            <option value="48">Last 48 hours</option>
-            <option value="72">Last 72 hours</option>
+        <label><span data-i18n="ui.load_index">Load Index</span><input id="thermal-tune-load-index" type="number" min="0" step="1" value="0" aria-label="Deferrable load index" data-i18n-aria="ui.load_index_aria" /></label>
+        <label><span data-i18n="ui.nominal_power_override">Nominal Power (W, optional override)</span><input id="thermal-tune-p-nom" type="number" min="1" step="any" placeholder="Configured load power" data-i18n-placeholder="ui.configured_load_power" aria-label="Heater nominal power in Watts" data-i18n-aria="ui.heater_nominal_aria" /></label>
+        <label><span data-i18n="ui.window">Window</span>
+          <select id="thermal-tune-lookback-hours" aria-label="Thermal validation lookback hours" data-i18n-aria="ui.lookback_aria">
+            <option value="8" data-i18n="ui.last_8h">Last 8 hours</option>
+            <option value="12" data-i18n="ui.last_12h">Last 12 hours</option>
+            <option value="24" selected data-i18n="ui.last_24h">Last 24 hours</option>
+            <option value="48" data-i18n="ui.last_48h">Last 48 hours</option>
+            <option value="72" data-i18n="ui.last_72h">Last 72 hours</option>
           </select>
         </label>
-        <label>Current heating_rate (°C/h, optional)<input id="thermal-tune-current-alpha" type="number" step="any" placeholder="From load config" aria-label="Current heating rate constant" /></label>
-        <label>Current cooling_constant (1/h, optional)<input id="thermal-tune-current-gamma" type="number" step="any" placeholder="From load config" aria-label="Current cooling constant" /></label>
-        <label>Current thermal_inertia (h, optional)<input id="thermal-tune-current-inertia" type="number" min="0" step="0.5" placeholder="From load config" aria-label="Current thermal inertia hours" /></label>
-        <label>Indoor Temp Entity<input id="thermal-tune-entity-tin" type="text" value="sensor.temp_air_in" aria-label="Indoor temperature sensor entity" /></label>
-        <label>Outdoor Temp Entity<input id="thermal-tune-entity-tout" type="text" value="sensor.outdoor_temperature" aria-label="Outdoor temperature sensor entity" /></label>
-        <label>Power Entity (optional)<input id="thermal-tune-entity-power" type="text" placeholder="sensor.p_deferrable0" aria-label="Heater power sensor entity" /></label>
-        <label>Plan Temp / Setpoint Entity<input id="thermal-tune-entity-setpoint" type="text" value="sensor.temp_predicted_0_proxy" aria-label="Predicted temperature or setpoint entity" /></label>
-        <label>Heater Switch Entity<input id="thermal-tune-entity-switch" type="text" value="switch.floor_heater_switch" aria-label="Heater switch entity" /></label>
-        <label>UTC Start (optional)<input id="thermal-tune-date-start" type="text" placeholder="2026-11-08 10:30:00" aria-label="Optional UTC window start timestamp" /></label>
-        <label>UTC End (optional)<input id="thermal-tune-date-end" type="text" placeholder="2026-11-08 19:00:00" aria-label="Optional UTC window end timestamp" /></label>
+        <label><span data-i18n="ui.current_heating_rate">Current heating_rate (°C/h, optional)</span><input id="thermal-tune-current-alpha" type="number" step="any" placeholder="From load config" data-i18n-placeholder="ui.from_load_config" aria-label="Current heating rate constant" data-i18n-aria="ui.heating_rate_aria" /></label>
+        <label><span data-i18n="ui.current_cooling">Current cooling_constant (1/h, optional)</span><input id="thermal-tune-current-gamma" type="number" step="any" placeholder="From load config" data-i18n-placeholder="ui.from_load_config" aria-label="Current cooling constant" data-i18n-aria="ui.cooling_aria" /></label>
+        <label><span data-i18n="ui.current_inertia">Current thermal_inertia (h, optional)</span><input id="thermal-tune-current-inertia" type="number" min="0" step="0.5" placeholder="From load config" data-i18n-placeholder="ui.from_load_config" aria-label="Current thermal inertia hours" data-i18n-aria="ui.inertia_aria" /></label>
+        <label><span data-i18n="ui.indoor_temp_entity">Indoor Temp Entity</span><input id="thermal-tune-entity-tin" type="text" value="sensor.temp_air_in" aria-label="Indoor temperature sensor entity" data-i18n-aria="ui.indoor_temp_aria" /></label>
+        <label><span data-i18n="ui.outdoor_temp_entity">Outdoor Temp Entity</span><input id="thermal-tune-entity-tout" type="text" value="sensor.outdoor_temperature" aria-label="Outdoor temperature sensor entity" data-i18n-aria="ui.outdoor_temp_aria" /></label>
+        <label><span data-i18n="ui.power_entity">Power Entity (optional)</span><input id="thermal-tune-entity-power" type="text" placeholder="sensor.p_deferrable0" aria-label="Heater power sensor entity" data-i18n-aria="ui.power_entity_aria" /></label>
+        <label><span data-i18n="ui.setpoint_entity">Plan Temp / Setpoint Entity</span><input id="thermal-tune-entity-setpoint" type="text" value="sensor.temp_predicted_0_proxy" aria-label="Predicted temperature or setpoint entity" data-i18n-aria="ui.setpoint_aria" /></label>
+        <label><span data-i18n="ui.heater_switch">Heater Switch Entity</span><input id="thermal-tune-entity-switch" type="text" value="switch.floor_heater_switch" aria-label="Heater switch entity" data-i18n-aria="ui.heater_switch_aria" /></label>
+        <label><span data-i18n="ui.utc_start">UTC Start (optional)</span><input id="thermal-tune-date-start" type="text" placeholder="2026-11-08 10:30:00" aria-label="Optional UTC window start timestamp" data-i18n-aria="ui.utc_start_aria" /></label>
+        <label><span data-i18n="ui.utc_end">UTC End (optional)</span><input id="thermal-tune-date-end" type="text" placeholder="2026-11-08 19:00:00" aria-label="Optional UTC window end timestamp" data-i18n-aria="ui.utc_end_aria" /></label>
       </div>
       <div class="thermal-tuning-actions">
-        <button type="button" id="thermal-model-calibration" class="action-btn primary-action">
+        <button type="button" id="thermal-model-calibration" class="action-btn primary-action" data-i18n="ui.thermal_autotune">
           Validate &amp; Auto-Tune Thermal Model
         </button>
       </div>
@@ -110,43 +110,45 @@
   <div class="runtime-panel">
     <div class="runtime-panel-header">
       <div>
-        <h3>Runtime Parameters Override</h3>
-        <p class="muted-hint">
+        <h3 data-i18n="ui.runtime_override">Runtime Parameters Override</h3>
+        <p class="muted-hint" data-i18n="ui.runtime_hint">
           Attach optional JSON overrides (forecasts, MPC horizons, thermal targets) to the next action request.
         </p>
       </div>
       <div class="runtime-preset-row">
-        <label for="runtime-preset-select" class="sr-label">Preset</label>
+        <label for="runtime-preset-select" class="sr-label" data-i18n="ui.preset">Preset</label>
         <select
           id="runtime-preset-select"
           class="form-select compact-select"
           aria-label="Runtime parameter quick preset"
+          data-i18n-aria="ui.preset_aria"
         >
-          <option value="">Insert quick preset...</option>
-          <option value="mpc_horizon">MPC Horizon (prediction_horizon + soc_init)</option>
-          <option value="pv_quantiles">PV Forecast (P50 + P10 list sample)</option>
-          <option value="deferrable_window">Deferrable Window Overrides</option>
-          <option value="raw_json">Raw JSON Box</option>
+          <option value="" data-i18n="ui.preset_insert">Insert quick preset...</option>
+          <option value="mpc_horizon" data-i18n="ui.preset_mpc">MPC Horizon (prediction_horizon + soc_init)</option>
+          <option value="pv_quantiles" data-i18n="ui.preset_pv">PV Forecast (P50 + P10 list sample)</option>
+          <option value="deferrable_window" data-i18n="ui.preset_deferrable">Deferrable Window Overrides</option>
+          <option value="raw_json" data-i18n="ui.preset_raw">Raw JSON Box</option>
         </select>
       </div>
     </div>
 
     <div class="input-select-bar">
-      <button type="button" id="input-plus" class="tool-btn" title="Add runtime parameter input">
+      <button type="button" id="input-plus" class="tool-btn" title="Add runtime parameter input" data-i18n="ui.add_field" data-i18n-title="ui.add_field_title">
         + Add Field
       </button>
-      <button type="button" id="input-minus" class="tool-btn" title="Remove last runtime parameter input">
+      <button type="button" id="input-minus" class="tool-btn" title="Remove last runtime parameter input" data-i18n="ui.remove_field" data-i18n-title="ui.remove_field_title">
         - Remove
       </button>
       <select
         id="input-select"
         class="form-select"
         aria-label="Runtime parameter input mode"
+        data-i18n-aria="ui.runtime_mode_aria"
       >
-        <option value="List" selected>Key : Value List</option>
-        <option value="Box">JSON Box</option>
+        <option value="List" selected data-i18n="ui.key_value_list">Key : Value List</option>
+        <option value="Box" data-i18n="ui.json_box">JSON Box</option>
       </select>
-      <button type="button" id="input-clear" class="tool-btn danger-outline" title="Clear all runtime inputs">
+      <button type="button" id="input-clear" class="tool-btn danger-outline" title="Clear all runtime inputs" data-i18n="ui.clear" data-i18n-title="ui.clear_title">
         Clear
       </button>
     </div>

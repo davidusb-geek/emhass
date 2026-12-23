@@ -1,0 +1,1093 @@
+{
+  "ui": {
+    "language": "Language",
+    "dashboard_title": "EMHASS — Energy Management System",
+    "config_title": "EMHASS — Configuration",
+    "logo_alt": "EMHASS logo",
+    "subtitle_dashboard": "Energy Management & MILP Optimization",
+    "subtitle_config": "Parametric Plant, Forecast, Tariff & Thermal Setup",
+    "config_heading": "EMHASS Configuration",
+    "installed_version": "Installed EMHASS version",
+    "last_run_title": "Latest execution duration and action",
+    "solver_title": "Latest optimization solver status",
+    "ready": "Ready",
+    "switch_mode": "Switch basic or advanced view",
+    "mode": "Mode",
+    "basic": "Basic",
+    "advanced": "Advanced",
+    "open_config": "Open configuration page",
+    "config": "Config",
+    "api_token": "API token",
+    "api_token_label": "API Token",
+    "open_docs": "Open EMHASS documentation",
+    "docs": "Docs",
+    "status_optimal_value": "Optimal",
+    "status_infeasible_value": "Infeasible",
+    "status_unavailable": "Status not available",
+    "method_naive": "naive",
+    "method_cost": "cost",
+    "method_profit": "profit",
+    "method_self_consumption": "self-consumption",
+    "badge_pv_method": "PV Forecast Method: ",
+    "badge_pv_bias": "PV Quantile Bias: ",
+    "badge_pv_bias_p10": "PV Quantile Bias (P10/P50): ",
+    "badge_load_method": "Load Forecast Method: ",
+    "badge_objective": "Objective: ",
+    "plot_charged_pv": "Charged from Excess PV ({kwh} kWh)",
+    "plot_charged_grid": "Charged from Grid ({kwh} kWh)",
+    "plot_charged_other": "Charged from Other / DC Bus ({kwh} kWh)",
+    "plot_discharged_loads": "Discharged to Home Loads ({kwh} kWh)",
+    "plot_discharged_grid": "Discharged to Grid Export (est., {kwh} kWh)",
+    "plot_forecast_pload": "Forecast P_Load ({method})",
+    "plot_pv_quantiles_title": "PV & Load Forecast with Uncertainty Quantiles ({detail})",
+    "plot_deferrable_load": "Deferrable Load {n}",
+    "plot_calib_window": "Actual vs forecast methods over the validation window ({start} to {end})",
+    "system_overview": "Configured system overview",
+    "results": "Optimization results",
+    "result_views": "Optimization result views",
+    "main_schedule": "Main Schedule",
+    "advanced_analytics": "Advanced Analytics",
+    "federated_coordinator": "Federated Coordinator",
+    "performance_times": "Performance & Times",
+    "data_tables": "Data Tables",
+    "all_view": "All View",
+    "mit_license": "MIT License",
+    "back_dashboard": "Back to optimization dashboard",
+    "dashboard": "Dashboard",
+    "toggle_yaml": "Toggle YAML or structured form view",
+    "yaml_box": "YAML Box",
+    "open_config_docs": "Open configuration documentation",
+    "onboarding_basic_title": "New to EMHASS (Basic Setup):",
+    "onboarding_basic_body": "Start with Home Assistant & Data (timezone, coordinates, sensors), set Tariff rates, and enable only the hardware you own (PV, Battery, Deferrable or Thermal Loads).",
+    "onboarding_adv_title": "Power Users (Advanced):",
+    "onboarding_adv_body": "Use the YAML Box toggle anytime for bulk edits, filter parameters below, or configure multi-inverter topologies, P10/P50 weather quantiles, Federated Dantzig-Wolfe decomposition, and thermal loads.",
+    "search_placeholder": "Search parameter by name or description...",
+    "search_aria": "Filter configuration parameters by keyword",
+    "filter_aria": "Filter parameters by setup complexity level",
+    "filter_basic": "Essential / Basic Setup Only",
+    "filter_all": "All Parameters (Basic + Advanced)",
+    "convert_yaml": "Convert YAML to Form",
+    "reset_defaults": "Reset to Defaults",
+    "save_config": "Save Configuration",
+    "quick_optimization": "Quick Optimization",
+    "quick_optimization_body": "Run a complete Day-Ahead schedule using your saved plant and tariff configuration. Switch to Advanced mode above for MPC cycles, ML training, or custom runtime payloads.",
+    "dayahead": "Day-ahead Optimization",
+    "action_categories": "EMHASS action categories",
+    "optim_publish": "Optimization & Publish",
+    "forecast_calibration_tab": "Load Forecasting & Calibration",
+    "ml_export_tab": "ML Regressor & Data Export",
+    "thermal_tuning_tab": "Thermal Model Tuning",
+    "mpc": "MPC Optimization",
+    "perfect": "Perfect Optimization",
+    "publish": "Publish Data",
+    "ml_forecast_fit": "ML Forecast Model Fit",
+    "ml_forecast_predict": "ML Forecast Model Predict",
+    "ml_forecast_tune": "ML Forecast Model Tune",
+    "forecast_calibration": "Forecast Calibration",
+    "ml_regressor_fit": "ML Regressor Model Fit",
+    "ml_regressor_predict": "ML Regressor Model Predict",
+    "export_influx": "Export InfluxDB to CSV",
+    "thermal_hint": "Compare predicted vs. actual indoor temperatures over historical windows (8h / 12h / 24h+) and fit heating_rate, cooling_constant, and thermal_inertia using your configured InfluxDB or Home Assistant sensors (falls back to an offline synthetic validation demo when no live DB is attached).",
+    "load_index": "Load Index",
+    "load_index_aria": "Deferrable load index",
+    "nominal_power_override": "Nominal Power (W, optional override)",
+    "configured_load_power": "Configured load power",
+    "heater_nominal_aria": "Heater nominal power in Watts",
+    "window": "Window",
+    "lookback_aria": "Thermal validation lookback hours",
+    "last_8h": "Last 8 hours",
+    "last_12h": "Last 12 hours",
+    "last_24h": "Last 24 hours",
+    "last_48h": "Last 48 hours",
+    "last_72h": "Last 72 hours",
+    "current_heating_rate": "Current heating_rate (°C/h, optional)",
+    "from_load_config": "From load config",
+    "heating_rate_aria": "Current heating rate constant",
+    "current_cooling": "Current cooling_constant (1/h, optional)",
+    "cooling_aria": "Current cooling constant",
+    "current_inertia": "Current thermal_inertia (h, optional)",
+    "inertia_aria": "Current thermal inertia hours",
+    "indoor_temp_entity": "Indoor Temp Entity",
+    "indoor_temp_aria": "Indoor temperature sensor entity",
+    "outdoor_temp_entity": "Outdoor Temp Entity",
+    "outdoor_temp_aria": "Outdoor temperature sensor entity",
+    "power_entity": "Power Entity (optional)",
+    "power_entity_aria": "Heater power sensor entity",
+    "setpoint_entity": "Plan Temp / Setpoint Entity",
+    "setpoint_aria": "Predicted temperature or setpoint entity",
+    "heater_switch": "Heater Switch Entity",
+    "heater_switch_aria": "Heater switch entity",
+    "utc_start": "UTC Start (optional)",
+    "utc_start_aria": "Optional UTC window start timestamp",
+    "utc_end": "UTC End (optional)",
+    "utc_end_aria": "Optional UTC window end timestamp",
+    "thermal_autotune": "Validate & Auto-Tune Thermal Model",
+    "runtime_override": "Runtime Parameters Override",
+    "runtime_hint": "Attach optional JSON overrides (forecasts, MPC horizons, thermal targets) to the next action request.",
+    "preset": "Preset",
+    "preset_aria": "Runtime parameter quick preset",
+    "preset_insert": "Insert quick preset...",
+    "preset_mpc": "MPC Horizon (prediction_horizon + soc_init)",
+    "preset_pv": "PV Forecast (P50 + P10 list sample)",
+    "preset_deferrable": "Deferrable Window Overrides",
+    "preset_raw": "Raw JSON Box",
+    "add_field": "+ Add Field",
+    "add_field_title": "Add runtime parameter input",
+    "remove_field": "- Remove",
+    "remove_field_title": "Remove last runtime parameter input",
+    "runtime_mode_aria": "Runtime parameter input mode",
+    "key_value_list": "Key : Value List",
+    "json_box": "JSON Box",
+    "clear": "Clear",
+    "clear_title": "Clear all runtime inputs",
+    "config_sections": "Configuration sections",
+    "all_sections": "All Sections",
+    "tab_local": "Home Assistant & Data",
+    "tab_system": "System & Forecast",
+    "tab_tariff": "Tariff",
+    "tab_pv": "Solar (PV)",
+    "tab_inverters": "Inverters & Grid",
+    "tab_battery": "Battery",
+    "tab_loads": "Deferrable & Thermal Loads",
+    "section_local": "Home Assistant & Data Sources",
+    "section_local_hint": "Timezone, geolocation, Home Assistant entity sensors, and optional InfluxDB / VictoriaMetrics history backends.",
+    "section_system": "System, Solver & Forecasting",
+    "section_system_hint": "Optimization timestep, cost function, load forecasting method, COP solver, and Centralized vs Federated coordinator backend.",
+    "section_tariff": "Tariff & Pricing",
+    "section_tariff_hint": "Load electricity cost and PV feed-in production price methods, schedules, and peak/off-peak windows.",
+    "section_pv": "Solar System (PV)",
+    "section_pv_hint": "Enable PV production to show module arrays, azimuth/tilt, inverter sizing, and solar weather forecast providers.",
+    "enable_pv": "Enable PV",
+    "enable_pv_aria": "Enable Solar PV production system",
+    "section_inverters": "Inverters & Grid Connection",
+    "section_inverters_hint": "Grid import/export caps, hybrid DC/AC coupling topology, inverter count, efficiency, and PV curtailment.",
+    "section_battery": "Battery Storage",
+    "section_battery_hint": "Enable battery storage to reveal capacity, SOC bounds, dynamic aging/cycling models, and battery parameter identification.",
+    "enable_battery": "Enable Battery",
+    "enable_battery_aria": "Enable Battery storage system",
+    "batteries": "Batteries",
+    "batteries_aria": "Number of batteries",
+    "section_loads": "Deferrable & Thermal Loads",
+    "section_loads_hint": "Set the number of controllable loads (EV chargers, water heaters, heat pumps, HVAC) and customize thermal models below without crafting JSON manually.",
+    "number_of_loads": "Number of Loads",
+    "number_of_loads_aria": "Number of deferrable loads",
+    "view_error": "Unable to load the page view: {error}",
+    "json_error": "JSON Error: String values may not be wrapped in quotes",
+    "infeasible": "Infeasible",
+    "last_run_error": "Last run error",
+    "no_run": "No run recorded",
+    "solver_optimal": "Solver: Optimal",
+    "solver_infeasible": "Solver: Infeasible",
+    "solver_error": "Solver: Error",
+    "solver_status": "Solver: {status}",
+    "configured_system": "Configured system:",
+    "pv_plant": "PV Plant",
+    "pv_plant_method": "PV Plant ({method})",
+    "no_pv": "No PV",
+    "one_battery": "1 Battery",
+    "n_batteries": "{n} Batteries",
+    "no_battery": "No Battery",
+    "one_load": "{n} Deferrable Load",
+    "n_loads": "{n} Deferrable Loads",
+    "one_thermal": "{n} Thermal Load",
+    "n_thermal": "{n} Thermal Loads",
+    "one_inverter": "1 Inverter",
+    "n_inverters": "{n} Inverters",
+    "hybrid_inverter": "Hybrid Inverter",
+    "capacity_tariff": "Capacity Tariff",
+    "objective": "Objective: {value}",
+    "load_method": "Load: {value}",
+    "min_step": "{n} min step",
+    "stage_times": "Pipeline Stage Execution Times (total: {total} s)",
+    "reload_retry": "Reload the page to try again.",
+    "render_fields": "Unable to render one or more configuration fields ({error}). You can switch to YAML Box or Reset to Defaults to recover.",
+    "definitions_failed": "Unable to obtain definitions file: {error}",
+    "obtain_failed": "Unable to obtain {what}: {error}",
+    "list_template_failed": "Unable to obtain the configuration list template.",
+    "list_template_incomplete": "The configuration list template is incomplete (missing: {missing}).",
+    "the_configuration": "the configuration",
+    "the_default_configuration": "the default configuration",
+    "save_failed": "Unable to save the configuration: {error}. Reload the page to check the stored settings.",
+    "save_failed_timeout": "Unable to save the configuration: {error}. The server may still have saved it. Reload the page to check the stored settings.",
+    "held_title": "Held: a stored login or token whose server is not confirmed",
+    "held_line": "{label}: confirmed {confirmed}; config.json names {named}",
+    "held_cannot": " It cannot be confirmed here: {reason}. Shorten it in config.json.",
+    "held_send": "Send it to {named}",
+    "held_rebuild": "Rebuild with these servers",
+    "held_check_failed": "Held server changes could not be checked just now. Reload the page to check again.",
+    "held_confirm_failed": "Unable to confirm the server: {error}. Reload the page to check.",
+    "yaml_failed": "Unable to convert the YAML: {error}",
+    "box_list_verify_error": "There has been an error verifying box or list view",
+    "config_container_missing": "Unable to find Configuration Container element",
+    "config_box_missing": "Unable to obtain config box",
+    "save_blocked_render": "Cannot save while the configuration form failed to render completely. Switch to YAML Box or Reset to Defaults first.",
+    "json_numeric_table": "{name}: enter a JSON array of numeric rows or tables, for example [[0.5, 0.84]].",
+    "invalid_json": "{name}: invalid JSON — please check the value and try again.",
+    "config_box_aria": "Configuration JSON or YAML text editor",
+    "held_unreadable": "server_pins.json in the DATA_PATH folder cannot be read, so every stored login and token is held.",
+    "held_mismatch": "config.json names another server than the one confirmed for these. Nothing is sent to it until it is confirmed.",
+    "held_rebuild_note": "After a rebuild, a login or token first stored later is also held until it is confirmed here.",
+    "held_admin": "A Home Assistant administrator can confirm it in the EMHASS web UI opened from the Home Assistant sidebar. Outside the add-on, delete server_pins.json in the DATA_PATH folder and restart EMHASS.",
+    "thermal_step_invalid": "optimization_time_step must be a positive number of minutes.",
+    "thermal_days_invalid": "delta_forecast_daily must be a positive number of days.",
+    "thermal_horizon_limit": "Computed thermal schedule length ({horizon}) exceeds the supported limit ({limit} steps). Check optimization_time_step and delta_forecast_daily.",
+    "request_http": "Request failed with HTTP {status}",
+    "request_failed": "Request failed",
+    "results_update_failed": "Action completed, but updating the results failed: {error}",
+    "thermal_min": "min_temperatures (comma-separated °C)",
+    "thermal_max": "max_temperatures (comma-separated °C)",
+    "thermal_min_aria": "Load {n} min temperatures",
+    "thermal_max_aria": "Load {n} max temperatures",
+    "comfort_schedule": "Day/Night Comfort Schedule ({n} steps):",
+    "start_h": "Start h: ",
+    "first_step_hour": "First optimization step hour (0-23)",
+    "first_step_aria": "Load {n} first step hour",
+    "day_start": "Day start hour",
+    "day_start_aria": "Load {n} day start hour",
+    "day_end": "Day end hour",
+    "day_end_aria": "Load {n} day end hour",
+    "day_min_aria": "Load {n} day min temperature",
+    "night_min_aria": "Load {n} night min temperature",
+    "max_temp_aria": "Load {n} max temperature",
+    "fill_schedule": "Fill Schedule",
+    "thermal_builder_title": "Thermal & Heat Pump Model Configurator ({config_key})",
+    "thermal_builder_hint": "Configure Simple Thermal Models ({thermal_config}) or Heat Pumps ({thermal_battery}) per load with a Day/Night comfort schedule generator anchored to your first optimization step hour.",
+    "thermal_need_loads": "Set Number of Loads > 0 to configure deferrable or thermal loads.",
+    "load_n": "Load {n}",
+    "thermal_kind_aria": "Deferrable load {n} thermal model type",
+    "kind_standard": "Standard Deferrable Load ({})",
+    "kind_thermal": "Simple Thermal Load (thermal_config)",
+    "kind_battery": "Heat Pump / Thermal Battery (thermal_battery)",
+    "kind_custom": "Custom / Preserved Entry ({keys})",
+    "passthrough_hint": "Preserving existing configuration keys: {keys}. Switch model type above only if you intend to replace them.",
+    "standard_hint": "Standard electrical load (no thermal envelope simulation attached; exports as {empty_object}).",
+    "heating_rate": "Heating rate (°C/h)",
+    "heating_rate_load_aria": "Load {n} heating rate",
+    "cooling_constant": "Cooling constant",
+    "cooling_constant_aria": "Load {n} cooling constant",
+    "thermal_inertia": "Thermal inertia (h)",
+    "thermal_inertia_aria": "Load {n} thermal inertia",
+    "start_temp": "Start temp (°C)",
+    "start_temp_aria": "Load {n} start temperature",
+    "sense": "Sense",
+    "sense_aria": "Load {n} thermal sense",
+    "sense_heat": "heat",
+    "sense_cool": "cool",
+    "supply_temp": "Supply temp (°C)",
+    "supply_temp_aria": "Load {n} supply temperature",
+    "buffer_volume": "Buffer volume (m³/unit)",
+    "volume_aria": "Load {n} volume",
+    "carnot": "Carnot efficiency",
+    "carnot_aria": "Load {n} Carnot efficiency",
+    "u_value": "U-value",
+    "u_value_aria": "Load {n} U-value",
+    "envelope_area": "Envelope area (m²)",
+    "envelope_aria": "Load {n} envelope area",
+    "ventilation": "Ventilation rate",
+    "ventilation_aria": "Load {n} ventilation rate",
+    "heated_volume": "Heated volume (m³)",
+    "heated_aria": "Load {n} heated volume",
+    "login_title": "EMHASS login",
+    "login_token": "API token",
+    "login_submit": "Log in",
+    "login_failed": "That token is not right."
+  },
+  "params": {
+    "costfun": {
+      "friendly_name": "Cost function",
+      "Description": "Define the type of cost function."
+    },
+    "optimization_backend": {
+      "friendly_name": "Optimization backend",
+      "Description": "cvxpy (default): one MILP over every device, as before. dantzig_wolfe: each device (or group, see site) is planned as its own subproblem by EMHASS's own model, and a coordinator makes the plans agree at the meter and every limit in site. Anything the coordinator cannot plan yet runs on cvxpy, with a log line."
+    },
+    "site": {
+      "friendly_name": "Site",
+      "Description": "Optional, with a coordinator backend: the house in one list. Each element has an id. 'grid' is the main meter (max_import / max_export, W). Every element but the main meter and the limits names its parent ('grid', the main meter, or a node). A node (any other id: an inverter, a panel, a breaker) has its parent, a type (hybrid_inverter, inverter, panel, breaker, meter), max_import / max_export (W) on its connection to its parent, and efficiency_import / efficiency_export. A limit (type 'limit') caps what the devices tagged with it draw together (max_import / max_export, W), wherever they are. A device (pv, battery0 or battery, deferrable0, ...) has a parent, a group (devices in one group are planned together by EMHASS's model) and limits (limit ids). A remote solver (solver: {url, token_secret, trusted_network}, from the configuration only; its token goes over plain http:// to another machine only with trusted_network: true) is another EMHASS, or any solver serving the participant API, as one participant. A device left out is planned alone by EMHASS, on the main meter. The main meter's limits and a hybrid_inverter node on it holding just the PV and the battery also set EMHASS's own keys, so the default solver plans the same meter and inverter. Example: [{\"id\": \"inverter\", \"parent\": \"grid\", \"type\": \"hybrid_inverter\", \"max_import\": 4000, \"max_export\": 4000}, {\"id\": \"garage\", \"parent\": \"grid\", \"type\": \"panel\", \"max_import\": 7400, \"max_export\": 0}, {\"id\": \"pv\", \"parent\": \"inverter\"}, {\"id\": \"battery0\", \"parent\": \"inverter\"}, {\"id\": \"deferrable0\", \"parent\": \"garage\", \"group\": \"loads\"}, {\"id\": \"deferrable1\", \"parent\": \"garage\", \"group\": \"loads\"}]"
+    },
+    "participant_api": {
+      "friendly_name": "Serve this EMHASS to a coordinator",
+      "Description": "Optional: serve this EMHASS's devices to a coordinator elsewhere (another EMHASS whose site names this one as a remote solver) over the participant API at /participant/v1/. Off when empty. An object: publish_prefix prefixes the sensors a committed plan is published to (so two EMHASS on one Home Assistant do not collide); key names it in the coordinator's log. Every call presents the participant_token secret."
+    },
+    "sensor_power_photovoltaics": {
+      "friendly_name": "Sensor power photovoltaic",
+      "Description": "This is the name of the photovoltaic power-produced sensor in Watts from Home Assistant. For example: ‘sensor.power_photovoltaics’."
+    },
+    "sensor_power_photovoltaics_forecast": {
+      "friendly_name": "Sensor power photovoltaic forecast",
+      "Description": "This is the name of the photovoltaic forecast sensor in Watts from Home Assistant. For example: ‘sensor.p_pv_forecast’."
+    },
+    "sensor_power_battery": {
+      "friendly_name": "Sensor signed battery power",
+      "Description": "The name of the signed AC-side battery power sensor in Watts from Home Assistant, used by battery self-identification. Either sign convention works (it is auto-detected). Only retrieved when set_use_battery_identification is true. For example: ‘sensor.power_battery’. With number_of_batteries > 1, provide a list of exactly number_of_batteries entity ids, one per battery, index-matched to the battery config lists; a single sensor is never broadcast to more than one battery."
+    },
+    "sensor_battery_state_of_charge": {
+      "friendly_name": "Sensor battery state of charge",
+      "Description": "The name of the measured battery state of charge sensor in percent from Home Assistant, used by battery self-identification. Only retrieved when set_use_battery_identification is true. For example: ‘sensor.battery_state_of_charge’. With number_of_batteries > 1, provide a list of exactly number_of_batteries entity ids, one per battery, index-matched to the battery config lists; a single sensor is never broadcast to more than one battery."
+    },
+    "sensor_power_load_no_var_loads": {
+      "friendly_name": "Sensor power loads with no variable loads",
+      "Description": "The name of the household power consumption sensor in Watts from Home Assistant. The deferrable loads that we will want to include in the optimization problem should be subtracted from this sensor in HASS. For example: ‘sensor.power_load_no_var_loads’"
+    },
+    "sensor_replace_zero": {
+      "friendly_name": "Sensor to replace NAN values with 0s",
+      "Description": "The list of retrieved variables that we would want to replace NANs (if they exist) with zeros."
+    },
+    "sensor_linear_interp": {
+      "friendly_name": "Sensor to replace NAN values with linear interpolation",
+      "Description": "The list of retrieved variables that we would want to interpolate NANs values using linear interpolation"
+    },
+    "ssl_no_verify": {
+      "friendly_name": "SSL no verify",
+      "Description": "Set to true to disable SSL verification when connecting to Home Assistant. Useful if using self-signed certificates (HTTPS with IP address)."
+    },
+    "use_websocket": {
+      "friendly_name": "Use Home Assistant websocket for data retrieval",
+      "Description": "Enable Home Assistant websocket as data source instead of Home Assistant API. This allows for longer historical data retention and better performance for machine learning models."
+    },
+    "use_influxdb": {
+      "friendly_name": "Use InfluxDB (1.x) for data retrieval",
+      "Description": "Enable InfluxDB as data source instead of Home Assistant API. This allows for longer historical data retention and better performance for machine learning models. Only supports version 1.x."
+    },
+    "influxdb_host": {
+      "friendly_name": "InfluxDB host",
+      "Description": "The IP address or hostname of your InfluxDB instance. Defaults to localhost."
+    },
+    "influxdb_port": {
+      "friendly_name": "InfluxDB port",
+      "Description": "The port number for your InfluxDB instance. Defaults to 8086."
+    },
+    "influxdb_database": {
+      "friendly_name": "InfluxDB database name",
+      "Description": "The name of the InfluxDB database containing your Home Assistant data. Defaults to 'homeassistant'."
+    },
+    "influxdb_measurement": {
+      "friendly_name": "InfluxDB measurement name",
+      "Description": "The measurement name where your sensor data is stored. Defaults to 'W' for the Home Assistant integration."
+    },
+    "influxdb_retention_policy": {
+      "friendly_name": "InfluxDB retention policy",
+      "Description": "The retention policy to use for InfluxDB queries. Defaults to 'autogen'."
+    },
+    "influxdb_use_ssl": {
+      "friendly_name": "Use HTTPS on InfluxDB connection",
+      "Description": "Enables HTTPS on InfluxDB connections. Defaults to 'false'."
+    },
+    "influxdb_verify_ssl": {
+      "friendly_name": "Verify HTTPS on InfluxDB connection",
+      "Description": "Enables SSL verification of the certificate (e.g. Let's Encrypt) on InfluxDB connections. Defaults to 'false'."
+    },
+    "use_victoriametrics": {
+      "friendly_name": "Use VictoriaMetrics for data retrieval",
+      "Description": "Enable VictoriaMetrics as data source instead of the Home Assistant API. Like InfluxDB this allows for longer historical data retention for machine learning models. Data is expected in the format written by the Home Assistant InfluxDB integration (metric '<unit>_value' with an 'entity_id' label), or scraped from the Home Assistant Prometheus integration (see the entity label parameter)."
+    },
+    "victoriametrics_host": {
+      "friendly_name": "VictoriaMetrics host",
+      "Description": "The IP address or hostname of your VictoriaMetrics instance. Defaults to localhost."
+    },
+    "victoriametrics_port": {
+      "friendly_name": "VictoriaMetrics port",
+      "Description": "The HTTP port of your VictoriaMetrics instance. Defaults to 8428."
+    },
+    "victoriametrics_database": {
+      "friendly_name": "VictoriaMetrics database label",
+      "Description": "Optional value of the 'db' label to filter on (the InfluxDB database name used when writing, e.g. 'homeassistant'). Leave empty to not filter on it."
+    },
+    "victoriametrics_metric_regex": {
+      "friendly_name": "VictoriaMetrics metric name regex",
+      "Description": "Regular expression matched against the metric name to find a sensor. Defaults to '.+_value', which matches the '<unit>_value' metrics written by the Home Assistant InfluxDB integration whatever the unit of the sensor."
+    },
+    "victoriametrics_entity_label": {
+      "friendly_name": "VictoriaMetrics entity label",
+      "Description": "Name of a label holding the full entity id (e.g. 'sensor.power_load'), for data scraped from the Home Assistant Prometheus integration: set it to 'entity' and set the metric name regex to 'homeassistant_sensor_.+'. Leave empty for data written by the Home Assistant InfluxDB integration, which is matched on its 'entity_id' and 'domain' labels."
+    },
+    "victoriametrics_use_ssl": {
+      "friendly_name": "Use HTTPS on VictoriaMetrics connection",
+      "Description": "Enables HTTPS on VictoriaMetrics connections. Defaults to 'false'."
+    },
+    "victoriametrics_verify_ssl": {
+      "friendly_name": "Verify HTTPS on VictoriaMetrics connection",
+      "Description": "Enables SSL verification of the certificate on VictoriaMetrics connections. Defaults to 'false'."
+    },
+    "continual_publish": {
+      "friendly_name": "Continually publish optimization results",
+      "Description": "set to True to save entities to .json after an optimization run. Then automatically republish the saved entities (with updated current state value) every freq minutes. entity data saved to data_path/entities."
+    },
+    "publish_horizon_attributes": {
+      "friendly_name": "Publish full-horizon Home Assistant attributes",
+      "Description": "Defaults to true (existing behaviour): the published forecast and schedule entities that expose future values (PV/load forecasts, deferrable schedules, battery scheduled power/SOC, predicted temperatures, unit cost/price forecasts) carry the optimization horizon as a list/schedule state attribute (forecasts, deferrables_schedule, battery_scheduled_power, etc.). Set to false to keep those entities compact - current scalar state plus the metadata they already have (friendly_name, device_class, unit_of_measurement, state_class) only - so large horizons stay under Home Assistant's Recorder attribute size limit. Scalar-only entities are unaffected, and the optimization, its horizon and the /api/v1/plan endpoint are unchanged."
+    },
+    "logging_level": {
+      "friendly_name": "Logging level",
+      "Description": "DEBUG provides detailed diagnostic information, INFO gives general operational messages, WARNING highlights potential issues, and ERROR indicates critical problems that may disrupt functionality."
+    },
+    "optimization_time_step": {
+      "friendly_name": "Optimization steps per minute (timesteps)",
+      "Description": "The time step to resample retrieved data from hass. This parameter is given in minutes. It should not be defined too low or you will run into memory problems when defining the Linear Programming optimization. Defaults to 30. A whole number from 1 to 1440. With the default typical load forecast (load_forecast_method typical) a run needs a step at which the 30-minute typical profile, resampled to the step, has a value at every forecast time; at any other step the run gets a 400. 20, 30 and 60 minutes run; 7, 45, 61, 90, 120 and 1440 minutes, for example, do not. Send load_power_forecast as a list at run time for those. A load_cost_forecast or prod_price_forecast given as a list (or read from a file) needs at least two time steps (delta_forecast_daily x 1440 / optimization_time_step), or the run gets a 400: a step of 1440 minutes with delta_forecast_daily 1 has one, and runs only with the other forecasts."
+    },
+    "historic_days_to_retrieve": {
+      "friendly_name": "Historic days to retrieve",
+      "Description": "We will retrieve data from now to days_to_retrieve days. Defaults to 2. A whole number from 0 to 730."
+    },
+    "load_negative": {
+      "friendly_name": "Load negative values",
+      "Description": "Set this parameter to True if the retrieved load variable is negative by convention. Defaults to False"
+    },
+    "set_zero_min": {
+      "friendly_name": "Remove Negatives",
+      "Description": "Set this parameter to True to give a special treatment for a minimum value saturation to zero for power consumption data. Values below zero are replaced by nans. Defaults to True."
+    },
+    "method_ts_round": {
+      "friendly_name": "Timestamp rounding method",
+      "Description": "Rounding of the first optimization step, applied once per request: first = round down, last = round up, nearest = closest step (on the UTC clock)."
+    },
+    "delta_forecast_daily": {
+      "friendly_name": "Number of forecasted days",
+      "Description": "The number of local calendar days covered by forecasted data; can be overridden at runtime via runtimeparams. Defaults to 1. This is not a fixed 24-hour duration: the timestep count follows the configured timezone (normally 24 hours, 23 across spring-forward and 25 across fall-back). If a nominal calendar-day endpoint falls in a skipped or repeated wall-clock interval, EMHASS resolves it deterministically using the timezone transition. For naive-mpc, the forecast window is extended automatically to cover a longer prediction_horizon, so this parameter usually need not be set manually for multi-day MPC runs. A whole number from 1 to 5760; with optimization_time_step it may give at most 5760 time steps in all (days x 1440 / optimization_time_step), on a request and on a save."
+    },
+    "load_forecast_method": {
+      "friendly_name": "Load forecast method",
+      "Description": "The load forecast method that will be used. The options are ‘csv’ to load a CSV file or ‘naive’ for a simple 1-day persistence model."
+    },
+    "mlforecaster_weather_features": {
+      "friendly_name": "ML forecaster weather covariate columns",
+      "Description": "Optional list of weather covariate columns to feed the 'mlforecaster' load forecast model as exogenous inputs, in addition to the always-present calendar features. Useful when the load is weather-dependent (e.g. a heat pump). Leave empty to disable (default). Supported values: temp_air, relative_humidity, cloud_cover, wind_speed, ghi, direct_radiation, diffuse_radiation, precipitation, heating_degree, cooling_degree. The values are sourced from the Open-Meteo weather forecast; heating_degree/cooling_degree are derived from the temperature."
+    },
+    "num_threads": {
+      "friendly_name": "Number of threads to use for the LP solver",
+      "Description": "Set the number of threads for the LP solver to use, when supported by the solver. Defaults to 0, which passes no thread count: HiGHS then uses its own default, about half the logical cores. A whole number from 0 to the number of cores of the machine EMHASS runs on, and at most 64. HiGHS sizes one thread pool per process at its first solve, so a later solve that sets a different count fails; 0 always runs. The memory a problem with binary variables takes grows with the threads; on a small machine, set it to 1 or 2."
+    },
+    "lp_solver_timeout": {
+      "friendly_name": "Linear programming solver timeout",
+      "Description": "Set the maximum time (in seconds) for the LP solver. Defaults to 45. A number above 0 and at most 300."
+    },
+    "lp_solver_mip_rel_gap": {
+      "friendly_name": "MIP relative gap tolerance",
+      "Description": "For mixed-integer problems (with binary variables), the solver stops when the solution is within this percentage of optimal. Valid range: 0 to 1 (0% to 100%). Higher values (e.g., 0.05 = 5%) solve faster with minimal quality loss. Defaults to 0.01 (within 1% of optimal), which keeps deep-horizon problems from timing out without a published plan. Set to 0 for exact optimal."
+    },
+    "maximum_power_from_grid": {
+      "friendly_name": "Max power from grid",
+      "Description": "The maximum power that can be supplied by the utility grid in Watts (consumption). Defaults to 9000."
+    },
+    "maximum_power_to_grid": {
+      "friendly_name": "Max export power to grid",
+      "Description": "The maximum power that can be supplied to the utility grid in Watts (injection). Defaults to 9000."
+    },
+    "inverter_is_hybrid": {
+      "friendly_name": "Inverter is a hybrid",
+      "Description": "Set to True to consider that the installation inverter is hybrid for PV and batteries (Default False). Ignored when number_of_inverters is greater than 1"
+    },
+    "inverter_ac_output_max": {
+      "friendly_name": "Max hybrid inverter AC output power",
+      "Description": "Maximum hybrid inverter output power from combined PV and battery discharge, in watts. With number_of_inverters = 1 this is a single value. Above one inverter it must be a list of exactly number_of_inverters entries, one cap per inverter: a single value is refused there, because it would be the 5000 W default or a one-inverter site total rather than a per-inverter cap."
+    },
+    "inverter_ac_input_max": {
+      "friendly_name": "Max hybrid inverter AC input power",
+      "Description": "Maximum hybrid inverter input power from grid to charge battery, in watts. With number_of_inverters = 1 this is a single value. Above one inverter it must be a list of exactly number_of_inverters entries, one cap per inverter: a single value is refused there, because it would be the 5000 W default or a one-inverter site total rather than a per-inverter cap."
+    },
+    "inverter_efficiency_dc_ac": {
+      "friendly_name": "Hybrid inverter efficency DC to AC",
+      "Description": "Hybrid inverter efficiency from the DC bus to AC output. Accepts values between 0 and 1. Example: 85% -> 0.85 (percentage/100). With number_of_inverters > 1, accepts a scalar (broadcast to every inverter) or a list of exactly number_of_inverters entries."
+    },
+    "inverter_efficiency_ac_dc": {
+      "friendly_name": "Hybrid inverter efficency AC to DC",
+      "Description": "Hybrid inverter efficiency when charging from the AC input to DC bus. Accepts values between 0 and 1. Example: 85% -> 0.85 (percentage/100) (percentage/100). With number_of_inverters > 1, accepts a scalar (broadcast to every inverter) or a list of exactly number_of_inverters entries."
+    },
+    "inverter_power_curve_dc_ac": {
+      "friendly_name": "Hybrid inverter DC to AC power curve",
+      "Description": "Optional power-dependent DC-to-AC (discharge) efficiency curve of the hybrid inverter, replacing the scalar inverter_efficiency_dc_ac when set. A list of [ac_output_power_w, efficiency] points: the AC power delivered by the inverter in watts (the side that is commanded and measured) and the DC-to-AC efficiency at that power as a fraction (0.97 for 97%, not 97), where the DC input is ac_output / efficiency. Efficiency must be above 0 and at most 1: delivering positive AC output with 0% efficiency would need infinite DC input. No point at 0 W is needed (efficiency is undefined there); EMHASS adds the zero-power origin itself. AC power must be positive and strictly increasing, at most 20 points are accepted, and the converted DC-side power must not decrease. EMHASS converts each point to a power-transfer point and interpolates that transfer linearly between points (efficiency itself is not interpolated); the last point is the supported power limit (no extrapolation). Standby consumption is not part of the curve. Used only while inverter_is_hybrid is true (kept but ignored otherwise). Empty (the default) keeps the scalar efficiency; any other malformed value is rejected rather than ignored. This is the inverter conversion stage only; battery_charge_efficiency and battery_discharge_efficiency stay separate battery/SOC-stage efficiencies. An invalid curve is rejected when saved or passed at runtime; an invalid curve already in the stored configuration is cleared with an error in the log. With number_of_inverters > 1, give a list of exactly number_of_inverters entries, each one curve or [] (the scalar efficiency of that inverter applies); a single curve is not broadcast, because its points are absolute AC watts for one inverter. A curve for the AC-to-DC direction on an inverter with no battery in battery_inverter_index is kept but ignored. Above one inverter, inverter_is_hybrid is not consulted."
+    },
+    "inverter_power_curve_ac_dc": {
+      "friendly_name": "Hybrid inverter AC to DC power curve",
+      "Description": "Optional power-dependent AC-to-DC (charge) efficiency curve of the hybrid inverter, replacing the scalar inverter_efficiency_ac_dc when set. A list of [ac_input_power_w, efficiency] points: the AC power drawn from the grid in watts (the side that is commanded and measured) and the AC-to-DC efficiency at that power as a fraction (0.97 for 97%, not 97), where the DC output is ac_input * efficiency. Efficiency may be 0 at a positive power (for example [50, 0.0]: 50 W of AC input reaches the DC bus as 0 W, because fixed losses consume it), but must not exceed 1. No point at 0 W is needed (efficiency is undefined there); EMHASS adds the zero-power origin itself. AC power must be positive and strictly increasing, at most 20 points are accepted, and the converted DC-side power must not decrease. EMHASS converts each point to a power-transfer point and interpolates that transfer linearly between points (efficiency itself is not interpolated); the last point is the supported power limit (no extrapolation). Standby consumption is not part of the curve. Used only while inverter_is_hybrid is true (kept but ignored otherwise). Empty (the default) keeps the scalar efficiency; any other malformed value is rejected rather than ignored. This is the inverter conversion stage only; battery_charge_efficiency and battery_discharge_efficiency stay separate battery/SOC-stage efficiencies. An invalid curve is rejected when saved or passed at runtime; an invalid curve already in the stored configuration is cleared with an error in the log. With number_of_inverters > 1, give a list of exactly number_of_inverters entries, each one curve or [] (the scalar efficiency of that inverter applies); a single curve is not broadcast, because its points are absolute AC watts for one inverter. A curve for the AC-to-DC direction on an inverter with no battery in battery_inverter_index is kept but ignored. Above one inverter, inverter_is_hybrid is not consulted."
+    },
+    "inverter_stress_cost": {
+      "friendly_name": "Hybrid Inverter Stress Cost",
+      "Description": "A virtual cost (Currency/kWh) applied at the inverter's nominal power to penalise high loads. Currently implemented as a quadratic curve (Cost ∝ Power²), incentivising 'low and slow' operation to reduce thermal stress and smooth power flows. With number_of_inverters > 1, accepts a scalar (broadcast to every inverter) or a list of exactly number_of_inverters entries."
+    },
+    "inverter_stress_segments": {
+      "friendly_name": "Hybrid Inverter Stress Segments",
+      "Description": "The number of linear segments used to approximate the stress cost curve. Higher values increase accuracy but may slightly increase computation time. A whole number from 1 to 100."
+    },
+    "compute_curtailment": {
+      "friendly_name": "Set compute curtailment (grid export limit)",
+      "Description": "Set to True to compute a special PV curtailment variable (Default False). When enabled, curtailment that is cost-equivalent is scheduled as late as possible in the optimization horizon. With number_of_inverters > 1, accepts a scalar (broadcast to every inverter) or a list of exactly number_of_inverters entries."
+    },
+    "number_of_inverters": {
+      "friendly_name": "Number of inverters",
+      "Description": "Number of physical inverters in the plant (default 1). With more than one inverter, the per-inverter settings and how the optimizer models them are described in docs/config.md."
+    },
+    "battery_inverter_index": {
+      "friendly_name": "Inverter of each battery",
+      "Description": "Which inverter each battery is attached to: one 0-based inverter number per battery, in the order of the battery lists, so the list needs exactly number_of_batteries entries. Required when number_of_inverters is greater than 1; ignored, with a warning, when it is 1. Two batteries may share an inverter. Every inverter must appear in this list or in pv_plant_inverter_index."
+    },
+    "pv_plant_inverter_index": {
+      "friendly_name": "Inverter of each PV plant",
+      "Description": "Which inverter each PV plant is attached to: one 0-based inverter number per PV plant, in the order of pv_module_model. Required when number_of_inverters is greater than 1; ignored, with a warning, when it is 1. Several plants may share an inverter. Every inverter must appear in this list or in battery_inverter_index."
+    },
+    "cop_solver": {
+      "friendly_name": "Heat-pump COP solver",
+      "Description": "How the temperature-dependent heat-pump COP is resolved for shared thermal tanks. 'static' (default) keeps the constant heating-curve COP - the pre-existing behavior. 'auto' runs an exact dynamic-programming refinement when the static solve's COP is inconsistent with the achieved tank temperature; 'dp' always runs it. Opt in with 'auto' for tanks whose heat pump banks heat well above its curve supply."
+    },
+    "cop_solver_tolerance": {
+      "friendly_name": "COP solver trigger tolerance",
+      "Description": "The DP COP refinement engages when the COP used differs from COP(achieved tank temperature) by more than this many COP units. Defaults to 0.5."
+    },
+    "cop_hx_approach": {
+      "friendly_name": "COP heat-exchanger approach",
+      "Description": "Temperature difference (degC) between a thermal store and the heat pump's working fluid used when evaluating the temperature-dependent COP: the condenser runs at store temperature plus this approach (heating), the evaporator at store temperature minus it (cooling). Used by the COP consistency check and the DP refinement. Defaults to 5."
+    },
+    "load_cost_forecast_method": {
+      "friendly_name": "Load cost method",
+      "Description": "Define the method that will be used for load cost forecast. The options are ‘hp_hc_periods’ for peak and non-peak hours contracts, and ‘csv’ to load custom cost from CSV file."
+    },
+    "load_peak_hour_periods": {
+      "friendly_name": "List peak hour periods",
+      "Description": "A list of peak hour periods for load consumption from the grid. This is useful if you have a contract with peak and non-peak hours."
+    },
+    "tariff_schedule_time_zone": {
+      "friendly_name": "Tariff schedule time zone",
+      "Description": "Optional time zone identifier (for example Etc/GMT-10 for a fixed UTC+10 clock) in which the peak hour periods are written, when the tariff's clock differs from the site time zone. Leave empty to use the site time zone."
+    },
+    "load_peak_hours_cost": {
+      "friendly_name": "Peak hours electrical energy cost",
+      "Description": "The cost of the electrical energy during peak hours"
+    },
+    "load_offpeak_hours_cost": {
+      "friendly_name": "Off-peak hours electrical energy cost",
+      "Description": "The cost of the electrical energy during off-peak hours"
+    },
+    "production_price_forecast_method": {
+      "friendly_name": "PV power production price forecast method",
+      "Description": "Define the method that will be used for PV power production price forecast. This is the price that is paid by the utility for energy injected into the grid. The options are ‘constant’ for a constant fixed value or ‘csv’ to load custom price forecasts from a CSV file."
+    },
+    "photovoltaic_production_sell_price": {
+      "friendly_name": "Constant PV power production price",
+      "Description": "The paid price for energy injected to the grid from excess PV production in currency/kWh."
+    },
+    "capacity_cost_per_kw": {
+      "friendly_name": "Capacity (demand) charge cost",
+      "Description": "Cost in currency per kW applied once to the modelled capacity/demand peak. 0 (default) disables the feature. With capacity_charge_interval_timesteps=1 the peak is the highest eligible positive-import timestep; with N>1 it is the highest eligible completed tariff-interval average. Set this to the marginal billed cost of increasing the applicable peak by 1 kW. A list of two or more rates prices that many independent capacity/demand components in one optimisation (see docs/cookbook/tariff_demand_charge.md, issue #540)."
+    },
+    "capacity_charge_interval_timesteps": {
+      "friendly_name": "Capacity charge tariff measurement interval",
+      "Description": "Number of native optimisation timesteps in one tariff demand-measurement interval. 1 (default) preserves per-timestep capacity charging; N>1 prices completed N-timestep average import. Example: 30-minute demand with a 5-minute optimisation step uses 6. Only effective when capacity_cost_per_kw > 0. If capacity_cost_per_kw is a list of K rates, this is a single shared value or a list of exactly K; any other length is rejected (see docs/cookbook/tariff_demand_charge.md, issue #540)."
+    },
+    "set_use_pv": {
+      "friendly_name": "Enable PV system",
+      "Description": "Set to True if we should consider an solar PV system. Defaults to False"
+    },
+    "weather_forecast_method": {
+      "friendly_name": "Weather forecast method",
+      "Description": "This will define the weather forecast method that will be used. options are 'open-meteo', 'Solcast', 'solar.forecast' (forecast.solar) and 'csv' to load a CSV file. When loading a CSV file this will be directly considered as the PV power forecast in Watts."
+    },
+    "weather_forecast_pv_quantile_bias": {
+      "friendly_name": "PV forecast conservative bias",
+      "Description": "Blend factor that biases a central P50 PV forecast toward its conservative P10 (low) companion. 0 (default) uses P50, preserving existing behaviour. 1 uses P10. Intermediate values blend linearly: estimate = bias*P10 + (1-bias)*P50. With weather_forecast_method set to solcast, EMHASS uses Solcast pv_estimate/pv_estimate10. For caller-supplied forecasts, the same blend applies when pv_power_forecast_p10 is supplied alongside pv_power_forecast; without that companion the existing P50-only path is unchanged. Defaults to 0."
+    },
+    "open_meteo_cache_max_age": {
+      "friendly_name": "Open-Meteo Cache Max Age",
+      "Description": "The maximum age, in minutes, of the cached open-meteo json response, after which a new version will be fetched from Open-Meteo. Defaults to 30."
+    },
+    "set_total_pv_sell": {
+      "friendly_name": "PV straight to grid",
+      "Description": "Set this parameter to true to consider that all the PV power produced is injected to the grid. No direct self-consumption. The default is false, for a system with direct self-consumption."
+    },
+    "set_use_adjusted_pv": {
+      "friendly_name": "Enable adjusted PV system",
+      "Description": "Set to True if we should consider an adjusted solar PV system. Defaults to False"
+    },
+    "adjusted_pv_regression_model": {
+      "friendly_name": "Regression model for adjusted PV",
+      "Description": "Set the type of regression model that will be used to adjust the solar PV production to local conditions. Available models are defined in REGRESSION_METHODS (machine_learning_regressor.py). Defaults to LassoRegression"
+    },
+    "adjusted_pv_solar_elevation_threshold": {
+      "friendly_name": "Solar elevation threshold",
+      "Description": "This is the solar elevation threshold parameter used to identify the early morning or late evening periods. Defaults to 10."
+    },
+    "adjusted_pv_model_max_age": {
+      "friendly_name": "Adjusted PV model maximum age",
+      "Description": "Maximum age in hours before the adjusted PV regression model is re-fitted. If the saved model is older than this value, a new model will be trained using fresh historical data. Set to 0 to force re-fitting on every call. Defaults to 24 hours (1 day)."
+    },
+    "pv_module_model": {
+      "friendly_name": "PV module model",
+      "Description": "The PV module model. Enter the exact CEC database name, or enter the nominal power in Watts (e.g., 300) to automatically use the closest matching panel. Can be a list for mixed orientation systems."
+    },
+    "pv_inverter_model": {
+      "friendly_name": "PV inverter model",
+      "Description": "The PV inverter model. Enter the exact CEC database name, or enter the nominal AC power in Watts (e.g., 5000) to automatically use the closest matching inverter. Can be a list for mixed orientation systems."
+    },
+    "surface_tilt": {
+      "friendly_name": "The PV panel tilt",
+      "Description": "The tilt angle of your solar panels. Defaults to 30. This parameter can be a list of items to enable the simulation of mixed orientation systems."
+    },
+    "surface_azimuth": {
+      "friendly_name": "The PV azimuth (direction)",
+      "Description": "The azimuth of your PV installation. Defaults to 205. This parameter can be a list of items to enable the simulation of mixed orientation systems."
+    },
+    "modules_per_string": {
+      "friendly_name": "Number of modules per string",
+      "Description": "The number of modules per string. Defaults to 16. This parameter can be a list of items to enable the simulation of mixed orientation systems."
+    },
+    "strings_per_inverter": {
+      "friendly_name": "Number of strings per inverter",
+      "Description": "The number of used strings per inverter. Defaults to 1. This parameter can be a list of items to enable the simulation of mixed orientation systems."
+    },
+    "number_of_deferrable_loads": {
+      "friendly_name": "Number of deferrable loads",
+      "Description": "Define the number of deferrable loads (appliances to shift) to consider. Defaults to 2. At most 100. Each load and each battery in use counts against a budget of 100000 in all: (deferrable loads + batteries in use) x the time steps of one solve (prediction_horizon for naive-mpc-optim, else delta_forecast_daily x 1440 / optimization_time_step), on a request and on a save. A request that gives no more than the saved configuration gives over its own forecast grid is judged as the saved configuration is (warned, and refused over four times the budget); a naive-mpc-optim horizon is measured against that grid too. Per-load numbers (powers, hours, time steps, startup penalty, max cost, startups) must be finite and at most 1e15 in size, the powers not negative, the time steps and startups whole; each entry of the per-load flags true or false, or 1 or 0 (a request may also give the text true or false); a per-load number may not be true or false. A save that breaks one gets a 400 naming the key; a value saved before and sent back unchanged is kept."
+    },
+    "nominal_power_of_deferrable_loads": {
+      "friendly_name": "Deferrable load nominal power",
+      "Description": "The nominal (calculated max) power for each deferrable load in Watts."
+    },
+    "minimum_power_of_deferrable_loads": {
+      "friendly_name": "Deferrable load minimum power",
+      "Description": "The minimum power for each deferrable load in Watts."
+    },
+    "cost_forecast_per_deferrable_load": {
+      "friendly_name": "Per-load cost forecast",
+      "Description": "Optional per-deferrable-load cost forecast track (Currency/kWh) that overrides the shared load_cost_forecast for that load. Useful for hybrid heating setups where one load (gas boiler) is priced against a gas tariff while another (heat pump) is priced against electricity. Pass null/None for any load that should keep the shared tariff. Runtime parameter - not cached."
+    },
+    "heat_topology": {
+      "friendly_name": "Heat topology (graph model)",
+      "Description": "Declarative directed graph of heat sources, thermal storage, consumers, and flows. When set, EMHASS compiles this into the flat optim_conf primitives (def_load_config, shared_thermal_tanks, deferrable_load_groups, cost_forecast_per_deferrable_load) automatically. Lets you express hybrid heating setups (gas + heat pump feeding the same DHW + buffer) without hand-rolling the deferrable-load indices. See docs/heat_topology.md for the schema."
+    },
+    "is_electric_load": {
+      "friendly_name": "Per-load electric-bus membership",
+      "Description": "Per-deferrable-load boolean. True (default) means the load draws from the electric balance (heat pumps, electric heaters). False means the load consumes a non-electric commodity (gas, oil, district heating) and contributes only to its thermal target, not to the electric power balance. Auto-populated by the heat_topology compiler based on source type but can be overridden directly."
+    },
+    "operating_hours_of_each_deferrable_load": {
+      "friendly_name": "Deferrable load operating hours",
+      "Description": "The total number of hours that each deferrable load should operate. Fractional values are accepted (e.g. 4.5) and the energy delivered is nominal_power * hours; a value that is not a whole number of timesteps is delivered, for semi-continuous loads, as whole steps at the nominal power plus one last remainder step whose average power over the step is the leftover fraction of the nominal power (the load itself is not modulated), and the remainder formulation does not itself require a relaxed solve when other constraints are feasible. The energy is exact within 1e-5 timesteps (at most 1e-5 * nominal_power * timestep Wh). This applies to ordinary semi-continuous deferrable loads, not sequence/thermal/thermal-battery loads. A switch-only executor must run at nominal power for the remainder fraction of the timestep; the reported wattage is only an interval average, not the load's instantaneous consumption, so instantaneous grid, inverter and equipment limits must be enforced independently of the step average. For whole timesteps at the nominal power naive-mpc-optim accepts operating_timesteps_of_each_deferrable_load at runtime, one entry per load (it makes EMHASS ignore the hours of all loads)."
+    },
+    "treat_deferrable_load_as_semi_cont": {
+      "friendly_name": "Deferrable load as semi-continuous (on/off) variable",
+      "Description": "When configuring a deferrable load, set treat_deferrable_load_as_semi_cont = True if the device should only switch fully on or off (for example, a basic hot water heater), or set treat_deferrable_load_as_semi_cont = False if the device supports variable power control within its range (for example, an EV charger with adjustable charging rate)."
+    },
+    "set_deferrable_load_single_constant": {
+      "friendly_name": "Deferrable load run single constant per optimization",
+      "Description": "Define if we should set each deferrable load as a constant fixed value variable with just one startup for each optimization task"
+    },
+    "set_deferrable_startup_penalty": {
+      "friendly_name": "Set deferrable startup penalty",
+      "Description": "For penalty P, each time the deferrable load turns on will incur an additional cost of nominal_power (kW) * cost_of_electricity * time step at that time"
+    },
+    "deferrable_power_change_cost": {
+      "friendly_name": "Deferrable power-change cost",
+      "Description": "Optional soft preference for smoother power setpoints on ordinary modulating electric loads. Each kW of absolute setpoint change costs this many currency units, including changes between adjacent optimization steps; zero disables it. Semi-continuous, single-constant, sequence, thermal and non-electric loads are unaffected. This does not limit ramps or change required energy, and it does not assume a change to zero after the forecast horizon."
+    },
+    "deferrable_load_max_cost": {
+      "friendly_name": "Deferrable load max cost",
+      "Description": "Maximum acceptable cost for scheduling each deferrable load. If the cost to schedule the load (including startup penalty) exceeds this threshold, the load will not be scheduled. Set to 0 to disable and make load scheduling mandatory."
+    },
+    "set_deferrable_max_startups": {
+      "friendly_name": "Maximum startups for deferrable loads",
+      "Description": "Set the maximum number of times each deferrable load can be turned on during the optimization horizon. Set to 0 to disable this limit."
+    },
+    "def_minimum_on_time": {
+      "friendly_name": "Minimum ON-time for deferrable loads",
+      "Description": "Per-load minimum number of consecutive optimization timesteps a load must stay ON once started (min-up-time / short-cycle protection). One integer per deferrable load. Set to 0 (default) to disable for that load -- default-off, exact no-op. 1 timestep = optimization_time_step minutes (e.g. 3 timesteps at 30-min resolution = 90 minutes minimum run). Intended primarily for treat_deferrable_load_as_semi_cont loads (heat pumps, AC, pumps) where the ON/OFF binary is tightly coupled to the full nominal power. For plain/continuous-power loads the constraint holds the binary state ON but the power level may be fractional. Composes cleanly with set_deferrable_max_startups (independent constraints). Note: when the minimum ON window cannot fit within the load's operating-window end, the solver simply does not start the load for that horizon rather than forcing infeasibility. Each entry is at most 5760. With def_minimum_off_time, at most 5000000 terms in all, on a request and on a save: for each load, the time steps of one solve x the smaller of its minimum time and those time steps (the constraints grow with both). The count is on the safe side: it takes in every load but a sequence one, also those the optimizer adds no minimum time constraints for (a load that is not semi-continuous and has no minimum power or startup penalty, and a single-constant load, which the relaxed retry after a failed solve builds them for), and it counts each step's window as a whole minimum time where the optimizer cuts the windows at the horizon end, so it can be up to twice the terms the solve has. A request that gives no more terms than the saved configuration gives over its own forecast grid is judged as the saved configuration is (warned, and refused over four times the bound); a naive-mpc-optim horizon is measured against that grid too."
+    },
+    "def_minimum_off_time": {
+      "friendly_name": "Minimum OFF-time for deferrable loads",
+      "Description": "Per-load minimum number of consecutive optimization timesteps a load must stay OFF once it stops (min-down-time / short-cycle protection). One integer per deferrable load. Set to 0 (default) to disable for that load -- default-off, exact no-op. 1 timestep = optimization_time_step minutes (e.g. 3 timesteps at 30-min resolution = 90 minutes minimum off-time). Intended primarily for treat_deferrable_load_as_semi_cont loads (heat pumps, AC, compressors) where rapid ON-OFF-ON cycling causes wear or violates manufacturer limits. Composes cleanly with def_minimum_on_time and set_deferrable_max_startups (independent constraints). Note: when the minimum OFF window cannot fit within the remaining horizon, the solver simply defers the next start; the problem stays Optimal. Excludes single-constant and sequence loads (same gating as def_minimum_on_time). Each entry is at most 5760. With def_minimum_on_time, at most 5000000 terms in all, on a request and on a save: for each load, the time steps of one solve x the smaller of its minimum time and those time steps (the constraints grow with both). The count is on the safe side: it takes in every load but a sequence one, also those the optimizer adds no minimum time constraints for (a load that is not semi-continuous and has no minimum power or startup penalty, and a single-constant load, which the relaxed retry after a failed solve builds them for), and it counts each step's window as a whole minimum time where the optimizer cuts the windows at the horizon end, so it can be up to twice the terms the solve has. A request that gives no more terms than the saved configuration gives over its own forecast grid is judged as the saved configuration is (warned, and refused over four times the bound); a naive-mpc-optim horizon is measured against that grid too."
+    },
+    "start_timesteps_of_each_deferrable_load": {
+      "friendly_name": "Deferrable start timestamp",
+      "Description": "The timestep as from which each deferrable load is allowed to operate (if you don’t want the deferrable load to use the whole optimization time window). If you specify a value of 0 (or negative), the deferrable load will be optimized as from the beginning of the complete prediction horizon window."
+    },
+    "end_timesteps_of_each_deferrable_load": {
+      "friendly_name": "Deferrable end timestamp",
+      "Description": "The timestep before which each deferrable load should operate. The deferrable load is not allowed to operate after the specified time step. If a value of 0 (or negative) is provided, the deferrable load is allowed to operate in the complete optimization window)"
+    },
+    "publish_deferrable_load_states": {
+      "friendly_name": "Publish deferrable load command states",
+      "Description": "When true, EMHASS additionally publishes one interpretable command sensor per deferrable load (sensor.p_deferrableN_state) whose state is 'on', 'off' or 'variable' for the current timestep, with the full optimized on/off/variable plan as a 'schedule' attribute. This lets automations act on a clear command instead of thresholding the power forecast themselves. Defaults to false."
+    },
+    "set_use_battery": {
+      "friendly_name": "Enable Battery",
+      "Description": "Set to True if we should consider an energy storage device such as a Li-Ion battery. Defaults to False"
+    },
+    "number_of_batteries": {
+      "friendly_name": "Number of batteries",
+      "Description": "Define the number of physical batteries in the plant. Defaults to 1. When greater than 1, every per-battery array parameter below (capacity, power limits, efficiencies, SOC min/max/target, stress cost, weight_battery_charge/discharge, SOC deficit/surplus threshold/cost) accepts either a single scalar (broadcast to every battery) or a list of exactly this many entries. See docs/config.md for the full broadcast/nesting semantics. At most 100. With set_use_battery, each load and each battery in use counts against a budget of 100000 in all: (deferrable loads + batteries in use) x the time steps of one solve (prediction_horizon for naive-mpc-optim, else delta_forecast_daily x 1440 / optimization_time_step), on a request and on a save."
+    },
+    "set_use_battery_identification": {
+      "friendly_name": "Use battery self-identification",
+      "Description": "Opt-in, default off. When enabled, EMHASS learns the battery usable capacity and round-trip efficiency from Home Assistant history (signed battery power and measured state of charge) instead of relying only on the hand-entered values. It requires set_use_battery to be true and the sensor_power_battery and sensor_battery_state_of_charge sensors. In v1 this is advisory only: it never changes the configured battery values used by the optimizer. Defaults to false."
+    },
+    "battery_identification_trust_tier": {
+      "friendly_name": "Battery identification trust tier",
+      "Description": "Controls what battery self-identification does with its estimate. 'observe' (default) writes the estimate to a JSON file and the log only. 'suggest' additionally publishes two read-only Home Assistant sensors (identified capacity and round-trip efficiency) and logs a recommendation. Neither tier changes the configured battery values used by the optimizer. Defaults to 'observe'."
+    },
+    "battery_identification_model_max_age": {
+      "friendly_name": "Battery identification model maximum age",
+      "Description": "Maximum age in hours before the battery identification estimate is re-fitted from fresh Home Assistant history. If the saved result is older than this value, a new estimate is produced. Set to 0 to force re-fitting on every call. Defaults to 24 hours (1 day)."
+    },
+    "set_nocharge_from_grid": {
+      "friendly_name": "Forbid charging battery from grid",
+      "Description": "Set this to true if you want to forbid charging the battery from the grid. The battery will only be charged from excess PV"
+    },
+    "set_nodischarge_to_grid": {
+      "friendly_name": "Forbid battery discharge to the grid",
+      "Description": "Set this to true if you want to forbid discharging battery power to the grid."
+    },
+    "set_battery_first_priority": {
+      "friendly_name": "Drain battery before grid import",
+      "Description": "Set this to true to prefer draining stored battery energy before importing from the grid, so the battery is used up before any import while it is still above its minimum SoC. Useful on a flat (non time-of-use) tariff. This is a soft penalty, not a hard constraint: importing while the battery is charged is heavily penalized so drain-first wins on a flat tariff, but the optimizer can still import when that is the only feasible option, so it will not make the problem infeasible."
+    },
+    "set_battery_dynamic": {
+      "friendly_name": "Set Battery dynamic (dis)charge power limiting",
+      "Description": "Set a power dynamic limiting condition to the battery power. This is an additional constraint on the battery dynamic in power per unit of time (timestep), which allows you to set a percentage of the battery’s nominal full power as the maximum power allowed for (dis)charge."
+    },
+    "battery_dynamic_max": {
+      "friendly_name": "Maximum percentage of battery discharge per hour",
+      "Description": "Accepts values between 0 and 1. The maximum positive (for discharge) allowed power variation (in percentage of battery maximum power) per hour. The solver will automatically scale this limit down based on your chosen timestep duration."
+    },
+    "battery_dynamic_min": {
+      "friendly_name": "Maximum percentage of battery charge per hour",
+      "Description": "The maximum negative (for charge) allowed power variation (in percentage of battery maximum power) per hour. The solver will automatically scale this limit down based on your chosen timestep duration."
+    },
+    "weight_battery_discharge": {
+      "friendly_name": "Add cost weight for battery discharge",
+      "Description": "An additional weight (currency/ kWh) applied in the cost function to battery usage for discharging. With number_of_batteries > 1, accepts a scalar (broadcast) or a list of one entry per battery, each entry itself a scalar or a time series - see docs/config.md for the nesting rules."
+    },
+    "weight_battery_charge": {
+      "friendly_name": "Add cost weight for battery charge",
+      "Description": "An additional weight (currency/ kWh) applied in the cost function to battery usage for charging. With number_of_batteries > 1, accepts a scalar (broadcast) or a list of one entry per battery, each entry itself a scalar or a time series - see docs/config.md for the nesting rules."
+    },
+    "battery_discharge_power_max": {
+      "friendly_name": "Max battery discharge power",
+      "Description": "The maximum discharge power in Watts. With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries."
+    },
+    "battery_charge_power_max": {
+      "friendly_name": "Max battery charge power",
+      "Description": "The maximum charge power in Watts. With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries."
+    },
+    "battery_self_discharge_power": {
+      "friendly_name": "Battery self-discharge power",
+      "Description": "Constant battery-side DC power lost to self-discharge in Watts. Defaults to 0 (disabled). The optimizer accounts for this drain in the battery state of charge, stops drawing when stored energy reaches 0 Wh, and recharges to respect the minimum state of charge when it can. With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries."
+    },
+    "battery_charge_power_derating": {
+      "friendly_name": "Charge power derating",
+      "Description": "Optional table describing how the BMS steps its charge limit down as the battery fills, so the optimizer stops planning charge the battery cannot deliver. Each row is [soc_threshold, power_max], both given as percentage/100, ascending by state of charge: above soc_threshold the charge power is capped at that much of the maximum charge power. [[0.5, 0.84], [0.7, 0.42], [0.9, 0.23]] means 84% of the maximum above 50% state of charge, 42% above 70% and 23% above 90%; below the first threshold the flat maximum applies. Empty (the default) keeps the single flat maximum. With number_of_batteries > 1, accepts one shared table or a list of exactly number_of_batteries tables. An unusable value is ignored, with an error in the log."
+    },
+    "battery_discharge_efficiency": {
+      "friendly_name": "Battery discharge efficiency",
+      "Description": "The discharge efficiency. (percentage/100). With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries."
+    },
+    "battery_charge_efficiency": {
+      "friendly_name": "Battery charge efficiency",
+      "Description": "The charge efficiency. (percentage/100). With number_of_batteries > 1, Accepts a scalar between 0 and 1 (broadcast to every battery) or a list of exactly number_of_batteries entries."
+    },
+    "battery_nominal_energy_capacity": {
+      "friendly_name": "Battery total capacity",
+      "Description": "The total capacity of the battery stack in Wh. With number_of_batteries > 1, accepts a scalar between 0 and 1 (broadcast to every battery) or a list of exactly number_of_batteries entries."
+    },
+    "battery_minimum_state_of_charge": {
+      "friendly_name": "Minimum Battery charge percentage",
+      "Description": "Accepts values between 0 and 1. The minimum allowable battery state of charge. (percentage/100). With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries."
+    },
+    "battery_maximum_state_of_charge": {
+      "friendly_name": "Maximum Battery charge percentage",
+      "Description": "Accepts values between 0 and 1. The maximum allowable battery state of charge. (percentage/100). With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries."
+    },
+    "battery_target_state_of_charge": {
+      "friendly_name": "Battery desired percentage after optimization",
+      "Description": "Accepts values between 0 and 1. The desired battery state of charge at the end of each optimization cycle. (percentage/100). With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries; also the per-battery fallback target used by the soc_init/soc_final runtime chain."
+    },
+    "battery_stress_cost": {
+      "friendly_name": "Battery Stress Cost",
+      "Description": "A virtual cost (Currency/kWh) applied at the battery's nominal power to penalise high loads. Currently implemented as a quadratic curve (Cost ∝ Power²), incentivising 'low and slow' operation to reduce thermal stress and smooth power flows. With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries."
+    },
+    "battery_stress_segments": {
+      "friendly_name": "Battery Stress Segments",
+      "Description": "The number of linear segments used to approximate the stress cost curve. Higher values increase accuracy but may slightly increase computation time. A whole number from 1 to 100."
+    },
+    "battery_soc_deficit_threshold": {
+      "friendly_name": "Battery SOC deficit threshold",
+      "Description": "The SOC threshold below which deficit penalties apply. For example, 0.20 for 20% SOC. Penalties are applied for every hour and every kWh the SOC is below this value. With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries."
+    },
+    "battery_soc_deficit_cost": {
+      "friendly_name": "Battery SOC deficit cost",
+      "Description": "A virtual cost (Currency/kWh/h) applied for each kWh of SOC deficit per hour. This penalizes periods when the battery SOC falls below the deficit threshold. With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries."
+    },
+    "battery_soc_surplus_threshold": {
+      "friendly_name": "Battery SOC surplus threshold",
+      "Description": "The SOC threshold above which surplus penalties apply. For example, 0.90 for 90% SOC. Penalties are applied for every hour and every kWh the SOC is above this value. Use together with battery_soc_surplus_cost to discourage long dwell near full charge. With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries."
+    },
+    "battery_soc_surplus_cost": {
+      "friendly_name": "Battery SOC surplus cost",
+      "Description": "A virtual cost (Currency/kWh/h) applied for each kWh of SOC above the surplus threshold per hour. This penalizes periods when the battery SOC sits above the surplus threshold, delaying charging into expected solar peaks and reducing time spent near full charge (battery longevity). Defaults to 0.0 (disabled). With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries."
+    },
+    "battery_soc_final_reward_factor": {
+      "friendly_name": "Battery SOC final reward factor",
+      "Description": "If nonzero, a reward for each kWh in the battery at the end of the optimization window exceeding the specified soc_final is given equal to the load_cost at the end of the window multiplied by this factor. If this parameter is left at zero, missing the final SOC is penalized equally in both directions."
+    },
+    "ignore_pv_feedback_during_curtailment": {
+      "friendly_name": "Ignore PV feedback during curtailment",
+      "Description": "When set to true, prevents PV forecast from being updated with real PV data, avoiding flip-flop behavior during curtailment operations"
+    }
+  },
+  "runtime": {
+    "first_time_step_effective_time": {
+      "friendly_name": "First timestep effective time",
+      "Description": "Optional timezone-aware ISO 8601 instant strictly inside the active first native timestep, not earlier than the request clock. For naive-mpc-optim only. Shortens the first timestep without moving the forecast grid. See passing_data.md for supported combinations and caller responsibilities."
+    },
+    "first_time_step_elapsed_import": {
+      "friendly_name": "First timestep elapsed import",
+      "Description": "Average non-negative grid import power (W) from the native first-step start to the effective time, including any projection before actuation. Required with positive capacity charges when shortening the first step. Not a completed native history sample. See passing_data.md."
+    },
+    "prediction_horizon": {
+      "friendly_name": "Prediction horizon",
+      "Description": "Number of timesteps the naive-MPC optimization looks ahead. Defaults to 10. A whole number from 2 to 5760. Only used by the naive-mpc-optim action, which needs at least 5 to plan. See passing_data.md / study_cases/mpc.md."
+    },
+    "soc_init": {
+      "friendly_name": "Initial battery state of charge",
+      "Description": "Battery state of charge at the start of the horizon, as a fraction in [0,1] (NOT percent). Defaults to battery_target_state_of_charge when omitted. If passed outside [battery_minimum_state_of_charge, battery_maximum_state_of_charge] a warning is logged and the real SOC is kept for optimization recovery. Only used by naive-mpc-optim. See passing_data.md."
+    },
+    "soc_final": {
+      "friendly_name": "Final battery state of charge",
+      "Description": "Target battery state of charge at the end of the horizon, as a fraction in [0,1] (NOT percent). Defaults to battery_target_state_of_charge when omitted; clamped to [battery_minimum_state_of_charge, battery_maximum_state_of_charge] if out of range. Independent of soc_init. Only used by naive-mpc-optim. See passing_data.md."
+    },
+    "soc_target": {
+      "friendly_name": "Intermediate battery state of charge target",
+      "Description": "Optional minimum battery state of charge, as a fraction in [0,1] (NOT percent), that must be reached by soc_target_timestep, after which the battery is free to discharge again. Defaults to no intermediate target (None) so behaviour is unchanged when omitted. Clamped to [battery_minimum_state_of_charge, battery_maximum_state_of_charge] if out of range. An unreachable target by its timestep makes the problem infeasible. Only used by naive-mpc-optim. See issue #553 and passing_data.md."
+    },
+    "soc_target_timestep": {
+      "friendly_name": "Intermediate SOC target timestep",
+      "Description": "The 0-based horizon timestep by which soc_target must be met. Defaults to the last timestep when soc_target is given but this is omitted; clamped to [0, prediction_horizon-1]. Ignored when soc_target is not set. Only used by naive-mpc-optim. See issue #553 and passing_data.md."
+    },
+    "battery_availability": {
+      "friendly_name": "Battery availability (EV / V2G)",
+      "Description": "Optional, one entry per battery: null (always available), a number, or a list with one value per timestep. Each value is a fraction in [0,1] (NOT percent) that scales the battery's charge and discharge power limits; 0 = not connected, its SOC is then frozen. A soc_target without timestep applies at the battery's last available timestep (the departure). Defaults to always available, so behaviour is unchanged when omitted. Only used by naive-mpc-optim. See passing_data.md."
+    },
+    "battery_discharge_energy_max": {
+      "friendly_name": "Battery discharge energy budget (EV / V2G)",
+      "Description": "Optional, one entry per battery: the maximum energy (Wh, battery side) the battery may deliver over the horizon, or null for no cap, e.g. a V2G warranty budget. Applies to one run: pass the budget that is still left on every call. Must be >= 0. Only used by naive-mpc-optim. See passing_data.md."
+    },
+    "battery_discharge_availability": {
+      "friendly_name": "Battery discharge availability",
+      "Description": "Optional, one entry per battery: null (no cap), a number, or a list with one value per timestep. Each value is a fraction in [0,1] (NOT percent) that scales only the battery's discharge power limit; 0 = the battery may not discharge in that step, while charging stays allowed. Same shape and validation as battery_availability, and multiplied with it. Defaults to no cap, so behaviour is unchanged when omitted. Only used by naive-mpc-optim. See passing_data.md."
+    },
+    "soc_floor": {
+      "friendly_name": "Battery state of charge floor per timestep",
+      "Description": "Optional minimum battery state of charge for each timestep, as a fraction in [0,1] (NOT percent), held through each step (its start and its end). One entry per battery: null (no floor) or a list with one value per timestep; with one battery a flat list is its series. null or a value at or below battery_minimum_state_of_charge means no floor at that step; a value above battery_maximum_state_of_charge is lowered to it; a list shorter than the horizon means no floor after it. The floor is soft: it is held whenever the battery can hold it, and a plan that cannot is still made, with a warning logged. A run that starts under the floor keeps that shortfall instead of charging back up: the battery is held at soc_init (no discharge) and a later rise is built by its own increase. A floor out of reach is lowered to what the battery can reach by then (warning logged). Defaults to no floor, so behaviour is unchanged when omitted. Only used by naive-mpc-optim. See passing_data.md."
+    },
+    "def_availability": {
+      "friendly_name": "Deferrable load availability",
+      "Description": "Optional, one entry per deferrable load: null (always available), a number, or a list with one value per timestep. Each value is a fraction in [0,1] (NOT percent) that scales the load's nominal power ceiling for that timestep; 0 = the load must not run, whatever else would force it on (def_current_state, def_current_power, minimum on-time). A semi-continuous load runs at its ON level or not at all, so for it any value below 1 blocks the step. Same shape and validation as battery_availability. Defaults to always available, so behaviour is unchanged when omitted. Only used by naive-mpc-optim. See passing_data.md."
+    },
+    "current_period_peak": {
+      "friendly_name": "Current billing-period peak grid import",
+      "Description": "Optional peak grid import already incurred during the current billing period, in Watts, used to floor the demand/capacity charge so the optimisation does not chase a new peak below one already locked in this period. Only the import above this value is worth shaving. Only effective when capacity_cost_per_kw > 0; ignored otherwise. Defaults to no floor (None -> 0.0) so behaviour is unchanged when omitted. A negative, non-finite (NaN/inf) or non-numeric value is ignored with a warning. Used by naive-mpc-optim and dayahead-optim. With capacity_charge_interval_timesteps=1 use the highest eligible positive-import timestep; with N>1 current_period_peak must be expressed in the same measurement basis as the epigraph - the highest eligible already-completed tariff measurement-interval average. The currently open interval is represented by capacity_charge_current_interval_history (naive-mpc-optim only), not current_period_peak. When capacity_cost_per_kw is a list of K rates (issue #540 Part B) this must be a list of exactly K entries (one incumbent per component, independently validated) rather than a single value; a non-list or wrong-length value is ignored for every component with one warning, never partially applied. See issue #623 and passing_data.md."
+    },
+    "capacity_charge_window": {
+      "friendly_name": "Capacity charge demand-window mask",
+      "Description": "Optional per-timestep mask restricting the demand/capacity charge to a tariff's demand window: a list of weights in [0, 1] of length prediction_horizon, aligned like load_cost_forecast. With N=1 the mask applies per native timestep (the peak_import epigraph only prices timesteps where the mask is non-zero); with N>1 the mask value at each completed tariff-interval endpoint determines that completed interval's eligibility/weight, so tariff demand-window boundaries should align with tariff measurement-interval boundaries. The caller owns the business-day / holiday / season calendar - EMHASS stays tariff-agnostic. Only effective when capacity_cost_per_kw > 0; ignored otherwise. Defaults to unset (None -> all timesteps priced), identical to behaviour without this key. An invalid mask (non-numeric, NaN/inf, shorter than the horizon) is ignored with a warning; a longer mask is truncated; values outside [0, 1] are clipped. When capacity_cost_per_kw is a list of K rates (issue #540 Part B) this must be a list of exactly K independent prediction_horizon-length masks (one per component, never shared or reused between components) rather than a single mask; a non-list or wrong-length outer value is ignored for every component with one warning. Only used by naive-mpc-optim. See issues #540 / #623 and passing_data.md."
+    },
+    "capacity_charge_consideration": {
+      "friendly_name": "Capacity charge MPC consideration weight",
+      "Description": "Optional per-timestep MPC capacity consideration weight, SEPARATE from capacity_charge_window: a list of weights in [0, 1] of length prediction_horizon, aligned like capacity_charge_window. capacity_charge_window says where the tariff allows a billed peak to be set (eligibility); capacity_charge_consideration says whether an otherwise tariff-eligible prospective timestep/interval participates in THIS solve's prospective capacity peak. It can only narrow what capacity_charge_window already allows, never widen it, and never scales or erases current_period_peak (realised billing history). An excluded timestep stays tariff-eligible and is only capacity-unpriced in this solve: removing its capacity contribution also makes it comparatively attractive for import/charging, so the internal capacity-peak term may remain low or 0 while the plan still schedules substantial import there. Ordinary usage is 0/1 (considered or not); this is not a fractional billing discount or a probability. With N=1 the weight applies per native timestep; with N>1 the weight at each completed tariff-interval endpoint determines that interval's consideration, so consideration boundaries should align with tariff measurement-interval boundaries. Only effective when capacity_cost_per_kw > 0; ignored otherwise. Defaults to unset (None -> every tariff-eligible timestep/interval considered), identical to behaviour without this key. An invalid vector (non-numeric, NaN/inf, shorter than the horizon) is ignored with a warning; a longer vector is truncated; values outside [0, 1] are clipped. When capacity_cost_per_kw is a list of K rates (issue #540 Part B) this must be a list of exactly K independent prediction_horizon-length weight vectors (one per component) rather than a single vector; a non-list or wrong-length outer value is ignored for every component with one warning. Only used by naive-mpc-optim. See issue #540 and passing_data.md."
+    },
+    "capacity_charge_current_interval_history": {
+      "friendly_name": "Realised import history for the open tariff interval",
+      "Description": "Optional average positive grid-import power in Watts for native timesteps already elapsed in the currently open tariff interval, oldest to newest. Length 0..capacity_charge_interval_timesteps-1 encodes the interval phase. Only used by naive-mpc-optim when capacity_cost_per_kw > 0 and N>1; invalid history is ignored with a warning and treated as empty. When capacity_cost_per_kw is a list of K rates (issue #540 Part B) this must be a list of exactly K independent histories (one per component, each against that component's own capacity_charge_interval_timesteps) rather than a single history; a non-list or wrong-length outer value is ignored for every component with one warning."
+    },
+    "operating_timesteps_of_each_deferrable_load": {
+      "friendly_name": "Operating timesteps of each deferrable load",
+      "Description": "Per-deferrable-load total number of operating timesteps over the horizon (the timestep-based alternative to operating_hours_of_each_deferrable_load, preferred for sub-hour steps). One int per deferrable load. Only used by naive-mpc-optim. See passing_data.md."
+    },
+    "alpha": {
+      "friendly_name": "Alpha (forecast weight)",
+      "Description": "Weight applied to the forecast term when mixing forecast and measured load in the now/current model. Defaults to 0.5. Used together with beta. See forecasts.md."
+    },
+    "beta": {
+      "friendly_name": "Beta (measured weight)",
+      "Description": "Weight applied to the measured/persistence term when mixing forecast and measured load in the now/current model. Defaults to 0.5. Complement to alpha. See forecasts.md."
+    },
+    "weather_forecast_cache": {
+      "friendly_name": "Weather forecast cache (write)",
+      "Description": "If true, save the computed weather/PV forecast to a cache file for later reuse (e.g. Solcast) so subsequent calls avoid re-hitting the forecast API. Defaults to false. See forecasts.md."
+    },
+    "weather_forecast_cache_only": {
+      "friendly_name": "Weather forecast cache only",
+      "Description": "If true, only use cached weather/PV forecast data and raise an error if the cache is missing (prevents accidental API calls). Defaults to false. See forecasts.md."
+    },
+    "def_current_state": {
+      "friendly_name": "Deferrable current state",
+      "Description": "Per-deferrable-load boolean list indicating whether each load is currently running at t0, so the optimizer does not penalize a startup for a load that is already on. One boolean per deferrable load. See passing_data.md."
+    },
+    "def_current_on_timesteps": {
+      "friendly_name": "Deferrable elapsed ON timesteps",
+      "Description": "Per-load integer list: how many consecutive optimization timesteps each load has already been ON at the start of this horizon. Used together with minimum_on_time_of_each_deferrable_load (def_minimum_on_time) to force the remaining on-time from an in-progress minimum-ON window. Example: if N=3 and the load has already been on for 2 timesteps, remaining=1 step is forced ON from t=0. Only meaningful when def_current_state[k]=true and minimum_on_time_of_each_deferrable_load[k]>0. When absent, no initial-run forcing is applied (NOT assumed zero). Related to issue #605 (rolling-window tracking). One non-negative integer per deferrable load."
+    },
+    "def_current_off_timesteps": {
+      "friendly_name": "Deferrable elapsed OFF timesteps",
+      "Description": "Per-load integer list: how many consecutive optimization timesteps each load has already been OFF at the start of this horizon. Used together with def_minimum_off_time to enforce the remaining off-time from an in-progress minimum-OFF window. Example: if N=3 and the load has already been off for 1 timestep, remaining=2 steps are forced OFF from t=0. Only meaningful when def_current_state[k]=false and def_minimum_off_time[k]>0. When absent, no initial-run forcing is applied (NOT assumed zero). One non-negative integer per deferrable load."
+    },
+    "def_current_power": {
+      "friendly_name": "Current power of deferrable loads",
+      "Description": "Per-load actual power (watts) each deferrable load is drawing right now, at the start of the optimization horizon. When greater than 0, the optimizer pins P_deferrable[k] at the first timestep to this value, forces the load ON at that timestep, and suppresses the phantom startup penalty for it. One non-negative float per deferrable load, in the same order as nominal_power_of_deferrable_loads; default null (absent key) is an exact no-op so today's behaviour is preserved. This is a separate runtime input rather than an extension of def_current_state, so the binary on/off decision stays strict and fractional watt values cannot weaken it. For treat_deferrable_load_as_semi_cont loads the power is nominal when on, so the supplied wattage acts only as an on/off signal (the load is forced ON at t=0, at nominal power or, when less than one step of energy remains, at the average power of the fractional remainder step; the value pin is omitted). For loads with minimum_power_of_deferrable_loads > 0 the supplied value should be >= the configured minimum, and for all loads it should be <= nominal_power_of_deferrable_loads; values outside those bounds make the solve infeasible (the value is never silently clamped). Single-constant, sequence (list-valued nominal power) and thermal loads ignore this input; use def_current_state for a currently-running single-constant load. Runtime-overridable on every optimization tick without a cache rebuild. Related to issue #605."
+    },
+    "def_current_operating_timesteps": {
+      "friendly_name": "Completed operating timesteps of deferrable loads",
+      "Description": "Per-load integer list: how many operating timesteps each must-run deferrable load has already completed today at the start of this optimization horizon. The optimizer schedules only the REMAINDER: required_timesteps and target_energy are each decremented by the elapsed amount, clamped at 0. Applies to both standard and single_constant must-run loads. Default null (absent key) is an exact no-op -- today's plan is unchanged. Example: if a load requires 6 timesteps total and has already run for 2, only 4 remain for this solve. One non-negative integer per deferrable load, in the same order as nominal_power_of_deferrable_loads. The counter counts whole steps, not energy: a fractional remainder step of a semi-continuous load counts as one step, so if the requirement can change after it has run, calculate the remaining hours from the actually delivered energy (new total minus delivered energy divided by nominal power) and leave this counter at 0 for that load, otherwise the delivered steps are counted twice. Do not also send operating_timesteps_of_each_deferrable_load in that request: it overrides the hours of every load, so the remaining hours would be ignored and the full step requirement scheduled again. State labels are not a delivered-energy measurement. The daily reset boundary is the caller's responsibility (EMHASS does not track wall-clock day rollover). Runtime-overridable on every optimization tick without a cache rebuild. Related to issue #983."
+    },
+    "def_load_config": {
+      "friendly_name": "Deferrable load special config",
+      "Description": "Per-deferrable-load special configuration carrying the thermal_config / thermal_battery models. Deep, evolving nested schema; not inlined here. See the linked documentation for the full structure."
+    },
+    "shared_thermal_tanks": {
+      "friendly_name": "Shared thermal tanks",
+      "Description": "Runtime list of shared thermal storage tanks (multi-source storage): the manual flat alternative to heat_topology (issue #539). Each tank object carries id, load_ids, volume, start_temperature, min/max_temperatures, and demand fields - the same schema the heat_topology compiler emits; each load in load_ids needs a def_load_config entry with a thermal_source block (efficiency, supply_temperature or heating_curve). Ignored with a warning if not a list of objects. When heat_topology is also set, the compiled topology replaces this list (unless extend_deferrable_loads is true, which keeps it and appends the topology's tanks)."
+    },
+    "shared_tank_start_temperatures": {
+      "friendly_name": "Shared tank start temperatures",
+      "Description": "Per-tank start-temperature override keyed by tank id, e.g. {\"dhw\": 48.5}. Applied after the heat_topology compile, so it patches manual and compiled tanks alike - the per-run analog of soc_init / heater_start_temperatures for MPC loops feeding a live tank sensor. Unknown tank ids and non-numeric values are ignored with a warning."
+    },
+    "shared_tank_prior_heat": {
+      "friendly_name": "Shared tank prior heat",
+      "Description": "Per-tank heat already produced but not yet arrived because of thermal_inertia, keyed by tank id: thermal kWh for each of the last L steps, oldest first, e.g. {\"house\": [0.8, 1.4]}. The initial condition for the lag under rolling MPC. Absent keeps the cold-start behaviour. A malformed entry is ignored with a warning."
+    }
+  },
+  "plots": {
+    "results_title": "EMHASS optimization results",
+    "results_plots": "Plotting latest optimization results",
+    "results_table": "Last run optimization results table",
+    "results_summary": "Summary table for latest optimization results",
+    "analytics_title": "How to Read Advanced Analytics",
+    "analytics_balance_title": "Energy Balance Donuts (kWh):",
+    "analytics_balance_body": "Compares where energy came from (PV generation, grid import, battery discharge) against where it was consumed or stored (base home load, each deferrable load, battery charge, grid export) over the horizon.",
+    "analytics_hist_title": "Power Distribution Histograms:",
+    "analytics_hist_body": "Shows how frequently each asset operates at given wattage levels—useful to spot standby base loads vs peak appliance plateaus.",
+    "analytics_heatmap_title": "System Power Matrix Heatmap:",
+    "analytics_heatmap_body": "Displays the 2D time-by-channel flow intensity (red/positive = supply/import/discharge, blue/negative = export/battery charging).",
+    "analytics_load_title": "Load Forecast Effectiveness:",
+    "analytics_load_body": "Compares predicted base load against your historical diurnal median and IQR band (with MAE, RMSE, MAPE, and R² baseline-deviation metrics relative to that historical baseline).",
+    "power_schedule": "Systems powers schedule after optimization results",
+    "soc_schedule": "Battery state of charge schedule after optimization results",
+    "thermal_schedule": "Thermal loads temperature schedule",
+    "cost_schedule": "Systems costs obtained from optimization results",
+    "energy_balance": "Energy Balance & Allocation Breakdown (kWh)",
+    "supply_mix": "Energy Supply Mix (kWh)",
+    "allocation_mix": "Energy Allocation Mix (kWh)",
+    "histograms": "Power Distribution Histograms",
+    "heatmap": "System Power Matrix Heatmap",
+    "load_effectiveness": "Load Forecast Effectiveness",
+    "pv_load_overview": "PV & Load Forecast Overview",
+    "pv_load_quantiles": "PV & Load Forecast with Uncertainty Quantiles ({detail})",
+    "battery_sources": "Battery Charging Sources & Discharging Destinations (Estimated)",
+    "fed_prices": "Federated Coordinator Dual & Shadow Prices",
+    "fed_nodes": "Federated Sub-Meter / Node Power Flows",
+    "fed_shares": "Federated Device Cost / Value Shares{detail}",
+    "stage_times": "Pipeline Stage Execution Times{detail}",
+    "calib_errors": "Forecast Error Comparison Across Methods (MAE & RMSE)",
+    "calib_actual": "Load Forecast Calibration — Actual vs Forecast Methods",
+    "calib_title": "Load forecast calibration",
+    "calib_window": "Actual vs forecast methods over the validation window ({start} to {end})",
+    "calib_metrics": "Accuracy metrics by method and split (train / test / val)",
+    "calib_caveats": "Typical is derived from the retrieved history window, not the long-term typical profile used in production, and it requires prior same-month, same-weekday history so it may cover fewer days than the other methods on a short window (compare the n columns). The skill score compares each method against naive on the days they both cover. The train column is in-sample for mlforecaster and not applicable (no fit step) for naive and typical. Mlforecaster is fit fresh with a LinearRegression baseline.",
+    "thermal_trajectory": "Predicted vs Actual Indoor Temperature Trajectory",
+    "thermal_lag_sweep": "Thermal Inertia Lag Sweep (0..4 steps)",
+    "thermal_step": "Per-Step Indoor Temperature Change (Actual ΔT vs Tuned Model ΔT)",
+    "axis_timestamp": "Timestamp",
+    "axis_power": "Power (W)",
+    "axis_system_powers": "System powers (W)",
+    "axis_soc": "Battery SOC (%)",
+    "axis_temperature_html": "Temperature (&deg;C)",
+    "axis_temperature": "Temperature (°C)",
+    "axis_costs": "System costs (currency)",
+    "axis_timestep_count": "Timestep Count",
+    "axis_channel": "Channel",
+    "axis_load_power": "Load Power (W)",
+    "axis_battery_power": "Battery Power (+ Charge / - Discharge, W)",
+    "axis_shadow_price": "Shadow Price (currency/kWh)",
+    "axis_device": "Device / Group",
+    "axis_share": "Allocated Cost / Share",
+    "axis_node_power": "Node Power (W)",
+    "axis_duration": "Duration (seconds)",
+    "axis_stage": "Pipeline Stage",
+    "axis_load_method": "Load Forecast Method",
+    "axis_error": "Error (W)",
+    "axis_thermal_lag": "Thermal Inertia Lag",
+    "axis_heater_power": "Heater Power (W)",
+    "axis_heating_rate": "Fitted Heating Rate (°C/h)",
+    "axis_rmse": "Trajectory RMSE (°C)",
+    "axis_delta_t": "ΔT per Timestep (°C)",
+    "pv_p90": "PV P90 (optimistic)",
+    "pv_p50": "PV P50 (median)",
+    "pv_p10": "PV P10 (conservative)",
+    "pv_forecast_used": "PV Forecast Used (P_PV)",
+    "pv_forecast": "PV Forecast (P_PV)",
+    "load_forecast": "Base Load Forecast (P_Load)",
+    "supply": "Supply",
+    "allocation": "Allocation",
+    "pv_generation": "PV Generation",
+    "pv_curtailment": "PV Curtailment",
+    "grid_import": "Grid Import",
+    "grid_export": "Grid Export",
+    "battery_discharge": "Battery Discharge",
+    "battery_charge": "Battery Charge",
+    "base_home_load": "Base Home Load",
+    "conversion_loss": "Inverter / Conversion Loss",
+    "deferrable_load": "Deferrable Load {n}",
+    "iqr_75": "Historical IQR (75%)",
+    "iqr_25": "Historical IQR (25%)",
+    "diurnal_median": "Historical Diurnal Median",
+    "rolling_mean": "Rolling Mean",
+    "forecast_pload": "Forecast P_Load ({method})",
+    "charged_pv": "Charged from Excess PV ({kwh} kWh)",
+    "charged_grid": "Charged from Grid ({kwh} kWh)",
+    "charged_other": "Charged from Other / DC Bus ({kwh} kWh)",
+    "discharged_loads": "Discharged to Home Loads ({kwh} kWh)",
+    "discharged_grid": "Discharged to Grid Export (est., {kwh} kWh)",
+    "test_mae": "Test MAE (W)",
+    "val_mae": "Validation MAE (W)",
+    "test_rmse": "Test RMSE (W)",
+    "val_rmse": "Validation RMSE (W)",
+    "temp_in": "Actual Indoor Temp (T_in)",
+    "temp_set": "Setpoint / Plan Temp Proxy (T_set)",
+    "temp_out": "Outdoor Temp (T_out)",
+    "heater_power": "Heater Power (P_def, W)",
+    "fitted_heating_rate": "Fitted heating_rate (°C/h)",
+    "actual_step": "Actual Step ΔT (°C)",
+    "tuned_step": "Tuned Model Step ΔT (°C)",
+    "table_variable": "Variable",
+    "table_value": "Value",
+    "heatmap_hover": "Time: %{customdata}<br>Channel: %{y}<br>Power: %{z:.1f} W<extra></extra>",
+    "badge_pv_method": "PV Forecast Method: ",
+    "badge_pv_bias": "PV Quantile Bias: ",
+    "badge_pv_bias_p10": "PV Quantile Bias (P10/P50): ",
+    "badge_load_method": "Load Forecast Method: ",
+    "badge_objective": "Objective: ",
+    "axis_time": "Time",
+    "load_subtitle": "Method: {method} | Mean: {mean} W | Peak: {peak} W",
+    "load_subtitle_baseline": "Method: {method} | vs Diurnal Baseline (n={n}): MAE={mae} W, RMSE={rmse} W, MAPE={mape}, R2={r2}",
+    "ml_fit_title": "Custom machine learning forecast model fit",
+    "ml_fit_body": "Plotting train/test forecast model results for {model}",
+    "ml_predict_title": "Custom machine learning forecast model predict",
+    "ml_predict_body": "Performed a prediction using a pre-trained model",
+    "ml_tune_title": "Custom machine learning forecast model tune",
+    "ml_tune_body": "Performed a tuning routine using bayesian optimization for {model}",
+    "ml_forecast_var": "Forecasting variable {variable}",
+    "thermal_title": "Thermal Model Validation & Parameter Auto-Tuning",
+    "thermal_lag_results": "Thermal Inertia Lag Fitting Results (curve_fit)",
+    "thermal_sample": "Predicted vs Actual Time-Series Sample",
+    "thermal_pred_tuned": "Predicted (Tuned: α={alpha}, γ={gamma}, lag={lag}h)",
+    "thermal_pred_current": "Predicted (Current: α={alpha}, γ={gamma}, lag={lag}h)",
+    "thermal_traj_subtitle": "Source: {source} | Trajectory RMSE: Current={current} → Tuned={tuned}",
+    "thermal_lag_tick": "{hours}h ({steps} steps)",
+    "source_influx": "InfluxDB History",
+    "source_ha": "Home Assistant History",
+    "source_runtime": "Runtime Payload",
+    "source_offline": "Offline Synthetic Validation Demo (no live HA/InfluxDB connected)",
+    "thermal_recommended": "Recommended thermal_config for Deferrable Load {n}",
+    "thermal_rmse_improvement": "RMSE Improvement: {current} → {tuned}",
+    "thermal_fit_warning_title": "Insufficient contiguous transitions:",
+    "thermal_fit_warning_body": "Too few uninterrupted adjacent temperature steps were available to fit the model; current coefficients are shown unchanged without a valid prediction score.",
+    "thermal_cooling_title": "Note (cooling-only window):",
+    "thermal_cooling_body": "Heater power remained 0 W across the selected history, so only cooling_constant was fitted; heating_rate and thermal_inertia remain at your current values."
+  }
+}

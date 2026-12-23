@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-i18n-title="ui.config_title">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>EMHASS — Configuration</title>
+    <title data-i18n="ui.config_title">EMHASS — Configuration</title>
     <link rel="icon" type="image/png" href="static/img/emhass_icon.png" />
     <link rel="stylesheet" href="static/style.css" />
   </head>
@@ -12,23 +12,23 @@
       <div class="brand-group">
         <img
           src="static/img/emhass_logo_short.svg"
-          alt="EMHASS logo"
+          alt="EMHASS logo" data-i18n-aria="ui.logo_alt"
           class="brand-logo"
         />
         <div class="brand-text">
-          <h1 class="app-title">EMHASS Configuration</h1>
-          <span class="app-subtitle">Parametric Plant, Forecast, Tariff &amp; Thermal Setup</span>
+          <h1 class="app-title" data-i18n="ui.config_heading">EMHASS Configuration</h1>
+          <span class="app-subtitle" data-i18n="ui.subtitle_config">Parametric Plant, Forecast, Tariff &amp; Thermal Setup</span>
         </div>
       </div>
 
       <div class="header-badges">
-        <span id="emhass-version-badge" class="badge version-badge" title="Installed EMHASS version">
+        <span id="emhass-version-badge" class="badge version-badge" title="Installed EMHASS version" data-i18n-title="ui.installed_version">
           {% if emhass_version %}EMHASS v{{ emhass_version }}{% else %}EMHASS{% endif %}
         </span>
       </div>
 
       <div id="top-links" class="top-links">
-        <a href="./" class="icon icon-btn" title="Back to optimization dashboard">
+        <a href="./" class="icon icon-btn" title="Back to optimization dashboard" data-i18n-title="ui.back_dashboard">
           <svg
             class="feather"
             width="20"
@@ -44,14 +44,14 @@
             <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
             <polyline points="9 22 9 12 15 12 15 22"></polyline>
           </svg>
-          <span class="icon-btn-label">Dashboard</span>
+          <span class="icon-btn-label" data-i18n="ui.dashboard">Dashboard</span>
         </a>
 
         <button
           id="json-toggle"
           type="button"
           class="icon icon-btn"
-          title="Toggle YAML or structured form view"
+          title="Toggle YAML or structured form view" data-i18n-title="ui.toggle_yaml"
         >
           <svg
             class="feather"
@@ -68,7 +68,7 @@
             <polyline points="16 18 22 12 16 6"></polyline>
             <polyline points="8 6 2 12 8 18"></polyline>
           </svg>
-          <span class="icon-btn-label">YAML Box</span>
+          <span class="icon-btn-label" data-i18n="ui.yaml_box">YAML Box</span>
         </button>
 
         <a
@@ -76,7 +76,7 @@
           target="_blank"
           rel="noopener noreferrer"
           class="icon icon-btn"
-          title="Open configuration documentation"
+          title="Open configuration documentation" data-i18n-title="ui.open_config_docs"
         >
           <svg
             class="feather"
@@ -93,24 +93,22 @@
             <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
             <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
           </svg>
-          <span class="icon-btn-label">Docs</span>
+          <span class="icon-btn-label" data-i18n="ui.docs">Docs</span>
         </a>
       </div>
     </header>
 
     <main class="page-shell">
-      <div id="system-overview-badges" class="system-overview-strip" aria-label="Configured system overview"></div>
+      <div id="system-overview-badges" class="system-overview-strip" aria-label="Configured system overview" data-i18n-aria="ui.system_overview"></div>
       <section class="card onboarding-banner">
         <div class="onboarding-cols">
           <div class="onboarding-pill basic-pill">
-            <strong>New to EMHASS (Basic Setup):</strong>
-            Start with <em>Home Assistant &amp; Data</em> (timezone, coordinates, sensors), set
-            <em>Tariff</em> rates, and enable only the hardware you own (PV, Battery, Deferrable or Thermal Loads).
+            <strong data-i18n="ui.onboarding_basic_title">New to EMHASS (Basic Setup):</strong>
+            <span data-i18n="ui.onboarding_basic_body">Start with Home Assistant &amp; Data (timezone, coordinates, sensors), set Tariff rates, and enable only the hardware you own (PV, Battery, Deferrable or Thermal Loads).</span>
           </div>
           <div class="onboarding-pill adv-pill">
-            <strong>Power Users (Advanced):</strong>
-            Use the <em>YAML Box</em> toggle anytime for bulk edits, filter parameters below, or configure
-            multi-inverter topologies, P10/P50 weather quantiles, Federated Dantzig-Wolfe decomposition, and thermal loads.
+            <strong data-i18n="ui.onboarding_adv_title">Power Users (Advanced):</strong>
+            <span data-i18n="ui.onboarding_adv_body">Use the YAML Box toggle anytime for bulk edits, filter parameters below, or configure multi-inverter topologies, P10/P50 weather quantiles, Federated Dantzig-Wolfe decomposition, and thermal loads.</span>
           </div>
         </div>
 
@@ -119,16 +117,16 @@
             id="config-search-input"
             type="text"
             class="config-search-input"
-            placeholder="Search parameter by name or description..."
-            aria-label="Filter configuration parameters by keyword"
+            placeholder="Search parameter by name or description..." data-i18n-placeholder="ui.search_placeholder"
+            aria-label="Filter configuration parameters by keyword" data-i18n-aria="ui.search_aria"
           />
           <select
             id="config-level-filter"
             class="form-select compact-select"
-            aria-label="Filter parameters by setup complexity level"
+            aria-label="Filter parameters by setup complexity level" data-i18n-aria="ui.filter_aria"
           >
-            <option value="basic" selected>Essential / Basic Setup Only</option>
-            <option value="all">All Parameters (Basic + Advanced)</option>
+            <option value="basic" selected data-i18n="ui.filter_basic">Essential / Basic Setup Only</option>
+            <option value="all" data-i18n="ui.filter_all">All Parameters (Basic + Advanced)</option>
           </select>
         </div>
       </section>
@@ -139,12 +137,12 @@
 
       <div class="config-action-bar card">
         <div class="config-action-buttons">
-          <button type="button" id="yaml" class="action-btn">Convert YAML to Form</button>
+          <button type="button" id="yaml" class="action-btn" data-i18n="ui.convert_yaml">Convert YAML to Form</button>
           <button type="button" id="defaults" class="action-btn danger-outline">
-            Reset to Defaults
+            <span data-i18n="ui.reset_defaults">Reset to Defaults</span>
           </button>
           <button type="button" id="save" class="action-btn primary-action">
-            Save Configuration
+            <span data-i18n="ui.save_config">Save Configuration</span>
           </button>
         </div>
         <div id="loader"></div>
@@ -171,10 +169,11 @@
         &copy; Copyright 2021-<span id="current-year">{{ current_year | default(2026) }}</span>
         David HERNANDEZ &bull; EMHASS
         <span class="footer-version">{% if emhass_version %}v{{ emhass_version }}{% endif %}</span>
-        &bull; MIT License
+        &bull; <span data-i18n="ui.mit_license">MIT License</span>
       </p>
     </footer>
 
+    <script src="static/i18n.js"></script>
     <script src="static/configuration_script.js"></script>
   </body>
 </html>

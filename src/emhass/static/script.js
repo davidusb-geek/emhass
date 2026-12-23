@@ -6,7 +6,37 @@
 //basic.html : template html for displaying a minimal view of actions
 
 //on page reload get saved data
+
+function t(key, vars) {
+  if (window.emhassI18n && window.emhassI18n.t) {
+    return window.emhassI18n.t(key, vars);
+  }
+  var catalog = window.EMHASS_UI_EN || {};
+  var shortKey = String(key).indexOf("ui.") === 0 ? String(key).slice(3) : String(key);
+  var text = Object.prototype.hasOwnProperty.call(catalog, shortKey) ? catalog[shortKey] : key;
+  if (!vars) {
+    return text;
+  }
+  return String(text).replace(/\{([a-zA-Z0-9_]+)\}/g, function (_m, name) {
+    return Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : "{" + name + "}";
+  });
+}
+
+function applyI18n(root) {
+  if (window.emhassI18n && window.emhassI18n.apply) {
+    window.emhassI18n.apply(root || document);
+  }
+}
+
+async function whenI18nReady() {
+  if (window.emhassI18n && window.emhassI18n.ready) {
+    await window.emhassI18n.ready;
+  }
+}
+
 window.onload = async function () {
+  await whenI18nReady();
+  applyI18n(document);
   initStaticMeta();
   try {
     await loadBasicOrAdvanced();
@@ -88,7 +118,9 @@ async function loadButtons(page) {
   updateModeBadge(page);
 }
 
-const VIEW_ERROR_PREFIX = "Unable to load the page view: ";
+function viewErrorPrefix() {
+  return t("ui.view_error", { error: "" });
+}
 
 //a template or export-check request still pending after this long fails instead of leaving the page waiting
 //(browsers without AbortSignal.timeout keep waiting, as before). Written without `?.`: this page's script has no
@@ -110,8 +142,9 @@ async function loadView(page) {
     throw new Error(`${file} is incomplete (missing ${missing.join(", ")})`);
   }
   document.getElementById("TabSelection").innerHTML = htmlData; //container element to house basic or advanced data
+  applyI18n(document.getElementById("TabSelection"));
   await loadButtons(page); //load buttons based on basic or advanced
-  if (document.getElementById("alert-text").textContent.includes(VIEW_ERROR_PREFIX)) {
+  if (document.getElementById("alert-text").textContent.includes(viewErrorPrefix())) {
     document.getElementById("alert").style.display = "none"; //only a failed earlier view load is recovered, not another action's error
   }
 }
@@ -182,7 +215,7 @@ async function SwitchBasicOrAdvanced() {
 //report a failed view load in the alert box (the view's own status icons may not exist)
 function showViewError(error) {
   document.getElementById("alert-text").textContent =
-    "\r\n\u2022 " + VIEW_ERROR_PREFIX + error.message;
+    "\r\n\u2022 " + t("ui.view_error", { error: error.message });
   document.getElementById("alert").style.display = "block";
   document.getElementById("alert").style.textAlign = "left";
 }
@@ -235,17 +268,17 @@ async function formAction(action, page) {
       try {
         errorPayload = await response.json();
       } catch (_) {
-        errorPayload = [`Request failed with HTTP ${response.status}`];
+        errorPayload = [t("ui.request_http", { status: response.status })];
       }
       if (!Array.isArray(errorPayload)) {
-        errorPayload = [`Request failed with HTTP ${response.status}`];
+        errorPayload = [t("ui.request_http", { status: response.status })];
       }
       showChangeStatus(response.status, errorPayload);
       return false;
     } catch (error) {
-      const message = error.message || "Request failed";
+      const message = error.message || t("ui.request_failed");
       showChangeStatus("request-error", [actionCompleted
-        ? `Action completed, but updating the results failed: ${message}`
+        ? t("ui.results_update_failed", { error: message })
         : message]);
       return false;
     } finally {
@@ -517,7 +550,7 @@ function inputToJson() {
         "\r\n" +
         error +
         "\r\n" +
-        "JSON Error: String values may not be wrapped in quotes";
+        t("ui.json_error");
       document.getElementById("alert").style.display = "block";
       document.getElementById("alert").style.textAlign = "center";
       return 0;
@@ -684,7 +717,7 @@ function initStaticMeta() {
 function updateModeBadge(mode) {
   const labelEl = document.getElementById("mode-pill-label");
   if (labelEl) {
-    labelEl.textContent = mode === "basic" ? "Basic" : "Advanced";
+    labelEl.textContent = mode === "basic" ? t("ui.basic") : t("ui.advanced");
   }
 }
 
@@ -1141,6 +1174,9 @@ function initResultsTabs() {
     activeResultsTab = counts.schedule > 0 ? "schedule" : "all";
   }
   updateOptimStatusFromDom(templateDiv);
+  if (window.emhassI18n && window.emhassI18n.scheduleLocalizeResults) {
+    window.emhassI18n.scheduleLocalizeResults(templateDiv);
+  }
 
   function applyTabSelection(selectedTab) {
     activeResultsTab = selectedTab;
@@ -1238,7 +1274,7 @@ function renderStageTimesFallback(lastRun) {
   card.className = "stage-times-card";
   const heading = document.createElement("h3");
   heading.textContent =
-    "Pipeline Stage Execution Times (total: " + totalSec.toFixed(3) + " s)";
+    t("ui.stage_times", { total: totalSec.toFixed(3) });
   card.appendChild(heading);
 
   const bars = document.createElement("div");
@@ -1327,28 +1363,28 @@ async function refreshLastRunBanner() {
         statusPill.textContent = act;
         statusPill.classList.add("status-ok");
       } else if (data.infeasible) {
-        statusPill.textContent = "Infeasible";
+        statusPill.textContent = t("ui.infeasible");
         statusPill.classList.add("status-warn");
       } else if (data.status === "error") {
-        statusPill.textContent = "Last run error";
+        statusPill.textContent = t("ui.last_run_error");
         statusPill.classList.add("status-error");
       } else {
-        statusPill.textContent = "No run recorded";
+        statusPill.textContent = t("ui.no_run");
       }
     }
     const optimPill = document.getElementById("optim-status-pill");
     if (optimPill && data && (!optimPill.textContent || optimPill.style.display === "none")) {
       optimPill.classList.remove("status-ok", "status-warn", "status-error");
       if (data.status === "ok" && !data.infeasible) {
-        optimPill.textContent = "Solver: Optimal";
+        optimPill.textContent = t("ui.solver_optimal");
         optimPill.classList.add("status-ok");
         optimPill.style.display = "";
       } else if (data.infeasible) {
-        optimPill.textContent = "Solver: Infeasible";
+        optimPill.textContent = t("ui.solver_infeasible");
         optimPill.classList.add("status-warn");
         optimPill.style.display = "";
       } else if (data.status === "error") {
-        optimPill.textContent = "Solver: Error";
+        optimPill.textContent = t("ui.solver_error");
         optimPill.classList.add("status-error");
         optimPill.style.display = "";
       }
@@ -1375,14 +1411,26 @@ function updateOptimStatusFromDom(templateDiv) {
     if (cells.length >= 2 && cells[0].textContent.trim() === "optim_status") {
       const val = cells[1].textContent.trim();
       optimPill.classList.remove("status-ok", "status-warn", "status-error");
-      optimPill.textContent = "Solver: " + val;
-      if (val.indexOf("Optimal") === 0) {
+      let shown = val;
+      const optimal =
+        val.indexOf("Optimal") === 0 || val === t("ui.status_optimal_value");
+      const infeasible =
+        val.indexOf("Infeasible") !== -1 || val === t("ui.status_infeasible_value");
+      const unavailable =
+        val === "Status not available" || val === t("ui.status_unavailable");
+      if (optimal) {
+        shown = t("ui.status_optimal_value");
         optimPill.classList.add("status-ok");
-      } else if (val.indexOf("Infeasible") !== -1) {
+      } else if (infeasible) {
+        shown = t("ui.status_infeasible_value");
         optimPill.classList.add("status-warn");
+      } else if (unavailable) {
+        shown = t("ui.status_unavailable");
+        optimPill.classList.add("status-error");
       } else {
         optimPill.classList.add("status-error");
       }
+      optimPill.textContent = t("ui.solver_status", { status: shown });
       optimPill.style.display = "";
       return;
     }
@@ -1396,24 +1444,28 @@ function renderSystemOverviewBadges(config) {
   }
   const badges = [];
   if (config.set_use_pv) {
-    const wf = config.weather_forecast_method ? " (" + String(config.weather_forecast_method) + ")" : "";
-    badges.push({ cls: "sys-pv", text: "PV Plant" + wf });
+    badges.push({
+      cls: "sys-pv",
+      text: config.weather_forecast_method
+        ? t("ui.pv_plant_method", { method: String(config.weather_forecast_method) })
+        : t("ui.pv_plant"),
+    });
   } else {
-    badges.push({ cls: "sys-muted", text: "No PV" });
+    badges.push({ cls: "sys-muted", text: t("ui.no_pv") });
   }
 
   if (config.set_use_battery) {
     const nb = Number(config.number_of_batteries) || 1;
-    badges.push({ cls: "sys-batt", text: nb > 1 ? nb + " Batteries" : "1 Battery" });
+    badges.push({ cls: "sys-batt", text: nb > 1 ? t("ui.n_batteries", { n: nb }) : t("ui.one_battery") });
   } else {
-    badges.push({ cls: "sys-muted", text: "No Battery" });
+    badges.push({ cls: "sys-muted", text: t("ui.no_battery") });
   }
 
   const ndef = Number(config.number_of_deferrable_loads);
   const defCount = Number.isFinite(ndef) ? ndef : 0;
   badges.push({
     cls: defCount > 0 ? "sys-loads" : "sys-muted",
-    text: defCount + " Deferrable Load" + (defCount === 1 ? "" : "s"),
+    text: defCount === 1 ? t("ui.one_load", { n: defCount }) : t("ui.n_loads", { n: defCount }),
   });
 
   if (Array.isArray(config.def_load_config)) {
@@ -1426,7 +1478,7 @@ function renderSystemOverviewBadges(config) {
     if (thermalCount > 0) {
       badges.push({
         cls: "sys-thermal",
-        text: thermalCount + " Thermal Load" + (thermalCount === 1 ? "" : "s"),
+        text: thermalCount === 1 ? t("ui.one_thermal", { n: thermalCount }) : t("ui.n_thermal", { n: thermalCount }),
       });
     }
   }
@@ -1434,32 +1486,32 @@ function renderSystemOverviewBadges(config) {
   const nInv = Number(config.number_of_inverters) || 1;
   badges.push({
     cls: "sys-neutral",
-    text: nInv > 1 ? nInv + " Inverters" : config.inverter_is_hybrid ? "Hybrid Inverter" : "1 Inverter",
+    text: nInv > 1 ? t("ui.n_inverters", { n: nInv }) : config.inverter_is_hybrid ? t("ui.hybrid_inverter") : t("ui.one_inverter"),
   });
 
   const capCost = Array.isArray(config.capacity_cost_per_kw)
     ? config.capacity_cost_per_kw.some(function (v) { return Number(v) > 0; })
     : Number(config.capacity_cost_per_kw) > 0;
   if (capCost) {
-    badges.push({ cls: "sys-tariff", text: "Capacity Tariff" });
+    badges.push({ cls: "sys-tariff", text: t("ui.capacity_tariff") });
   }
   if (config.costfun) {
-    badges.push({ cls: "sys-neutral", text: "Objective: " + String(config.costfun) });
+    badges.push({ cls: "sys-neutral", text: t("ui.objective", { value: String(config.costfun) }) });
   }
   if (config.load_forecast_method) {
-    badges.push({ cls: "sys-load", text: "Load: " + String(config.load_forecast_method) });
+    badges.push({ cls: "sys-load", text: t("ui.load_method", { value: String(config.load_forecast_method) }) });
   }
   if (config.optimization_time_step) {
-    badges.push({ cls: "sys-neutral", text: String(config.optimization_time_step) + " min step" });
+    badges.push({ cls: "sys-neutral", text: t("ui.min_step", { n: String(config.optimization_time_step) }) });
   }
   if (config.optimization_backend === "dantzig_wolfe") {
-    badges.push({ cls: "sys-fed", text: "Federated Coordinator" });
+    badges.push({ cls: "sys-fed", text: t("ui.federated_coordinator") });
   }
 
   strip.textContent = "";
   const titleSpan = document.createElement("span");
   titleSpan.className = "system-overview-title";
-  titleSpan.textContent = "Configured system:";
+  titleSpan.textContent = t("ui.configured_system");
   strip.appendChild(titleSpan);
   for (const badge of badges) {
     const span = document.createElement("span");

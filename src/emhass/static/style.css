@@ -221,6 +221,15 @@ code {
   white-space: nowrap;
 }
 
+.lang-select select {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  max-width: 7.5rem;
+}
+
 .feather {
   width: 18px;
   height: 18px;
