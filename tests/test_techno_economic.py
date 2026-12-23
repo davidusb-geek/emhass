@@ -299,7 +299,9 @@ def test_dynamic_sizing_takeaway_adapts_to_npv_and_arbitrage():
     assert "diminishing marginal returns" in takeaway_neg
 
 
-def test_cached_csv_history_provenance_and_validators(tmp_path: pathlib.Path):
+def test_cached_csv_history_provenance_and_validators(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
     merged = techno_economic.deep_merge_study_config(
         techno_economic.DEFAULT_STUDY_CONFIG,
         {"financial": {"discount_rate": 0.04}, "currency_symbol": "£"},
@@ -344,6 +346,14 @@ def test_cached_csv_history_provenance_and_validators(tmp_path: pathlib.Path):
         csv_cache = cache_dir / "webui_history_16d.csv"
         df_synth = techno_economic.generate_synthetic_year_data(rh_conf, days=16)
         df_synth.to_csv(csv_cache)
+
+        # Cache-miss cases (1-2) must not reach a live backend: stub the fetch so
+        # environment credentials cannot trigger real history retrieval. Case 3 is
+        # a cache hit and never reaches the retrieval path.
+        async def _no_live_history(*_args, **_kwargs):
+            return None
+
+        monkeypatch.setattr(techno_economic, "_retrieve_live_history", _no_live_history)
 
         # 1. Missing provenance sidecar -> treated as cache miss (falls back to offline_demo)
         out_missing_prov = await techno_economic.compute_battery_techno_economic(
