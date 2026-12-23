@@ -1,12 +1,7 @@
+# Other general
+docs/EMHASS_presentation.pdf
 LOCATION.md
-# ---> Python
 test.py
-# Legacy config yaml file
-config_emhass.yaml
-# Secret yaml file
-secrets_emhass.yaml
-# config json file 
-**/config.json
 *.tar
 .vscode/*
 .vscode/launch.json
@@ -16,6 +11,12 @@ secrets_emhass.yaml
 **/app
 .cache.sqlite
 
+# Legacy config yaml file
+config_emhass.yaml
+# Secret yaml file
+secrets_emhass.yaml
+# config json file 
+**/config.json
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
@@ -50,7 +51,7 @@ data/actionLogs.txt
 data/debug-*.csv
 data/cached-open-meteo-forecast*.json
 data/entities/*.json
-data/webui_previews/
+data/**/
 
 # PyInstaller
 #  Usually these files are written by a python script from a template
@@ -164,8 +165,6 @@ dmypy.json
 
 # Cython debug symbols
 cython_debug/
-
-docs/EMHASS_presentation.pdf
 
 # DS_Store files
 */.DS_Store

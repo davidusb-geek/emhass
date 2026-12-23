@@ -60,6 +60,10 @@ from emhass.command_line import (
     weather_forecast_cache,
 )
 from emhass.connection_manager import close_global_connection, get_websocket_client, is_connected
+from emhass.techno_economic import (
+    compute_battery_techno_economic,
+    get_injection_dict_battery_roi,
+)
 from emhass.utils import (
     DRY_RUN_ACTIONS,
     DRY_RUN_FLAGS,
@@ -385,6 +389,7 @@ WEB_ACTIONS = frozenset(
         "export-influxdb-to-csv",
         "pv-bias-calibration",
         "thermal-model-calibration",
+        "battery-techno-economic",
         "forecast-model-fit",
         "forecast-model-predict",
         "forecast-model-tune",
@@ -2077,6 +2082,24 @@ async def _handle_action_dispatch(
             return f"EMHASS >> ERROR: Thermal model calibration failed ({exc})\n", 400
         return "EMHASS >> Action thermal-model-calibration executed... \n", 200
 
+    if action_name == "battery-techno-economic":
+        action_str = " >> Performing battery-techno-economic..."
+        logger.info(action_str)
+        try:
+            result = await compute_battery_techno_economic(
+                emhass_conf, params, runtimeparams, logger
+            )
+            injection_dict = get_injection_dict_battery_roi(result)
+            await _save_injection_dict(injection_dict, emhass_conf["data_path"])
+        except RuntimeParamError as exc:
+            # Fixed text naming the setting, before the handler below
+            logger.error("Battery sizing & ROI: %s", exc)
+            return f"EMHASS >> ERROR: Battery sizing & ROI refused: {exc}\n", 400
+        except Exception as exc:
+            logger.error("Battery sizing & ROI failed: %s", type(exc).__name__)
+            return "EMHASS >> ERROR: Battery sizing & ROI failed\n", 400
+        return "EMHASS >> Action battery-techno-economic executed... \n", 200
+
     if action_name == "weather-forecast-cache":
         action_str = " >> Performing weather forecast, try to caching result"
         logger.info(action_str)
@@ -2823,11 +2846,16 @@ async def _action_call_unlocked(action_name: str):
         "export-influxdb-to-csv",
         "pv-bias-calibration",
         "thermal-model-calibration",
+        "battery-techno-economic",
     ]:
         msg, status = await _handle_action_dispatch(
             action_name, None, emhass_conf, params, runtimeparams, app.logger
         )
-        if status == 400 or action_name in ("pv-bias-calibration", "thermal-model-calibration"):
+        if status == 400 or action_name in (
+            "pv-bias-calibration",
+            "thermal-model-calibration",
+            "battery-techno-economic",
+        ):
             return await make_response(msg, status)
 
         # Check logs for these specific actions
