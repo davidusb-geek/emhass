@@ -21,6 +21,7 @@ VALID_INPUT = {
     "array.boolean",
     "array.string",
     "array.time",
+    "array.object",
     "array.array.float",
 }
 VALID_UNIT = {
@@ -70,6 +71,24 @@ EXPECTED_KEYS = {
     "def_load_config",
     "shared_thermal_tanks",
     "shared_tank_start_temperatures",
+    # Publish routing keys (issue #1231)
+    "custom_pv_forecast_id",
+    "custom_load_forecast_id",
+    "custom_pv_curtailment_id",
+    "custom_hybrid_inverter_id",
+    "custom_batt_forecast_id",
+    "custom_batt_soc_forecast_id",
+    "custom_grid_forecast_id",
+    "custom_cost_fun_id",
+    "custom_optim_status_id",
+    "custom_unit_load_cost_id",
+    "custom_unit_prod_price_id",
+    "custom_deferrable_forecast_id",
+    "custom_deferrable_state_id",
+    "custom_predicted_temperature_id",
+    "custom_heating_demand_id",
+    "publish_prefix",
+    "entity_save",
 }
 
 
@@ -120,6 +139,87 @@ class TestRuntimeParams(unittest.TestCase):
         config_keys |= set(json.loads(CONFIG_DEFAULTS.read_text(encoding="utf-8")).keys())
         overlap = runtime_keys & config_keys
         self.assertEqual(overlap, set(), f"runtime-only keys must not be config params: {overlap}")
+
+    def test_publish_routing_defaults_match_utils(self):
+        import asyncio
+        import logging
+        import tempfile
+
+        import pandas as pd
+        import pytz
+
+        from emhass import utils
+
+        with tempfile.TemporaryDirectory() as tmp:
+            emhass_conf = {
+                "data_path": Path(tmp),
+                "root_path": REPO / "src" / "emhass",
+                "associations_path": REPO / "src" / "emhass" / "data" / "associations.csv",
+            }
+            retrieve_hass_conf = {
+                "optimization_time_step": pd.to_timedelta(30, "minutes"),
+                "time_zone": pytz.UTC,
+                "method_ts_round": "nearest",
+            }
+            optim_conf = {
+                "number_of_deferrable_loads": 1,
+                "delta_forecast_daily": pd.Timedelta(days=1),
+                "weather_forecast_method": "scrapper",
+                "load_forecast_method": "naive",
+                "load_cost_forecast_method": "hp_hc_periods",
+                "production_price_forecast_method": "constant",
+                "outdoor_temperature_forecast_method": "csv",
+            }
+            params = {
+                "retrieve_hass_conf": dict(retrieve_hass_conf),
+                "optim_conf": dict(optim_conf),
+                "plant_conf": {},
+            }
+            result = asyncio.run(
+                utils.treat_runtimeparams(
+                    "{}",
+                    params,
+                    retrieve_hass_conf,
+                    optim_conf,
+                    {},
+                    "publish-data",
+                    logging.getLogger("test_runtime_params"),
+                    emhass_conf,
+                )
+            )
+            out_params = json.loads(result[0])
+        passed = out_params["passed_data"]
+        section = json.loads(RP.read_text(encoding="utf-8"))["Publish routing"]
+        single_keys = {
+            "custom_pv_forecast_id",
+            "custom_load_forecast_id",
+            "custom_pv_curtailment_id",
+            "custom_hybrid_inverter_id",
+            "custom_batt_forecast_id",
+            "custom_batt_soc_forecast_id",
+            "custom_grid_forecast_id",
+            "custom_cost_fun_id",
+            "custom_optim_status_id",
+            "custom_unit_load_cost_id",
+            "custom_unit_prod_price_id",
+        }
+        list_keys = {
+            "custom_deferrable_forecast_id",
+            "custom_deferrable_state_id",
+            "custom_predicted_temperature_id",
+            "custom_heating_demand_id",
+        }
+        self.assertEqual(set(section), single_keys | list_keys | {"publish_prefix", "entity_save"})
+        for key in single_keys:
+            self.assertEqual(section[key]["input"], "object", key)
+            self.assertEqual(section[key]["default_value"], passed[key], key)
+        for key in list_keys:
+            self.assertEqual(section[key]["input"], "array.object", key)
+            self.assertEqual(section[key]["default_value"], passed[key][0], key)
+        self.assertEqual(section["publish_prefix"]["input"], "string")
+        self.assertEqual(section["publish_prefix"]["default_value"], passed["publish_prefix"])
+        self.assertEqual(section["entity_save"]["input"], "boolean")
+        self.assertIs(section["entity_save"]["default_value"], False)
 
 
 if __name__ == "__main__":
