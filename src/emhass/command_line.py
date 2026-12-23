@@ -4486,6 +4486,7 @@ def _load_opt_res_latest(
         return None
     with open(file_path, "rb") as f:
         raw = f.read()
+        csv_mtime = os.fstat(f.fileno()).st_mtime
     if state_files.is_shipped_results(raw):
         # The example the image copies into the DATA_PATH folder when it has none: its
         # numbers are no plan for this installation
@@ -4510,6 +4511,7 @@ def _load_opt_res_latest(
     # no inferable spacing, so leave their freq unset.
     if len(opt_res_latest.index) > 1:
         opt_res_latest = utils.set_df_index_freq(opt_res_latest)
+    opt_res_latest.attrs["generated_at"] = _format_generated_at(csv_mtime)
     return opt_res_latest
 
 
@@ -5062,10 +5064,19 @@ async def _publish_grid(ctx: PublishContext, opt_res_latest: pd.DataFrame) -> li
     return ["P_grid"]
 
 
-async def _publish_status_and_costs(ctx: PublishContext, opt_res_latest: pd.DataFrame) -> list[str]:
-    """Publish the Optimization Status, the Costs and the unit prices."""
-    cols = []
-    # Optim Status
+def _format_generated_at(timestamp: float) -> str:
+    """Format a POSIX timestamp as ISO 8601 UTC with millisecond precision."""
+    return (
+        datetime.fromtimestamp(timestamp, tz=UTC)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+async def _publish_optim_status(
+    ctx: PublishContext, opt_res_latest: pd.DataFrame, generated_at: str
+) -> list[str]:
+    """Publish optim_status last with generated_at so HA sees the full plan before triggering."""
     custom_status = ctx.params["passed_data"]["custom_optim_status_id"]
     if "optim_status" not in opt_res_latest:
         opt_res_latest["optim_status"] = "Optimal"
@@ -5079,9 +5090,15 @@ async def _publish_status_and_costs(ctx: PublishContext, opt_res_latest: pd.Data
         "",
         custom_status["friendly_name"],
         type_var="optim_status",
+        extra_attributes={"generated_at": generated_at},
         **ctx.common_kwargs,
     )
-    cols.append("optim_status")
+    return ["optim_status"]
+
+
+async def _publish_status_and_costs(ctx: PublishContext, opt_res_latest: pd.DataFrame) -> list[str]:
+    """Publish the Costs and the unit prices."""
+    cols = []
     # Cost Function
     custom_cost = ctx.params["passed_data"]["custom_cost_fun_id"]
     col_cost_fun = [i for i in opt_res_latest.columns if "cost_fun_" in i]
@@ -5128,22 +5145,24 @@ _CONTROL_RANKS = (
     (("P_deferrable",), True),
     (("predicted_temp_heater", "heating_demand_heater"), None),
 )
-_STATUS_AND_COST_TYPES = ("optim_status", "cost_fun", "unit_load_cost", "unit_prod_price")
+_COST_AND_PRICE_TYPES = ("cost_fun", "unit_load_cost", "unit_prod_price")
 
 
 def _publish_rank(entity_metadata) -> int:
     """The rank of a saved entity in a publish (metadata.json's entry for the entity): 0 to
-    5 for the control entities in _CONTROL_RANKS' order, 6 for status, costs and prices, 7
-    for the rest."""
+    5 for the control entities in _CONTROL_RANKS' order, 6 for costs and prices, 7 for the
+    forecasts and rest, 8 for optim_status (posted last with generated_at)."""
     if not isinstance(entity_metadata, dict):
         return len(_CONTROL_RANKS) + 1
+    if entity_metadata.get("type_var") == "optim_status":
+        return len(_CONTROL_RANKS) + 2
     name = entity_metadata.get("name")
     if isinstance(name, str):
         command_state = entity_metadata.get("type_var") == "categorical"
         for rank, (prefixes, categorical) in enumerate(_CONTROL_RANKS):
             if name.startswith(prefixes) and categorical in (None, command_state):
                 return rank
-    if entity_metadata.get("type_var") in _STATUS_AND_COST_TYPES:
+    if entity_metadata.get("type_var") in _COST_AND_PRICE_TYPES:
         return len(_CONTROL_RANKS)
     return len(_CONTROL_RANKS) + 1
 
@@ -5304,10 +5323,12 @@ async def _publish_data(
     )
     # Publish Data Components. The control entities first (battery, grid, the curtailment
     # and hybrid inverter setpoints, deferrable loads and their command states, thermal
-    # loads), then status, costs and prices, then the forecasts: when Home Assistant is too
-    # slow for the whole publish, what is left out is the forecasts. _publish_rank orders
-    # saved entities the same way. The power sensors are chosen before the first post, so
-    # a plan column they lack is logged and skipped like a missing battery column.
+    # loads), then costs and prices, then the forecasts, then optim_status last with
+    # generated_at so Home Assistant only triggers once the full plan is published.
+    # _publish_rank orders saved entities the same way.
+    generated_at = opt_res_latest.attrs.get("generated_at") or _format_generated_at(
+        datetime.now(UTC).timestamp()
+    )
     power_posts = _forecast_and_setpoint_posts(ctx, opt_res_latest)
     battery = await _publish_battery_data(ctx, opt_res_latest)
     grid = await _publish_grid(ctx, opt_res_latest)
@@ -5315,12 +5336,13 @@ async def _publish_data(
     deferrable = await _publish_deferrable_loads(ctx, opt_res_latest)
     deferrable_states = await _publish_deferrable_states(ctx, opt_res_latest)
     thermal = await _publish_thermal_loads(ctx, opt_res_latest)
-    status_and_costs = await _publish_status_and_costs(ctx, opt_res_latest)
+    costs = await _publish_status_and_costs(ctx, opt_res_latest)
     await _publish_power_posts(ctx, opt_res_latest, [p for p in power_posts if not p.setpoint])
+    status = await _publish_optim_status(ctx, opt_res_latest, generated_at)
     forecasts = [post.column for post in power_posts]
-    # The summary's columns, in the order of the groups below
+    # The summary's columns, in the existing column order
     cols_published = (
-        forecasts + deferrable + deferrable_states + thermal + battery + grid + status_and_costs
+        forecasts + deferrable + deferrable_states + thermal + battery + grid + status + costs
     )
     # Return Summary DataFrame
     opt_res = opt_res_latest[cols_published].loc[[opt_res_latest.index[idx_closest]]]
