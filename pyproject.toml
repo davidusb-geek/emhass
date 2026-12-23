@@ -83,6 +83,8 @@ packages = ["src/emhass"]
 package-data = { "emhass" = [
     "templates/*",
     "static/*",
+    "static/data/*",
+    "static/locales/*",
     "img/*",
     "data/cec_modules.pbz2",
     "data/cec_inverters.pbz2",

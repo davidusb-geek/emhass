@@ -431,7 +431,7 @@ def test_energy_analytics_weight_each_row_by_its_duration():
     assert utils._weighted_kwh(df["P_grid"], weights) == pytest.approx(1.4)
     df["P_PV"] = 0.0
     df["P_Load"] = 6000.0
-    labels, values, _, _ = utils._collect_energy_supply_and_demand(df, weights, None)
+    labels, values, _, _, _, _ = utils._collect_energy_supply_and_demand(df, weights, None)
     assert values[labels.index("Grid Import")] == pytest.approx(1.4)
     df.loc[idx[0], "step_duration_seconds"] = float("nan")
     assert utils._step_hours_weights(df) == pytest.approx(5 / 60)

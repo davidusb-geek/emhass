@@ -570,10 +570,12 @@ def test_save_configuration_object_type_null_representations(js_src):
     After fix: exits 0 for both "" and "null" inputs.
     """
     save_fn_src = _extract_function_src(js_src, "saveConfiguration")
+    t_fn_src = _extract_function_src(js_src, "t")
 
     # document must be a script-level var so saveConfiguration (outer scope) can see it.
     # We reassign it (without var/let) for each test case inside the IIFE.
     node_script = (
+        "var window = {};\n"
         "var capturedBody = null;\n"
         "var document = null;\n"
         "var fetch = async function(url, opts) {\n"
@@ -584,6 +586,8 @@ def test_save_configuration_object_type_null_representations(js_src):
         "async function loadServerChanges() {}\n"
         "var REQUEST_TIMEOUT_MS = 30000;\n"
         "function errorAlert(msg) { throw new Error('errorAlert: ' + msg); }\n\n"
+        + t_fn_src
+        + "\n\n"
         + save_fn_src
         + "\n\n"
         "(async () => {\n"
@@ -706,8 +710,10 @@ def test_save_configuration_object_type_invalid_json_shows_error(js_src):
     After fix (errorAlert + return 0): fetch is NOT called, errorAlert is called.
     """
     save_fn_src = _extract_function_src(js_src, "saveConfiguration")
+    t_fn_src = _extract_function_src(js_src, "t")
 
     node_script = (
+        "var window = {};\n"
         "var capturedBody = null;\n"
         "var errorAlertMsg = null;\n"
         "var document = null;\n"
@@ -717,7 +723,11 @@ def test_save_configuration_object_type_invalid_json_shows_error(js_src):
         "};\n"
         "function showChangeStatus() {}\n"
         "async function loadServerChanges() {}\n"
-        "function errorAlert(msg) { errorAlertMsg = msg; }\n\n" + save_fn_src + "\n\n"
+        "function errorAlert(msg) { errorAlertMsg = msg; }\n\n"
+        + t_fn_src
+        + "\n\n"
+        + save_fn_src
+        + "\n\n"
         "(async () => {\n"
         "  const paramDefs = {\n"
         "    General: {\n"

@@ -100,6 +100,7 @@ from emhass.utils import (
     try_lock_file,
     unlock_file,
 )
+from emhass.web_ui_i18n import i18n_tag
 
 app = Quart(__name__)
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
@@ -2189,8 +2190,8 @@ async def _handle_ml_actions(action_name, input_data_dict, emhass_conf, logger):
 
         table1 = df_pred.reset_index().to_html(classes="mystyle", index=False)
         injection_dict = {
-            "title": "<h2>Custom machine learning forecast model predict</h2>",
-            "subsubtitle0": "<h4>Performed a prediction using a pre-trained model</h4>",
+            "title": i18n_tag("h2", "plots.ml_predict_title"),
+            "subsubtitle0": i18n_tag("h4", "plots.ml_predict_body"),
             "table1": table1,
         }
         await _save_injection_dict(injection_dict, emhass_conf["data_path"])

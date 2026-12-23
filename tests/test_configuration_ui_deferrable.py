@@ -254,10 +254,12 @@ def test_minus_elements_explicit_zero_removes_last_row():
 def _save_zero_input_array_probe(section: str) -> subprocess.CompletedProcess:
     js_src = _JS_PATH.read_text(encoding="utf-8")
     save_fn_src = _extract_function_src(js_src, "saveConfiguration")
+    t_fn_src = _extract_function_src(js_src, "t")
     allow_list_src = re.search(
         r"const\s+DEFERRABLE_ARRAY_PARAMS\s*=\s*\[.*?\]\s*;", js_src, re.DOTALL
     ).group(0)
     node_script = (
+        "var window = {};\n"
         "var capturedBody = null;\n"
         "var document = null;\n"
         "var fetch = async function(url, opts) {\n"
@@ -268,6 +270,8 @@ def _save_zero_input_array_probe(section: str) -> subprocess.CompletedProcess:
         "async function loadServerChanges() {}\n"
         "var REQUEST_TIMEOUT_MS = 30000;\n"
         "function errorAlert(msg) { throw new Error('errorAlert: ' + msg); }\n\n"
+        + t_fn_src
+        + "\n\n"
         + allow_list_src
         + "\n\n"
         + save_fn_src

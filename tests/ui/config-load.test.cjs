@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync('src/emhass/static/configuration_script.js', 'utf8');
+const source = ('window.EMHASS_UI_EN = ' + JSON.stringify(JSON.parse(fs.readFileSync('src/emhass/static/locales/en.json', 'utf8')).ui) + ';') + '\n' + fs.readFileSync('src/emhass/static/configuration_script.js', 'utf8');
 const saved = { battery_nominal_energy_capacity: 23456, costfun: 'self-consumption' };
 
 // a reply that never completes; it ends only when the request's own timeout aborts it

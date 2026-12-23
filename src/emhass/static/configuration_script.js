@@ -108,9 +108,66 @@ let listViewRenderFailed = false;
 const REQUEST_TIMEOUT_MS = 30000;
 
 //on page reload
+
+function t(key, vars) {
+  if (window.emhassI18n && window.emhassI18n.t) {
+    return window.emhassI18n.t(key, vars);
+  }
+  var catalog = window.EMHASS_UI_EN || {};
+  var shortKey = String(key).indexOf("ui.") === 0 ? String(key).slice(3) : String(key);
+  var text = Object.prototype.hasOwnProperty.call(catalog, shortKey) ? catalog[shortKey] : key;
+  if (!vars) {
+    return text;
+  }
+  return String(text).replace(/\{([a-zA-Z0-9_]+)\}/g, function (_m, name) {
+    return Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : "{" + name + "}";
+  });
+}
+
+function applyI18n(root) {
+  if (window.emhassI18n && window.emhassI18n.apply) {
+    window.emhassI18n.apply(root || document);
+  }
+}
+
+async function whenI18nReady() {
+  if (window.emhassI18n && window.emhassI18n.ready) {
+    await window.emhassI18n.ready;
+  }
+}
+
+function appendI18nCodes(parent, key, codes) {
+  const text = t(key);
+  const pattern = /\{([a-zA-Z0-9_]+)\}/g;
+  let last = 0;
+  let match = pattern.exec(text);
+  while (match) {
+    if (match.index > last) {
+      parent.append(document.createTextNode(text.slice(last, match.index)));
+    }
+    if (Object.prototype.hasOwnProperty.call(codes, match[1])) {
+      const code = document.createElement("code");
+      code.textContent = codes[match[1]];
+      parent.append(code);
+    } else {
+      parent.append(document.createTextNode(match[0]));
+    }
+    last = match.index + match[0].length;
+    match = pattern.exec(text);
+  }
+  if (last < text.length) {
+    parent.append(document.createTextNode(text.slice(last)));
+  }
+}
+
 window.onload = async function () {
+  await whenI18nReady();
+  applyI18n(document);
   ///fetch configuration parameters from definitions json file
   let param_definitions = await getParamDefinitions();
+  if (param_definitions && window.emhassI18n && window.emhassI18n.localizeParamDefinitions) {
+    param_definitions = window.emhassI18n.localizeParamDefinitions(param_definitions);
+  }
   //obtain configuration from emhass (pull)
   let config = param_definitions && (await obtainConfig());
   //obtain configuration_list.html html as a template to dynamically to render parameters in a list view (parameters as input items)
@@ -118,7 +175,7 @@ window.onload = async function () {
   //fail closed: a failed load is not an empty configuration. Render no form, allow no save, say how to recover
   if (!list_template) {
     document.getElementById("save").disabled = true;
-    document.getElementById("alert-text").textContent += "\r\n\u2022 Reload the page to try again.";
+    document.getElementById("alert-text").textContent += "\r\n\u2022 " + t("ui.reload_retry");
     return;
   }
   //load list parameter page (default); catch unexpected render errors so controls (#defaults, #json-toggle) still bind (#1446)
@@ -129,9 +186,7 @@ window.onload = async function () {
     listViewRenderFailed = true;
     console.error("Error rendering configuration list view:", err);
     errorAlert(
-      "Unable to render one or more configuration fields (" +
-        (err && err.message ? err.message : String(err)) +
-        "). You can switch to YAML Box or Reset to Defaults to recover."
+      t("ui.render_fields", { error: err && err.message ? err.message : String(err) })
     );
   }
 
@@ -191,7 +246,7 @@ async function getParamDefinitions() {
     return await response.json();
   } catch (error) {
     //alert error in alert box
-    errorAlert(`Unable to obtain definitions file: ${error.message}`);
+    errorAlert(t("ui.definitions_failed", { error: error.message }));
     return null;
   }
 }
@@ -221,19 +276,19 @@ async function fetchConfig(url, what) {
     showChangeStatus(response_status, {});
     return config;
   } catch (error) {
-    showChangeStatus(0, [`Unable to obtain ${what}: ${error.message}`]);
+    showChangeStatus(0, [t("ui.obtain_failed", { what: what, error: error.message })]);
     return null;
   }
 }
 
 //obtain emhass config (from saved params extracted/simplified into the config format)
 async function obtainConfig() {
-  return fetchConfig(`get-config`, "the configuration");
+  return fetchConfig(`get-config`, t("ui.the_configuration"));
 }
 
 //obtain emhass default config (to present the default parameters in view)
 async function ObtainDefaultConfig() {
-  return fetchConfig(`get-config/defaults`, "the default configuration");
+  return fetchConfig(`get-config/defaults`, t("ui.the_default_configuration"));
 }
 
 //error messages of a failed response: the JSON list sent by emhass, else the HTTP status
@@ -268,7 +323,7 @@ function getListTemplate() {
   const template = document.getElementById("configuration-list-template");
   const content = template && template.content;
   if (!content || typeof content.querySelectorAll !== "function") {
-    errorAlert("Unable to obtain the configuration list template.");
+    errorAlert(t("ui.list_template_failed"));
     return null;
   }
   const present = new Set();
@@ -279,7 +334,7 @@ function getListTemplate() {
   }
   const missing = REQUIRED_CONFIG_SECTIONS.filter((id) => !present.has(id));
   if (missing.length > 0) {
-    errorAlert("The configuration list template is incomplete (missing: " + missing.join(", ") + ").");
+    errorAlert(t("ui.list_template_incomplete", { missing: missing.join(", ") }));
     return null;
   }
   return template;
@@ -300,6 +355,7 @@ function loadConfigurationListView(param_definitions, config, list_template) {
 
   //get the main container and append list template html
   document.getElementById("configuration-container").replaceChildren(list_template.content.cloneNode(true));
+  applyI18n(document.getElementById("configuration-container"));
 
   //loop through configuration sections ('Local','System','Tariff','Solar System (PV)') in definitions file
   for (let section in param_definitions) {
@@ -1241,9 +1297,7 @@ async function saveConfiguration(param_definitions) {
   //if true, in list view
   if (Boolean(config_card.length)) {
     if (typeof listViewRenderFailed !== "undefined" && listViewRenderFailed) {
-      errorAlert(
-        "Cannot save while the configuration form failed to render completely. Switch to YAML Box or Reset to Defaults first."
-      );
+      errorAlert(t("ui.save_blocked_render"));
       return 0;
     }
     //retrieve params and their input/s by looping though param_definitions list
@@ -1313,7 +1367,7 @@ async function saveConfiguration(param_definitions) {
               }
               config[parameter_definition_name] = value;
             } catch (_) {
-              errorAlert(parameter_definition_name + ": enter a JSON array of numeric rows or tables, for example [[0.5, 0.84]].");
+              errorAlert(t("ui.json_numeric_table", { name: parameter_definition_name }));
               return 0;
             }
             continue;
@@ -1330,7 +1384,7 @@ async function saveConfiguration(param_definitions) {
               try {
                 config[parameter_definition_name] = JSON.parse(raw);
               } catch (_) {
-                errorAlert(parameter_definition_name + ": invalid JSON — please check the value and try again.");
+                errorAlert(t("ui.invalid_json", { name: parameter_definition_name }));
                 return 0;
               }
             }
@@ -1411,7 +1465,7 @@ async function saveConfiguration(param_definitions) {
   }
   // else, cant find box or list view
   else {
-    errorAlert("There has been an error verifying box or list view");
+    errorAlert(t("ui.box_list_verify_error"));
     return 0;
   }
 
@@ -1432,8 +1486,9 @@ async function saveConfiguration(param_definitions) {
   } catch (error) {
     //a request that timed out may still have been applied by the server (older Chrome aborts with an
     //AbortError rather than a TimeoutError, so ask the signal)
-    const outcome = timeout?.aborted ? " The server may still have saved it." : "";
-    showChangeStatus(0, [`Unable to save the configuration: ${error.message}.${outcome} Reload the page to check the stored settings.`]);
+    showChangeStatus(0, [timeout?.aborted
+      ? t("ui.save_failed_timeout", { error: error.message })
+      : t("ui.save_failed", { error: error.message })]);
   }
   if (saved) {
     //a saved server change is held until it is confirmed: show it now, whatever the answer
@@ -1449,7 +1504,7 @@ async function ToggleView(param_definitions, list_template, default_reset) {
   //find out if list or box view is active
   let configuration_container = document.getElementById("configuration-container");
   if (configuration_container == null) {
-    errorAlert("Unable to find Configuration Container element");
+    errorAlert(t("ui.config_container_missing"));
   }
   //get yaml button
   let yaml_button = document.getElementById("yaml");
@@ -1499,9 +1554,7 @@ async function ToggleView(param_definitions, list_template, default_reset) {
         listViewRenderFailed = true;
         console.error("Error rendering configuration list view:", err);
         errorAlert(
-          "Unable to render one or more configuration fields (" +
-            (err && err.message ? err.message : String(err)) +
-            "). You can switch to YAML Box or Reset to Defaults to recover."
+          t("ui.render_fields", { error: err && err.message ? err.message : String(err) })
         );
       }
       yaml_button.style.display = "none";
@@ -1525,11 +1578,11 @@ async function loadConfigurationBoxPage(config) {
   //get configuration container element
   let configuration_container = document.getElementById("configuration-container");
   if (configuration_container == null) {
-    errorAlert("Unable to find Configuration Container element");
+    errorAlert(t("ui.config_container_missing"));
   }
   //append configuration container with textbox area
   configuration_container.innerHTML = `
-      <textarea id="config-box" rows="30" placeholder="{}" aria-label="Configuration JSON or YAML text editor"></textarea>
+      <textarea id="config-box" rows="30" placeholder="{}" aria-label="${t("ui.config_box_aria")}"></textarea>
       `;
   //set created textarea box with retrieved config
   //.value, not innerHTML: a textarea's HTML parsing would decode &amp; etc. in the data (#1290)
@@ -1614,29 +1667,29 @@ async function loadServerChanges() {
     return;
   }
   const title = document.createElement("h3");
-  title.textContent = "Held: a stored login or token whose server is not confirmed";
+  title.textContent = t("ui.held_title");
   box.appendChild(title);
   const intro = document.createElement("p");
   intro.textContent = state.record_unreadable
-    ? "server_pins.json in the DATA_PATH folder cannot be read, so every stored login and token is held."
-    : "config.json names another server than the one confirmed for these. Nothing is sent to it until it is confirmed.";
+    ? t("ui.held_unreadable")
+    : t("ui.held_mismatch");
   box.appendChild(intro);
   const list = document.createElement("ul");
   for (const item of items) {
     const row = document.createElement("li");
     const text = document.createElement("span");
-    text.textContent = `${item.label}: confirmed ${item.confirmed}; config.json names ${item.named}`;
+    text.textContent = t("ui.held_line", { label: item.label, confirmed: item.confirmed, named: item.named });
     row.appendChild(text);
     if (item.can_confirm === false) {
       //a server the page cannot show whole is never offered for confirmation
       const why = document.createElement("span");
-      why.textContent = ` It cannot be confirmed here: ${item.cannot}. Shorten it in config.json.`;
+      why.textContent = t("ui.held_cannot", { reason: item.cannot });
       row.appendChild(why);
     } else if (state.may_confirm && !state.record_unreadable) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "action-btn";
-      button.textContent = `Send it to ${item.named}`;
+      button.textContent = t("ui.held_send", { named: item.named });
       button.addEventListener("click", () => confirmServer(item.key, item.change));
       row.appendChild(document.createTextNode(" "));
       row.appendChild(button);
@@ -1646,19 +1699,17 @@ async function loadServerChanges() {
   box.appendChild(list);
   if (state.may_confirm && state.record_unreadable && state.rebuild_change) {
     const note = document.createElement("p");
-    note.textContent =
-      "After a rebuild, a login or token first stored later is also held until it is confirmed here.";
+    note.textContent = t("ui.held_rebuild_note");
     box.appendChild(note);
     const button = document.createElement("button");
     button.type = "button";
     button.className = "action-btn";
-    button.textContent = "Rebuild with these servers";
+    button.textContent = t("ui.held_rebuild");
     button.addEventListener("click", () => confirmServer("rebuild", state.rebuild_change));
     box.appendChild(button);
   } else if (!state.may_confirm || state.record_unreadable) {
     const how = document.createElement("p");
-    how.textContent =
-      "A Home Assistant administrator can confirm it in the EMHASS web UI opened from the Home Assistant sidebar. Outside the add-on, delete server_pins.json in the DATA_PATH folder and restart EMHASS.";
+    how.textContent = t("ui.held_admin");
     box.appendChild(how);
   }
   box.style.display = "block";
@@ -1672,7 +1723,7 @@ function markServerChangesUnavailable(box) {
     const note = document.createElement("p");
     note.className = "server-changes-unavailable";
     note.textContent =
-      "Held server changes could not be checked just now. Reload the page to check again.";
+      t("ui.held_check_failed");
     box.appendChild(note);
   }
   box.style.display = "block";
@@ -1689,7 +1740,7 @@ async function confirmServer(key, change) {
     });
     showChangeStatus(response.status, response.ok ? [] : await readErrorLog(response));
   } catch (error) {
-    showChangeStatus(0, [`Unable to confirm the server: ${error.message}. Reload the page to check.`]);
+    showChangeStatus(0, [t("ui.held_confirm_failed", { error: error.message })]);
   }
   await loadServerChanges();
 }
@@ -1712,7 +1763,7 @@ async function yamlToJson() {
   //get box element
   let config_box_element = document.getElementById("config-box");
   if (config_box_element == null) {
-    errorAlert("Unable to obtain config box");
+    errorAlert(t("ui.config_box_missing"));
   } else {
     try {
       const response = await fetch(`get-json`, {
@@ -1733,7 +1784,7 @@ async function yamlToJson() {
         showChangeStatus(response_status, await readErrorLog(response));
       }
     } catch (error) {
-      errorAlert(`Unable to convert the YAML: ${error.message}`);
+      errorAlert(t("ui.yaml_failed", { error: error.message }));
     }
   }
   return 0;
@@ -2229,10 +2280,10 @@ function buildDayNightTempArrays(opts) {
   const stepMin = stepEl ? Number(stepEl.value) : 30;
   const days = daysEl ? Number(daysEl.value) : 1;
   if (!Number.isFinite(stepMin) || stepMin <= 0) {
-    return { error: "optimization_time_step must be a positive number of minutes." };
+    return { error: t("ui.thermal_step_invalid") };
   }
   if (!Number.isFinite(days) || days <= 0) {
-    return { error: "delta_forecast_daily must be a positive number of days." };
+    return { error: t("ui.thermal_days_invalid") };
   }
   const rawStart = Number(opts.dayStartHour);
   const rawEnd = Number(opts.dayEndHour);
@@ -2251,7 +2302,7 @@ function buildDayNightTempArrays(opts) {
       : getDstAdjustedHorizonSteps(stepMin, days, firstStepDate, tz);
   if (!Number.isFinite(horizon) || horizon < 1 || horizon > MAX_THERMAL_SCHEDULE_STEPS) {
     return {
-      error: `Computed thermal schedule length (${horizon}) exceeds the supported limit (${MAX_THERMAL_SCHEDULE_STEPS} steps). Check optimization_time_step and delta_forecast_daily.`,
+      error: t("ui.thermal_horizon_limit", { horizon: horizon, limit: MAX_THERMAL_SCHEDULE_STEPS }),
     };
   }
   const minDay = Number(opts.minDay);
@@ -2309,38 +2360,38 @@ function renderThermalLoadCards(builderEl, count) {
   };
   const temperatureFields = (card, minStr, maxStr, idx) => {
     const group = element("div", "thermal-array-fields");
-    field(group, "min_temperatures (comma-separated °C)", "text", minStr,
-      "min_temperatures", "Load " + idx + " min temperatures");
-    field(group, "max_temperatures (comma-separated °C)", "text", maxStr,
-      "max_temperatures", "Load " + idx + " max temperatures");
+    field(group, t("ui.thermal_min"), "text", minStr,
+      "min_temperatures", t("ui.thermal_min_aria", { n: idx }));
+    field(group, t("ui.thermal_max"), "text", maxStr,
+      "max_temperatures", t("ui.thermal_max_aria", { n: idx }));
     card.append(group);
   };
   const schedule = (card, idx, isBattery) => {
     const helper = element("div", "thermal-schedule-helper");
     helper.append(element("span", "",
-      "Day/Night Comfort Schedule (" + getConfiguredHorizonSteps() + " steps):"));
+      t("ui.comfort_schedule", { n: getConfiguredHorizonSteps() })));
     const fields = element("div", "thermal-schedule-inputs");
     const hours = [0, 23];
-    fields.append(document.createTextNode("Start h: "));
-    scheduleField(fields, "sched-first-hour", 0, "First optimization step hour (0-23)",
-      "Load " + idx + " first step hour", undefined, hours);
+    fields.append(document.createTextNode(t("ui.start_h")));
+    scheduleField(fields, "sched-first-hour", 0, t("ui.first_step_hour"),
+      t("ui.first_step_aria", { n: idx }), undefined, hours);
     fields.append(document.createTextNode("h | "));
-    scheduleField(fields, "sched-day-start", 7, "Day start hour",
-      "Load " + idx + " day start hour", undefined, hours);
+    scheduleField(fields, "sched-day-start", 7, t("ui.day_start"),
+      t("ui.day_start_aria", { n: idx }), undefined, hours);
     fields.append(document.createTextNode("h–"));
-    scheduleField(fields, "sched-day-end", 22, "Day end hour",
-      "Load " + idx + " day end hour", undefined, hours);
+    scheduleField(fields, "sched-day-end", 22, t("ui.day_end"),
+      t("ui.day_end_aria", { n: idx }), undefined, hours);
     fields.append(document.createTextNode("h | Min D/N: "));
     scheduleField(fields, "sched-min-day", 20, "",
-      "Load " + idx + " day min temperature", 0.5);
+      t("ui.day_min_aria", { n: idx }), 0.5);
     fields.append(document.createTextNode(" / "));
     scheduleField(fields, "sched-min-night", isBattery ? 18.5 : 18, "",
-      "Load " + idx + " night min temperature", 0.5);
+      t("ui.night_min_aria", { n: idx }), 0.5);
     fields.append(document.createTextNode(" °C | Max: "));
     scheduleField(fields, "sched-max-day", isBattery ? 26 : 23, "",
-      "Load " + idx + " max temperature", 0.5);
+      t("ui.max_temp_aria", { n: idx }), 0.5);
     fields.append(document.createTextNode(" °C "));
-    const button = element("button", "tool-btn apply-sched-btn", "Fill Schedule");
+    const button = element("button", "tool-btn apply-sched-btn", t("ui.fill_schedule"));
     button.type = "button";
     button.dataset.loadIndex = String(idx);
     fields.append(button);
@@ -2350,21 +2401,18 @@ function renderThermalLoadCards(builderEl, count) {
 
   const heading = element("div", "thermal-builder-header");
   const title = element("h4");
-  title.append(document.createTextNode("Thermal & Heat Pump Model Configurator ("));
-  title.append(element("code", "", "def_load_config"));
-  title.append(document.createTextNode(")"));
+  appendI18nCodes(title, "ui.thermal_builder_title", { config_key: "def_load_config" });
   const info = element("p", "section-hint");
-  info.append(document.createTextNode("Configure Simple Thermal Models ("));
-  info.append(element("code", "", "thermal_config"));
-  info.append(document.createTextNode(") or Heat Pumps ("));
-  info.append(element("code", "", "thermal_battery"));
-  info.append(document.createTextNode(") per load with a Day/Night comfort schedule generator anchored to your first optimization step hour."));
+  appendI18nCodes(info, "ui.thermal_builder_hint", {
+    thermal_config: "thermal_config",
+    thermal_battery: "thermal_battery",
+  });
   heading.append(title, info);
   builderEl.replaceChildren(heading);
 
   if (count <= 0) {
     builderEl.append(element("p", "muted-hint",
-      "Set Number of Loads > 0 to configure deferrable or thermal loads."));
+      t("ui.thermal_need_loads")));
     return;
   }
 
@@ -2377,17 +2425,17 @@ function renderThermalLoadCards(builderEl, count) {
     const card = element("div", "thermal-load-card");
     card.dataset.loadIndex = String(idx);
     const head = element("div", "thermal-load-card-head");
-    head.append(element("strong", "", "Load " + idx));
+    head.append(element("strong", "", t("ui.load_n", { n: idx })));
     const select = element("select", "thermal-kind-select form-select");
     select.dataset.loadIndex = String(idx);
-    select.setAttribute("aria-label", "Deferrable load " + idx + " thermal model type");
+    select.setAttribute("aria-label", t("ui.thermal_kind_aria", { n: idx }));
     const options = [
-      ["standard", "Standard Deferrable Load ({})"],
-      ["thermal_config", "Simple Thermal Load (thermal_config)"],
-      ["thermal_battery", "Heat Pump / Thermal Battery (thermal_battery)"],
+      ["standard", t("ui.kind_standard")],
+      ["thermal_config", t("ui.kind_thermal")],
+      ["thermal_battery", t("ui.kind_battery")],
     ];
     if (state.kind === "passthrough") {
-      options.push(["passthrough", "Custom / Preserved Entry (" + extraKeys.join(", ") + ")"]);
+      options.push(["passthrough", t("ui.kind_custom", { keys: extraKeys.join(", ") })]);
     }
     for (const [value, label] of options) {
       const option = element("option", "", label);
@@ -2400,30 +2448,27 @@ function renderThermalLoadCards(builderEl, count) {
 
     if (state.kind === "passthrough") {
       card.append(element("p", "muted-hint",
-        "Preserving existing configuration keys: " + extraKeys.join(", ") +
-        ". Switch model type above only if you intend to replace them."));
+        t("ui.passthrough_hint", { keys: extraKeys.join(", ") })));
     } else if (state.kind === "standard") {
-      const hint = element("p", "muted-hint",
-        "Standard electrical load (no thermal envelope simulation attached; exports as ");
-      hint.append(element("code", "", "{}"));
-      hint.append(document.createTextNode(")."));
+      const hint = element("p", "muted-hint");
+      appendI18nCodes(hint, "ui.standard_hint", { empty_object: "{}" });
       card.append(hint);
     } else if (state.kind === "thermal_config") {
       const fields = element("div", "thermal-fields-grid");
-      field(fields, "Heating rate (°C/h)", "number", tc.heating_rate ?? 5.0,
-        "heating_rate", "Load " + idx + " heating rate", "any");
-      field(fields, "Cooling constant", "number", tc.cooling_constant ?? 0.1,
-        "cooling_constant", "Load " + idx + " cooling constant", "any");
-      field(fields, "Thermal inertia (h)", "number", tc.thermal_inertia ?? 0.0,
-        "thermal_inertia", "Load " + idx + " thermal inertia", "any");
-      field(fields, "Start temp (°C)", "number", tc.start_temperature ?? 20.0,
-        "start_temperature", "Load " + idx + " start temperature", "any");
-      const senseLabel = element("label", "", "Sense");
+      field(fields, t("ui.heating_rate"), "number", tc.heating_rate ?? 5.0,
+        "heating_rate", t("ui.heating_rate_load_aria", { n: idx }), "any");
+      field(fields, t("ui.cooling_constant"), "number", tc.cooling_constant ?? 0.1,
+        "cooling_constant", t("ui.cooling_constant_aria", { n: idx }), "any");
+      field(fields, t("ui.thermal_inertia"), "number", tc.thermal_inertia ?? 0.0,
+        "thermal_inertia", t("ui.thermal_inertia_aria", { n: idx }), "any");
+      field(fields, t("ui.start_temp"), "number", tc.start_temperature ?? 20.0,
+        "start_temperature", t("ui.start_temp_aria", { n: idx }), "any");
+      const senseLabel = element("label", "", t("ui.sense"));
       const senseSelect = element("select");
       senseSelect.dataset.field = "sense";
-      senseSelect.setAttribute("aria-label", "Load " + idx + " thermal sense");
+      senseSelect.setAttribute("aria-label", t("ui.sense_aria", { n: idx }));
       for (const mode of ["heat", "cool"]) {
-        const option = element("option", "", mode);
+        const option = element("option", "", mode === "heat" ? t("ui.sense_heat") : t("ui.sense_cool"));
         option.value = mode;
         option.selected = (tc.sense || "heat") === mode;
         senseSelect.append(option);
@@ -2440,18 +2485,17 @@ function renderThermalLoadCards(builderEl, count) {
     } else if (state.kind === "thermal_battery") {
       const fields = element("div", "thermal-fields-grid");
       const specs = [
-        ["Supply temp (°C)", "supply_temperature", 35.0, "supply temperature"],
-        ["Buffer volume (m³/unit)", "volume", 14.91, "volume"],
-        ["Start temp (°C)", "start_temperature", 22.0, "start temperature"],
-        ["Carnot efficiency", "carnot_efficiency", 0.45, "Carnot efficiency"],
-        ["U-value", "u_value", 0.326, "U-value"],
-        ["Envelope area (m²)", "envelope_area", 649.4, "envelope area"],
-        ["Ventilation rate", "ventilation_rate", 0.12, "ventilation rate"],
-        ["Heated volume (m³)", "heated_volume", 573.5, "heated volume"],
+        [t("ui.supply_temp"), "supply_temperature", 35.0, t("ui.supply_temp_aria", { n: idx })],
+        [t("ui.buffer_volume"), "volume", 14.91, t("ui.volume_aria", { n: idx })],
+        [t("ui.start_temp"), "start_temperature", 22.0, t("ui.start_temp_aria", { n: idx })],
+        [t("ui.carnot"), "carnot_efficiency", 0.45, t("ui.carnot_aria", { n: idx })],
+        [t("ui.u_value"), "u_value", 0.326, t("ui.u_value_aria", { n: idx })],
+        [t("ui.envelope_area"), "envelope_area", 649.4, t("ui.envelope_aria", { n: idx })],
+        [t("ui.ventilation"), "ventilation_rate", 0.12, t("ui.ventilation_aria", { n: idx })],
+        [t("ui.heated_volume"), "heated_volume", 573.5, t("ui.heated_aria", { n: idx })],
       ];
       for (const [label, name, fallback, aria] of specs) {
-        field(fields, label, "number", tb[name] ?? fallback, name,
-          "Load " + idx + " " + aria, "any");
+        field(fields, label, "number", tb[name] ?? fallback, name, aria, "any");
       }
       card.append(fields);
       schedule(card, idx, true);
@@ -2708,20 +2752,20 @@ function updateConfigSystemOverviewBadges(fallbackConfig) {
 
   const badges = [];
   if (readBool("set_use_pv", false)) {
-    badges.push({ cls: "sys-pv", text: "PV Plant (" + readStr("weather_forecast_method", "csv") + ")" });
+    badges.push({ cls: "sys-pv", text: t("ui.pv_plant_method", { method: readStr("weather_forecast_method", "csv") }) });
   } else {
-    badges.push({ cls: "sys-muted", text: "No PV" });
+    badges.push({ cls: "sys-muted", text: t("ui.no_pv") });
   }
   if (readBool("set_use_battery", false)) {
     const nb = Math.max(1, readNum("number_of_batteries", 1));
-    badges.push({ cls: "sys-batt", text: nb > 1 ? nb + " Batteries" : "1 Battery" });
+    badges.push({ cls: "sys-batt", text: nb > 1 ? t("ui.n_batteries", { n: nb }) : t("ui.one_battery") });
   } else {
-    badges.push({ cls: "sys-muted", text: "No Battery" });
+    badges.push({ cls: "sys-muted", text: t("ui.no_battery") });
   }
   const ndef = Math.max(0, readNum("number_of_deferrable_loads", 0));
   badges.push({
     cls: ndef > 0 ? "sys-loads" : "sys-muted",
-    text: ndef + " Deferrable Load" + (ndef === 1 ? "" : "s"),
+    text: ndef === 1 ? t("ui.one_load", { n: ndef }) : t("ui.n_loads", { n: ndef }),
   });
   let thermalCount = 0;
   const isBoxMode = document.getElementById("config-box") !== null;
@@ -2750,13 +2794,13 @@ function updateConfigSystemOverviewBadges(fallbackConfig) {
   if (thermalCount > 0) {
     badges.push({
       cls: "sys-thermal",
-      text: thermalCount + " Thermal Load" + (thermalCount === 1 ? "" : "s"),
+      text: thermalCount === 1 ? t("ui.one_thermal", { n: thermalCount }) : t("ui.n_thermal", { n: thermalCount }),
     });
   }
   const nInv = Math.max(1, readNum("number_of_inverters", 1));
   badges.push({
     cls: "sys-neutral",
-    text: nInv > 1 ? nInv + " Inverters" : readBool("inverter_is_hybrid", false) ? "Hybrid Inverter" : "1 Inverter",
+    text: nInv > 1 ? t("ui.n_inverters", { n: nInv }) : readBool("inverter_is_hybrid", false) ? t("ui.hybrid_inverter") : t("ui.one_inverter"),
   });
   const capContainer = document.getElementById("capacity_cost_per_kw");
   let hasCapTariff = false;
@@ -2772,20 +2816,20 @@ function updateConfigSystemOverviewBadges(fallbackConfig) {
       : Number(rawCap) > 0;
   }
   if (hasCapTariff) {
-    badges.push({ cls: "sys-tariff", text: "Capacity Tariff" });
+    badges.push({ cls: "sys-tariff", text: t("ui.capacity_tariff") });
   }
   badges.push(
-    { cls: "sys-neutral", text: "Objective: " + readStr("costfun", "profit") },
-    { cls: "sys-load", text: "Load: " + readStr("load_forecast_method", "naive") },
-    { cls: "sys-neutral", text: readNum("optimization_time_step", 30) + " min step" }
+    { cls: "sys-neutral", text: t("ui.objective", { value: readStr("costfun", "profit") }) },
+    { cls: "sys-load", text: t("ui.load_method", { value: readStr("load_forecast_method", "naive") }) },
+    { cls: "sys-neutral", text: t("ui.min_step", { n: readNum("optimization_time_step", 30) }) }
   );
   if (readStr("optimization_backend", "cvxpy") === "dantzig_wolfe") {
-    badges.push({ cls: "sys-fed", text: "Federated Coordinator" });
+    badges.push({ cls: "sys-fed", text: t("ui.federated_coordinator") });
   }
   // Build badges as DOM nodes: configuration values are text, never HTML.
   const heading = document.createElement("span");
   heading.className = "system-overview-title";
-  heading.textContent = "Configured system:";
+  heading.textContent = t("ui.configured_system");
   const badgeNodes = badges.map((badge) => {
     const element = document.createElement("span");
     element.className = `sys-badge ${badge.cls}`;

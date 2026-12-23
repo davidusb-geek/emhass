@@ -63,6 +63,7 @@ from emhass.coordinator.site import (
     site_problem,
     site_token_secret_usable,
 )
+from emhass.web_ui_i18n import i18n_tag, mark_figure, mark_last_trace, ui_text
 
 if TYPE_CHECKING:
     from emhass.machine_learning_forecaster import MLForecaster
@@ -5001,8 +5002,8 @@ def _battery_charge_discharge(df: pd.DataFrame) -> tuple[pd.Series, pd.Series] |
     return None
 
 
-_PV_P50_LABEL = "PV P50 (median)"
-_PV_P10_LABEL = "PV P10 (conservative)"
+_PV_P50_LABEL = ui_text("plots.pv_p50")
+_PV_P10_LABEL = ui_text("plots.pv_p10")
 _PLOTLY_LINES_MARKERS = "lines+markers"
 
 
@@ -5068,11 +5069,12 @@ def _add_pv_quantile_traces(
             go.Scatter(
                 x=x_idx,
                 y=p90,
-                name="PV P90 (optimistic)",
+                name=ui_text("plots.pv_p90"),
                 line={"color": "rgba(245, 158, 11, 0.55)", "width": 1.5, "dash": "dot"},
                 mode="lines",
             )
         )
+        mark_last_trace(fig, "plots.pv_p90")
     if p10 is not None and p90 is not None:
         fig.add_trace(
             go.Scatter(
@@ -5085,6 +5087,7 @@ def _add_pv_quantile_traces(
                 mode="lines",
             )
         )
+        mark_last_trace(fig, "plots.pv_p10")
         if p50 is not None:
             fig.add_trace(
                 go.Scatter(
@@ -5095,6 +5098,7 @@ def _add_pv_quantile_traces(
                     mode="lines",
                 )
             )
+            mark_last_trace(fig, "plots.pv_p50")
         return
     if p50 is not None and p10 is not None:
         fig.add_trace(
@@ -5106,6 +5110,7 @@ def _add_pv_quantile_traces(
                 mode="lines",
             )
         )
+        mark_last_trace(fig, "plots.pv_p50")
         fig.add_trace(
             go.Scatter(
                 x=x_idx,
@@ -5117,6 +5122,7 @@ def _add_pv_quantile_traces(
                 mode="lines",
             )
         )
+        mark_last_trace(fig, "plots.pv_p10")
         return
     if p50 is not None:
         trace_kwargs: dict = {
@@ -5130,6 +5136,7 @@ def _add_pv_quantile_traces(
             trace_kwargs["fill"] = "tonexty"
             trace_kwargs["fillcolor"] = "rgba(245, 158, 11, 0.14)"
         fig.add_trace(go.Scatter(**trace_kwargs))
+        mark_last_trace(fig, "plots.pv_p50")
         return
     if p10 is not None:
         fig.add_trace(
@@ -5141,6 +5148,7 @@ def _add_pv_quantile_traces(
                 mode="lines",
             )
         )
+        mark_last_trace(fig, "plots.pv_p10")
 
 
 def _build_forecast_method_badges(
@@ -5157,27 +5165,27 @@ def _build_forecast_method_badges(
         pv_method = conf.get("weather_forecast_method") or q_dict.get("source")
         if pv_method:
             badge_items.append(
-                f'<span class="method-badge method-pv">PV Forecast Method: '
+                f'<span class="method-badge method-pv">{i18n_tag("span", "plots.badge_pv_method")}'
                 f"<strong>{html.escape(str(pv_method))}</strong></span>"
             )
     if q_dict.get("bias") is not None:
         badge_items.append(
-            f'<span class="method-badge method-bias">PV Quantile Bias (P10/P50): '
+            f'<span class="method-badge method-bias">{i18n_tag("span", "plots.badge_pv_bias_p10")}'
             f"<strong>{html.escape(str(q_dict['bias']))}</strong></span>"
         )
     elif conf.get("weather_forecast_pv_quantile_bias"):
         badge_items.append(
-            f'<span class="method-badge method-bias">PV Quantile Bias: '
+            f'<span class="method-badge method-bias">{i18n_tag("span", "plots.badge_pv_bias")}'
             f"<strong>{html.escape(str(conf['weather_forecast_pv_quantile_bias']))}</strong></span>"
         )
     if has_load and conf.get("load_forecast_method"):
         badge_items.append(
-            f'<span class="method-badge method-load">Load Forecast Method: '
+            f'<span class="method-badge method-load">{i18n_tag("span", "plots.badge_load_method")}'
             f"<strong>{html.escape(str(conf['load_forecast_method']))}</strong></span>"
         )
     if conf.get("costfun"):
         badge_items.append(
-            f'<span class="method-badge method-costfun">Objective: '
+            f'<span class="method-badge method-costfun">{i18n_tag("span", "plots.badge_objective")}'
             f"<strong>{html.escape(str(conf['costfun']))}</strong></span>"
         )
     return f'<div class="plot-method-badges">{"".join(badge_items)}</div>' if badge_items else ""
@@ -5186,11 +5194,11 @@ def _build_forecast_method_badges(
 def _format_pv_forecast_title(has_q: bool, q_dict: dict) -> str:
     """Format the PV & Load forecast chart title."""
     if not has_q:
-        return "PV & Load Forecast Overview"
+        return ui_text("plots.pv_load_overview")
     src = str(q_dict.get("source") or "quantiles").capitalize()
     bias = q_dict.get("bias")
     bias_txt = f", bias={bias}" if bias is not None else ""
-    return f"PV & Load Forecast with Uncertainty Quantiles ({src}{bias_txt})"
+    return ui_text("plots.pv_load_quantiles", detail=f"{src}{bias_txt}")
 
 
 def _build_pv_forecast_quantiles_figure(
@@ -5218,7 +5226,7 @@ def _build_pv_forecast_quantiles_figure(
 
     if has_pv:
         pv_series = pd.to_numeric(df["P_PV"], errors="coerce").astype(float)
-        pv_name = "PV Forecast Used (P_PV)" if has_q else "PV Forecast (P_PV)"
+        pv_name = ui_text("plots.pv_forecast_used") if has_q else ui_text("plots.pv_forecast")
         fig.add_trace(
             go.Scatter(
                 x=x_idx,
@@ -5228,6 +5236,7 @@ def _build_pv_forecast_quantiles_figure(
                 mode="lines",
             )
         )
+        mark_last_trace(fig, "plots.pv_forecast_used" if has_q else "plots.pv_forecast")
 
     if has_load:
         load_series = pd.to_numeric(df["P_Load"], errors="coerce").astype(float)
@@ -5235,17 +5244,30 @@ def _build_pv_forecast_quantiles_figure(
             go.Scatter(
                 x=x_idx,
                 y=load_series,
-                name="Base Load Forecast (P_Load)",
+                name=ui_text("plots.load_forecast"),
                 line={"color": "#2563eb", "width": 2, "shape": "hv"},
                 mode="lines",
             )
         )
+        mark_last_trace(fig, "plots.load_forecast")
 
     fig.update_layout(
         title=_format_pv_forecast_title(has_q, q_dict),
         template="presentation",
-        xaxis_title="Timestamp",
-        yaxis_title="Power (W)",
+        xaxis_title=ui_text("plots.axis_timestamp"),
+        yaxis_title=ui_text("plots.axis_power"),
+    )
+    title_key = "plots.pv_load_overview"
+    if has_q:
+        src = str(q_dict.get("source") or "quantiles").capitalize()
+        bias = q_dict.get("bias")
+        bias_txt = f", bias={bias}" if bias is not None else ""
+        title_key = {"key": "plots.pv_load_quantiles", "vars": {"detail": f"{src}{bias_txt}"}}
+    mark_figure(
+        fig,
+        title=title_key,
+        xaxis="plots.axis_timestamp",
+        yaxis="plots.axis_power",
     )
     chart_html = _fig_to_html(fig, include_plotlyjs=False)
     badges_html = _build_forecast_method_badges(has_pv, has_load, pv_quantiles, optim_conf)
@@ -5355,116 +5377,193 @@ def _build_battery_sources_figure(df: pd.DataFrame, ui_meta: dict | None = None)
         go.Bar(
             x=df.index,
             y=charge_from_pv,
-            name=f"Charged from Excess PV ({_kwh(charge_from_pv):.2f} kWh)",
+            name=ui_text("plots.charged_pv", kwh=f"{_kwh(charge_from_pv):.2f}"),
             marker_color="#16a34a",
         )
     )
+    mark_last_trace(fig, "plots.charged_pv", kwh=f"{_kwh(charge_from_pv):.2f}")
     fig.add_trace(
         go.Bar(
             x=df.index,
             y=charge_from_grid,
-            name=f"Charged from Grid ({_kwh(charge_from_grid):.2f} kWh)",
+            name=ui_text("plots.charged_grid", kwh=f"{_kwh(charge_from_grid):.2f}"),
             marker_color="#ea580c",
         )
     )
+    mark_last_trace(fig, "plots.charged_grid", kwh=f"{_kwh(charge_from_grid):.2f}")
     if float(charge_from_other.sum()) > 1e-6:
         fig.add_trace(
             go.Bar(
                 x=df.index,
                 y=charge_from_other,
-                name=f"Charged from Other / DC Bus ({_kwh(charge_from_other):.2f} kWh)",
+                name=ui_text("plots.charged_other", kwh=f"{_kwh(charge_from_other):.2f}"),
                 marker_color="#8b5cf6",
             )
         )
+        mark_last_trace(fig, "plots.charged_other", kwh=f"{_kwh(charge_from_other):.2f}")
     fig.add_trace(
         go.Bar(
             x=df.index,
             y=-discharge_to_loads,
-            name=f"Discharged to Home Loads ({_kwh(discharge_to_loads):.2f} kWh)",
+            name=ui_text("plots.discharged_loads", kwh=f"{_kwh(discharge_to_loads):.2f}"),
             marker_color="#2563eb",
         )
     )
+    mark_last_trace(fig, "plots.discharged_loads", kwh=f"{_kwh(discharge_to_loads):.2f}")
     if float(discharge_to_grid.sum()) > 1e-6:
         fig.add_trace(
             go.Bar(
                 x=df.index,
                 y=-discharge_to_grid,
-                name=f"Discharged to Grid Export (est., {_kwh(discharge_to_grid):.2f} kWh)",
+                name=ui_text("plots.discharged_grid", kwh=f"{_kwh(discharge_to_grid):.2f}"),
                 marker_color="#0d9488",
             )
         )
+        mark_last_trace(fig, "plots.discharged_grid", kwh=f"{_kwh(discharge_to_grid):.2f}")
 
     fig.update_layout(
-        title="Battery Charging Sources & Discharging Destinations (Estimated)",
+        title=ui_text("plots.battery_sources"),
         template="presentation",
         barmode="relative",
-        xaxis_title="Timestamp",
-        yaxis_title="Battery Power (+ Charge / - Discharge, W)",
+        xaxis_title=ui_text("plots.axis_timestamp"),
+        yaxis_title=ui_text("plots.axis_battery_power"),
+    )
+    mark_figure(
+        fig,
+        title="plots.battery_sources",
+        xaxis="plots.axis_timestamp",
+        yaxis="plots.axis_battery_power",
     )
     return _fig_to_html(fig, include_plotlyjs=False)
 
 
 def _append_positive_kwh(
-    labels: list[str], values: list[float], label: str, series: pd.Series, dt_h: float | pd.Series
+    labels: list[str],
+    values: list[float],
+    label: str,
+    series: pd.Series,
+    dt_h: float | pd.Series,
+    specs: list[object] | None = None,
+    spec: object | None = None,
 ) -> None:
     """Append rounded positive kWh energy total to label/value lists if > 1e-4 kWh."""
     kwh = _weighted_kwh(series.fillna(0.0), dt_h)
     if kwh > 1e-4:
         labels.append(label)
         values.append(round(kwh, 3))
+        if specs is not None and spec is not None:
+            specs.append(spec)
 
 
 def _collect_energy_supply_and_demand(
     df: pd.DataFrame, dt_h: float | pd.Series, ui_meta: dict | None
-) -> tuple[list[str], list[float], list[str], list[float]]:
+) -> tuple[list[str], list[float], list[str], list[float], list[object], list[object]]:
     """Aggregate energy supply and allocation kWh buckets from an optimization result DataFrame."""
     supply_labels: list[str] = []
     supply_values: list[float] = []
+    supply_specs: list[object] = []
     demand_labels: list[str] = []
     demand_values: list[float] = []
+    demand_specs: list[object] = []
 
     if "P_PV" in df.columns:
         pv_pos = pd.to_numeric(df["P_PV"], errors="coerce").astype(float).clip(lower=0.0)
-        _append_positive_kwh(supply_labels, supply_values, "PV Generation", pv_pos, dt_h)
+        _append_positive_kwh(
+            supply_labels,
+            supply_values,
+            ui_text("plots.pv_generation"),
+            pv_pos,
+            dt_h,
+            supply_specs,
+            "plots.pv_generation",
+        )
     if "P_PV_curtailment" in df.columns:
         curt = pd.to_numeric(df["P_PV_curtailment"], errors="coerce").astype(float).clip(lower=0.0)
-        _append_positive_kwh(demand_labels, demand_values, "PV Curtailment", curt, dt_h)
+        _append_positive_kwh(
+            demand_labels,
+            demand_values,
+            ui_text("plots.pv_curtailment"),
+            curt,
+            dt_h,
+            demand_specs,
+            "plots.pv_curtailment",
+        )
     if "P_grid" in df.columns:
         grid = pd.to_numeric(df["P_grid"], errors="coerce").astype(float).fillna(0.0)
         _append_positive_kwh(
-            supply_labels, supply_values, "Grid Import", grid.clip(lower=0.0), dt_h
+            supply_labels,
+            supply_values,
+            ui_text("plots.grid_import"),
+            grid.clip(lower=0.0),
+            dt_h,
+            supply_specs,
+            "plots.grid_import",
         )
         _append_positive_kwh(
-            demand_labels, demand_values, "Grid Export", (-grid).clip(lower=0.0), dt_h
+            demand_labels,
+            demand_values,
+            ui_text("plots.grid_export"),
+            (-grid).clip(lower=0.0),
+            dt_h,
+            demand_specs,
+            "plots.grid_export",
         )
 
     batt_flows = _battery_charge_discharge(df)
     if batt_flows is not None:
         charge_w, discharge_w = batt_flows
-        _append_positive_kwh(supply_labels, supply_values, "Battery Discharge", discharge_w, dt_h)
-        _append_positive_kwh(demand_labels, demand_values, "Battery Charge", charge_w, dt_h)
-
-    if "P_Load" in df.columns:
-        base = pd.to_numeric(df["P_Load"], errors="coerce").astype(float).clip(lower=0.0)
-        _append_positive_kwh(demand_labels, demand_values, "Base Home Load", base, dt_h)
-
-    for col in _electric_deferrable_cols(df, ui_meta):
-        def_s = pd.to_numeric(df[col], errors="coerce").astype(float).clip(lower=0.0)
+        _append_positive_kwh(
+            supply_labels,
+            supply_values,
+            ui_text("plots.battery_discharge"),
+            discharge_w,
+            dt_h,
+            supply_specs,
+            "plots.battery_discharge",
+        )
         _append_positive_kwh(
             demand_labels,
             demand_values,
-            col.replace("P_deferrable", "Deferrable Load "),
+            ui_text("plots.battery_charge"),
+            charge_w,
+            dt_h,
+            demand_specs,
+            "plots.battery_charge",
+        )
+
+    if "P_Load" in df.columns:
+        base = pd.to_numeric(df["P_Load"], errors="coerce").astype(float).clip(lower=0.0)
+        _append_positive_kwh(
+            demand_labels,
+            demand_values,
+            ui_text("plots.base_home_load"),
+            base,
+            dt_h,
+            demand_specs,
+            "plots.base_home_load",
+        )
+
+    for col in _electric_deferrable_cols(df, ui_meta):
+        def_s = pd.to_numeric(df[col], errors="coerce").astype(float).clip(lower=0.0)
+        load_n = col.replace("P_deferrable", "")
+        _append_positive_kwh(
+            demand_labels,
+            demand_values,
+            ui_text("plots.deferrable_load", n=load_n),
             def_s,
             dt_h,
+            demand_specs,
+            {"key": "plots.deferrable_load", "vars": {"n": load_n}},
         )
 
     # Account for inverter / DC-AC conversion losses when supply exceeds allocated AC/DC demand.
     unallocated_kwh = round(sum(supply_values) - sum(demand_values), 3)
     if ("P_hybrid_inverter" in df.columns or batt_flows is not None) and unallocated_kwh > 1e-3:
-        demand_labels.append("Inverter / Conversion Loss")
+        demand_labels.append(ui_text("plots.conversion_loss"))
         demand_values.append(unallocated_kwh)
+        demand_specs.append("plots.conversion_loss")
 
-    return supply_labels, supply_values, demand_labels, demand_values
+    return supply_labels, supply_values, demand_labels, demand_values, supply_specs, demand_specs
 
 
 def _build_energy_pie_figure(df: pd.DataFrame, ui_meta: dict | None = None) -> str | None:
@@ -5474,9 +5573,14 @@ def _build_energy_pie_figure(df: pd.DataFrame, ui_meta: dict | None = None) -> s
     if len(present_core) < 2:
         return None
 
-    supply_labels, supply_values, demand_labels, demand_values = _collect_energy_supply_and_demand(
-        df, dt_h, ui_meta
-    )
+    (
+        supply_labels,
+        supply_values,
+        demand_labels,
+        demand_values,
+        supply_specs,
+        demand_specs,
+    ) = _collect_energy_supply_and_demand(df, dt_h, ui_meta)
     if not supply_values and not demand_values:
         return None
 
@@ -5484,8 +5588,9 @@ def _build_energy_pie_figure(df: pd.DataFrame, ui_meta: dict | None = None) -> s
         rows=1,
         cols=2,
         specs=[[{"type": "domain"}, {"type": "domain"}]],
-        subplot_titles=("Energy Supply Mix (kWh)", "Energy Allocation Mix (kWh)"),
+        subplot_titles=(ui_text("plots.supply_mix"), ui_text("plots.allocation_mix")),
     )
+    pie_labels: list[list[object]] = []
     if supply_values:
         fig.add_trace(
             go.Pie(
@@ -5495,11 +5600,13 @@ def _build_energy_pie_figure(df: pd.DataFrame, ui_meta: dict | None = None) -> s
                 textinfo="percent",
                 textposition="inside",
                 hoverinfo="label+value+percent",
-                name="Supply",
+                name=ui_text("plots.supply"),
             ),
             1,
             1,
         )
+        mark_last_trace(fig, "plots.supply")
+        pie_labels.append(supply_specs)
     if demand_values:
         fig.add_trace(
             go.Pie(
@@ -5509,16 +5616,24 @@ def _build_energy_pie_figure(df: pd.DataFrame, ui_meta: dict | None = None) -> s
                 textinfo="percent",
                 textposition="inside",
                 hoverinfo="label+value+percent",
-                name="Allocation",
+                name=ui_text("plots.allocation"),
             ),
             1,
             2,
         )
+        mark_last_trace(fig, "plots.allocation")
+        pie_labels.append(demand_specs)
     fig.update_annotations(font_size=13, yshift=10)
     fig.update_layout(
-        title="Energy Balance & Allocation Breakdown (kWh)",
+        title=ui_text("plots.energy_balance"),
         template="presentation",
         height=480,
+    )
+    mark_figure(
+        fig,
+        title="plots.energy_balance",
+        annotations=["plots.supply_mix", "plots.allocation_mix"],
+        pie_labels=pie_labels,
     )
     return _fig_to_html(fig, include_plotlyjs=False)
 
@@ -5559,11 +5674,17 @@ def _build_histograms_figure(df: pd.DataFrame) -> str | None:
         return None
 
     fig.update_layout(
-        title="Power Distribution Histograms",
+        title=ui_text("plots.histograms"),
         template="presentation",
         barmode="overlay",
-        xaxis_title="Power (W)",
-        yaxis_title="Timestep Count",
+        xaxis_title=ui_text("plots.axis_power"),
+        yaxis_title=ui_text("plots.axis_timestep_count"),
+    )
+    mark_figure(
+        fig,
+        title="plots.histograms",
+        xaxis="plots.axis_power",
+        yaxis="plots.axis_timestep_count",
     )
     return _fig_to_html(fig, include_plotlyjs=False)
 
@@ -5599,7 +5720,7 @@ def _build_heatmap_figure(df: pd.DataFrame, cols_p: list[str]) -> str | None:
             x=x_coords,
             y=hm_cols,
             customdata=[x_labels for _ in hm_cols],
-            hovertemplate="Time: %{customdata}<br>Channel: %{y}<br>Power: %{z:.1f} W<extra></extra>",
+            hovertemplate=ui_text("plots.heatmap_hover"),
             colorscale="RdBu",
             zmid=0,
             colorbar={"title": "W"},
@@ -5607,16 +5728,23 @@ def _build_heatmap_figure(df: pd.DataFrame, cols_p: list[str]) -> str | None:
     )
     tick_step = max(1, len(x_coords) // 12)
     fig.update_layout(
-        title="System Power Matrix Heatmap",
+        title=ui_text("plots.heatmap"),
         template="presentation",
-        xaxis_title="Timestamp",
-        yaxis_title="Channel",
+        xaxis_title=ui_text("plots.axis_timestamp"),
+        yaxis_title=ui_text("plots.axis_channel"),
         xaxis={
             "type": "category",
             "tickmode": "array",
             "tickvals": x_coords[::tick_step],
             "ticktext": x_labels[::tick_step],
         },
+    )
+    mark_figure(
+        fig,
+        title="plots.heatmap",
+        xaxis="plots.axis_timestamp",
+        yaxis="plots.axis_channel",
+        hover="plots.heatmap_hover",
     )
     return _fig_to_html(fig, include_plotlyjs=False)
 
@@ -5640,13 +5768,22 @@ def _build_load_effectiveness_figure(df: pd.DataFrame, ui_meta: dict) -> str | N
         go.Scatter(
             x=x_idx,
             y=pred_full,
-            name=f"Forecast P_Load ({method})",
+            name=ui_text("plots.forecast_pload", method=method),
             line={"color": "#2563eb", "width": 2.5, "shape": "hv"},
             mode="lines",
         )
     )
+    mark_last_trace(fig, "plots.forecast_pload", method=method)
 
-    subtitle = f"Method: {method} | Mean: {pred.mean():.0f} W | Peak: {pred.max():.0f} W"
+    subtitle_spec: object = {
+        "key": "plots.load_subtitle",
+        "vars": {
+            "method": method,
+            "mean": f"{pred.mean():.0f}",
+            "peak": f"{pred.max():.0f}",
+        },
+    }
+    subtitle = ui_text("plots.load_subtitle", **subtitle_spec["vars"])
     matched_baseline = False
     if isinstance(hist_raw, dict) and "values" in hist_raw and "timestamps" in hist_raw:
         try:
@@ -5689,40 +5826,50 @@ def _build_load_effectiveness_figure(df: pd.DataFrame, ui_meta: dict) -> str | N
                     go.Scatter(
                         x=x_idx,
                         y=q75,
-                        name="Historical IQR (75%)",
+                        name=ui_text("plots.iqr_75"),
                         line={"color": "rgba(100, 116, 139, 0.35)", "width": 1},
                         mode="lines",
                         showlegend=True,
                     )
                 )
+                mark_last_trace(fig, "plots.iqr_75")
                 fig.add_trace(
                     go.Scatter(
                         x=x_idx,
                         y=q25,
-                        name="Historical IQR (25%)",
+                        name=ui_text("plots.iqr_25"),
                         line={"color": "rgba(100, 116, 139, 0.35)", "width": 1},
                         fill="tonexty",
                         fillcolor="rgba(148, 163, 184, 0.22)",
                         mode="lines",
                     )
                 )
+                mark_last_trace(fig, "plots.iqr_25")
                 fig.add_trace(
                     go.Scatter(
                         x=x_idx,
                         y=baseline,
-                        name="Historical Diurnal Median",
+                        name=ui_text("plots.diurnal_median"),
                         line={"color": "#16a34a", "width": 2, "dash": "dash"},
                         mode="lines",
                     )
                 )
+                mark_last_trace(fig, "plots.diurnal_median")
                 metrics = compute_forecast_metrics(baseline, pred_full)
                 mape_str = f"{metrics['mape']:.1f}%" if np.isfinite(metrics["mape"]) else "n/a"
                 r2_str = f"{metrics['r2']:.2f}" if np.isfinite(metrics["r2"]) else "n/a"
-                subtitle = (
-                    f"Method: {method} | vs Diurnal Baseline (n={metrics['n_samples']}): "
-                    f"MAE={metrics['mae']:.0f} W, RMSE={metrics['rmse']:.0f} W, "
-                    f"MAPE={mape_str}, R2={r2_str}"
-                )
+                subtitle_spec = {
+                    "key": "plots.load_subtitle_baseline",
+                    "vars": {
+                        "method": method,
+                        "n": str(metrics["n_samples"]),
+                        "mae": f"{metrics['mae']:.0f}",
+                        "rmse": f"{metrics['rmse']:.0f}",
+                        "mape": mape_str,
+                        "r2": r2_str,
+                    },
+                }
+                subtitle = ui_text("plots.load_subtitle_baseline", **subtitle_spec["vars"])
         except Exception:
             pass
     if not matched_baseline:
@@ -5732,17 +5879,26 @@ def _build_load_effectiveness_figure(df: pd.DataFrame, ui_meta: dict) -> str | N
             go.Scatter(
                 x=x_idx,
                 y=rolling_mean,
-                name="Rolling Mean",
+                name=ui_text("plots.rolling_mean"),
                 line={"color": "#0d9488", "width": 2, "dash": "dash"},
                 mode="lines",
             )
         )
+        mark_last_trace(fig, "plots.rolling_mean")
 
     fig.update_layout(
-        title=f"Load Forecast Effectiveness<br><sup>{subtitle}</sup>",
+        title=f"{ui_text('plots.load_effectiveness')}<br><sup>{subtitle}</sup>",
         template="presentation",
-        xaxis_title="Timestamp",
-        yaxis_title="Load Power (W)",
+        xaxis_title=ui_text("plots.axis_timestamp"),
+        yaxis_title=ui_text("plots.axis_load_power"),
+    )
+    mark_figure(
+        fig,
+        title="plots.load_effectiveness",
+        title_suffix=f"<br><sup>{subtitle}</sup>",
+        subtitle=subtitle_spec,
+        xaxis="plots.axis_timestamp",
+        yaxis="plots.axis_load_power",
     )
     return _fig_to_html(fig, include_plotlyjs=False)
 
@@ -5763,14 +5919,20 @@ def _build_federated_figures(df: pd.DataFrame) -> dict[str, str]:
         if price_df.notna().any().any():
             fig_prices = px.line(
                 price_df,
-                title="Federated Coordinator Dual & Shadow Prices",
+                title=ui_text("plots.fed_prices"),
                 template="presentation",
                 line_shape="hv",
                 render_mode="svg",
             )
             fig_prices.update_layout(
-                xaxis_title="Timestamp",
-                yaxis_title="Shadow Price (currency/kWh)",
+                xaxis_title=ui_text("plots.axis_timestamp"),
+                yaxis_title=ui_text("plots.axis_shadow_price"),
+            )
+            mark_figure(
+                fig_prices,
+                title="plots.fed_prices",
+                xaxis="plots.axis_timestamp",
+                yaxis="plots.axis_shadow_price",
             )
             fed_figs["figure_fed_prices"] = _fig_to_html(fig_prices, include_plotlyjs=False)
 
@@ -5806,10 +5968,16 @@ def _build_federated_figures(df: pd.DataFrame) -> dict[str, str]:
                 )
             )
             fig_shares.update_layout(
-                title=f"Federated Device Cost / Value Shares{meta_txt}",
+                title=ui_text("plots.fed_shares", detail=meta_txt),
                 template="presentation",
-                xaxis_title="Device / Group",
-                yaxis_title="Allocated Cost / Share",
+                xaxis_title=ui_text("plots.axis_device"),
+                yaxis_title=ui_text("plots.axis_share"),
+            )
+            mark_figure(
+                fig_shares,
+                title={"key": "plots.fed_shares", "vars": {"detail": meta_txt}},
+                xaxis="plots.axis_device",
+                yaxis="plots.axis_share",
             )
             fed_figs["figure_fed_shares"] = _fig_to_html(fig_shares, include_plotlyjs=False)
 
@@ -5819,12 +5987,21 @@ def _build_federated_figures(df: pd.DataFrame) -> dict[str, str]:
         if node_df.notna().any().any():
             fig_nodes = px.line(
                 node_df,
-                title="Federated Sub-Meter / Node Power Flows",
+                title=ui_text("plots.fed_nodes"),
                 template="presentation",
                 line_shape="hv",
                 render_mode="svg",
             )
-            fig_nodes.update_layout(xaxis_title="Timestamp", yaxis_title="Node Power (W)")
+            fig_nodes.update_layout(
+                xaxis_title=ui_text("plots.axis_timestamp"),
+                yaxis_title=ui_text("plots.axis_node_power"),
+            )
+            mark_figure(
+                fig_nodes,
+                title="plots.fed_nodes",
+                xaxis="plots.axis_timestamp",
+                yaxis="plots.axis_node_power",
+            )
             fed_figs["figure_fed_nodes"] = _fig_to_html(fig_nodes, include_plotlyjs=False)
 
     return fed_figs
@@ -5882,10 +6059,16 @@ def _build_stage_times_figure(ui_meta: dict) -> str | None:
         )
     )
     fig.update_layout(
-        title=f"Pipeline Stage Execution Times{total_txt}",
+        title=ui_text("plots.stage_times", detail=total_txt),
         template="presentation",
-        xaxis_title="Duration (seconds)",
-        yaxis_title="Pipeline Stage",
+        xaxis_title=ui_text("plots.axis_duration"),
+        yaxis_title=ui_text("plots.axis_stage"),
+    )
+    mark_figure(
+        fig,
+        title={"key": "plots.stage_times", "vars": {"detail": total_txt}},
+        xaxis="plots.axis_duration",
+        yaxis="plots.axis_stage",
     )
     return _fig_to_html(fig, include_plotlyjs=False)
 
@@ -5950,13 +6133,22 @@ def get_injection_dict(df: pd.DataFrame, plot_size: int | None = 1366) -> dict:
     )
     fig_0 = px.line(
         df[cols_p],
-        title="Systems powers schedule after optimization results",
+        title=ui_text("plots.power_schedule"),
         template="presentation",
         line_shape="hv",
         color_discrete_sequence=colors,
         render_mode="svg",
     )
-    fig_0.update_layout(xaxis_title="Timestamp", yaxis_title="System powers (W)")
+    fig_0.update_layout(
+        xaxis_title=ui_text("plots.axis_timestamp"),
+        yaxis_title=ui_text("plots.axis_system_powers"),
+    )
+    mark_figure(
+        fig_0,
+        title="plots.power_schedule",
+        xaxis="plots.axis_timestamp",
+        yaxis="plots.axis_system_powers",
+    )
     image_path_0 = _fig_to_html(fig_0, include_plotlyjs=True)
 
     # Figure PV Forecast Quantiles / Overview
@@ -5982,13 +6174,22 @@ def get_injection_dict(df: pd.DataFrame, plot_size: int | None = 1366) -> dict:
         )
         fig_1 = px.line(
             df[cols_soc],
-            title="Battery state of charge schedule after optimization results",
+            title=ui_text("plots.soc_schedule"),
             template="presentation",
             line_shape="hv",
             color_discrete_sequence=colors_soc,
             render_mode="svg",
         )
-        fig_1.update_layout(xaxis_title="Timestamp", yaxis_title="Battery SOC (%)")
+        fig_1.update_layout(
+            xaxis_title=ui_text("plots.axis_timestamp"),
+            yaxis_title=ui_text("plots.axis_soc"),
+        )
+        mark_figure(
+            fig_1,
+            title="plots.soc_schedule",
+            xaxis="plots.axis_timestamp",
+            yaxis="plots.axis_soc",
+        )
         image_path_1 = _fig_to_html(fig_1, include_plotlyjs=False)
 
     # Figure Battery Sources (Optional, when battery power is present)
@@ -6011,13 +6212,22 @@ def get_injection_dict(df: pd.DataFrame, plot_size: int | None = 1366) -> dict:
         )
         fig_temp = px.line(
             df[cols_temp],
-            title="Thermal loads temperature schedule",
+            title=ui_text("plots.thermal_schedule"),
             template="presentation",
             line_shape="hv",
             color_discrete_sequence=colors,
             render_mode="svg",
         )
-        fig_temp.update_layout(xaxis_title="Timestamp", yaxis_title="Temperature (&deg;C)")
+        fig_temp.update_layout(
+            xaxis_title=ui_text("plots.axis_timestamp"),
+            yaxis_title=ui_text("plots.axis_temperature_html"),
+        )
+        mark_figure(
+            fig_temp,
+            title="plots.thermal_schedule",
+            xaxis="plots.axis_timestamp",
+            yaxis="plots.axis_temperature_html",
+        )
         image_path_temp = _fig_to_html(fig_temp, include_plotlyjs=False)
 
     # Figure 2: Costs
@@ -6028,13 +6238,22 @@ def get_injection_dict(df: pd.DataFrame, plot_size: int | None = 1366) -> dict:
     )
     fig_2 = px.line(
         df[cols_cost],
-        title="Systems costs obtained from optimization results",
+        title=ui_text("plots.cost_schedule"),
         template="presentation",
         line_shape="hv",
         color_discrete_sequence=colors,
         render_mode="svg",
     )
-    fig_2.update_layout(xaxis_title="Timestamp", yaxis_title="System costs (currency)")
+    fig_2.update_layout(
+        xaxis_title=ui_text("plots.axis_timestamp"),
+        yaxis_title=ui_text("plots.axis_costs"),
+    )
+    mark_figure(
+        fig_2,
+        title="plots.cost_schedule",
+        xaxis="plots.axis_timestamp",
+        yaxis="plots.axis_costs",
+    )
     image_path_2 = _fig_to_html(fig_2, include_plotlyjs=False)
 
     # Advanced analytical figures
@@ -6065,15 +6284,22 @@ def get_injection_dict(df: pd.DataFrame, plot_size: int | None = 1366) -> dict:
     for col, value in summary_scalars.items():
         table2[col] = value
     table2 = (
-        table2.to_frame(name="Value")
-        .reset_index(names="Variable")
+        table2.to_frame(name=ui_text("plots.table_value"))
+        .reset_index(names=ui_text("plots.table_variable"))
         .to_html(classes="mystyle", index=False)
+    )
+    table2 = table2.replace(
+        f"<th>{ui_text('plots.table_variable')}</th>",
+        f"<th>{i18n_tag('span', 'plots.table_variable')}</th>",
+    ).replace(
+        f"<th>{ui_text('plots.table_value')}</th>",
+        f"<th>{i18n_tag('span', 'plots.table_value')}</th>",
     )
 
     # Construct Injection Dict
     injection_dict = {}
-    injection_dict["title"] = "<h2>EMHASS optimization results</h2>"
-    injection_dict["subsubtitle0"] = "<h4>Plotting latest optimization results</h4>"
+    injection_dict["title"] = i18n_tag("h2", "plots.results_title")
+    injection_dict["subsubtitle0"] = i18n_tag("h4", "plots.results_plots")
     injection_dict["figure_0"] = image_path_0
     if image_path_pv_forecast is not None:
         injection_dict["figure_pv_forecast"] = image_path_pv_forecast
@@ -6095,19 +6321,29 @@ def get_injection_dict(df: pd.DataFrame, plot_size: int | None = 1366) -> dict:
     ):
         injection_dict["analytics_intro"] = (
             '<div class="analytics-explainer-card">'
-            "<h4>How to Read Advanced Analytics</h4>"
-            "<ul>"
-            "<li><strong>Energy Balance Donuts (kWh):</strong> Compares where energy came from "
-            "(PV generation, grid import, battery discharge) against where it was consumed or stored "
-            "(base home load, each deferrable load, battery charge, grid export) over the horizon.</li>"
-            "<li><strong>Power Distribution Histograms:</strong> Shows how frequently each asset operates "
-            "at given wattage levels—useful to spot standby base loads vs peak appliance plateaus.</li>"
-            "<li><strong>System Power Matrix Heatmap:</strong> Displays the 2D time-by-channel flow intensity "
-            "(red/positive = supply/import/discharge, blue/negative = export/battery charging).</li>"
-            "<li><strong>Load Forecast Effectiveness:</strong> Compares predicted base load against your "
-            "historical diurnal median and IQR band (with MAE, RMSE, MAPE, and R² baseline-deviation metrics "
-            "relative to that historical baseline).</li>"
-            "</ul></div>"
+            + i18n_tag("h4", "plots.analytics_title")
+            + "<ul>"
+            + "<li>"
+            + i18n_tag("strong", "plots.analytics_balance_title")
+            + " "
+            + i18n_tag("span", "plots.analytics_balance_body")
+            + "</li>"
+            + "<li>"
+            + i18n_tag("strong", "plots.analytics_hist_title")
+            + " "
+            + i18n_tag("span", "plots.analytics_hist_body")
+            + "</li>"
+            + "<li>"
+            + i18n_tag("strong", "plots.analytics_heatmap_title")
+            + " "
+            + i18n_tag("span", "plots.analytics_heatmap_body")
+            + "</li>"
+            + "<li>"
+            + i18n_tag("strong", "plots.analytics_load_title")
+            + " "
+            + i18n_tag("span", "plots.analytics_load_body")
+            + "</li>"
+            + "</ul></div>"
         )
     if image_path_energy_pie is not None:
         injection_dict["figure_energy_pie"] = image_path_energy_pie
@@ -6121,9 +6357,9 @@ def get_injection_dict(df: pd.DataFrame, plot_size: int | None = 1366) -> dict:
         injection_dict[fed_key] = fed_html
     if image_path_stage_times is not None:
         injection_dict["figure_stage_times"] = image_path_stage_times
-    injection_dict["subsubtitle1"] = "<h4>Last run optimization results table</h4>"
+    injection_dict["subsubtitle1"] = i18n_tag("h4", "plots.results_table")
     injection_dict["table1"] = table1
-    injection_dict["subsubtitle2"] = "<h4>Summary table for latest optimization results</h4>"
+    injection_dict["subsubtitle2"] = i18n_tag("h4", "plots.results_summary")
     injection_dict["table2"] = table2
     return injection_dict
 
@@ -6210,17 +6446,17 @@ def get_injection_dict_forecast_model_fit(df_fit_pred: pd.DataFrame, mlf: MLFore
     fig = df_fit_pred.plot(render_mode="svg")
     fig.layout.template = "presentation"
     fig.update_yaxes(title_text=html.escape(str(mlf.model_type)))
-    fig.update_xaxes(title_text="Time")
+    fig.update_xaxes(title_text=ui_text("plots.axis_time"))
+    mark_figure(fig, xaxis="plots.axis_time")
     image_path_0 = _fig_to_html(fig, include_plotlyjs=True)
     # The dict of plots
     injection_dict = {}
-    injection_dict["title"] = "<h2>Custom machine learning forecast model fit</h2>"
+    injection_dict["title"] = i18n_tag("h2", "plots.ml_fit_title")
     injection_dict["subsubtitle0"] = (
-        "<h4>Plotting train/test forecast model results for "
-        + html.escape(str(mlf.model_type))
+        "<h4>"
+        + i18n_tag("span", "plots.ml_fit_body", model=str(mlf.model_type))
         + "<br>"
-        + "Forecasting variable "
-        + html.escape(str(mlf.var_model))
+        + i18n_tag("span", "plots.ml_forecast_var", variable=str(mlf.var_model))
         + "</h4>"
     )
     injection_dict["figure_0"] = image_path_0
@@ -6233,11 +6469,11 @@ def _build_forecast_calibration_metrics_figure(table_df: pd.DataFrame) -> str | 
         return None
     metric_fig = go.Figure()
     methods = table_df["method"].astype(str).tolist()
-    for col, label, color in (
-        ("test_mae", "Test MAE (W)", "#0284c7"),
-        ("val_mae", "Validation MAE (W)", "#0f766e"),
-        ("test_rmse", "Test RMSE (W)", "#f59e0b"),
-        ("val_rmse", "Validation RMSE (W)", "#dc2626"),
+    for col, key, color in (
+        ("test_mae", "plots.test_mae", "#0284c7"),
+        ("val_mae", "plots.val_mae", "#0f766e"),
+        ("test_rmse", "plots.test_rmse", "#f59e0b"),
+        ("val_rmse", "plots.val_rmse", "#dc2626"),
     ):
         if col not in table_df.columns:
             continue
@@ -6247,20 +6483,27 @@ def _build_forecast_calibration_metrics_figure(table_df: pd.DataFrame) -> str | 
                 go.Bar(
                     x=methods,
                     y=vals,
-                    name=label,
+                    name=ui_text(key),
                     marker_color=color,
                     text=[f"{v:.1f}" if pd.notna(v) else "N/A" for v in vals],
                     textposition="auto",
                 )
             )
+            mark_last_trace(metric_fig, key)
     if len(metric_fig.data) == 0:
         return None
     metric_fig.update_layout(
-        title="Forecast Error Comparison Across Methods (MAE & RMSE)",
+        title=ui_text("plots.calib_errors"),
         template="presentation",
         barmode="group",
-        xaxis_title="Load Forecast Method",
-        yaxis_title="Error (W)",
+        xaxis_title=ui_text("plots.axis_load_method"),
+        yaxis_title=ui_text("plots.axis_error"),
+    )
+    mark_figure(
+        metric_fig,
+        title="plots.calib_errors",
+        xaxis="plots.axis_load_method",
+        yaxis="plots.axis_error",
     )
     return _fig_to_html(metric_fig, include_plotlyjs=False)
 
@@ -6278,10 +6521,16 @@ def get_injection_dict_forecast_calibration(result: dict) -> dict:
     plot_df = result["plot"]
     fig = plot_df.plot(render_mode="svg")
     fig.update_layout(
-        title="Load Forecast Calibration — Actual vs Forecast Methods",
+        title=ui_text("plots.calib_actual"),
         template="presentation",
-        xaxis_title="Timestamp",
-        yaxis_title="Load Power (W)",
+        xaxis_title=ui_text("plots.axis_timestamp"),
+        yaxis_title=ui_text("plots.axis_load_power"),
+    )
+    mark_figure(
+        fig,
+        title="plots.calib_actual",
+        xaxis="plots.axis_timestamp",
+        yaxis="plots.axis_load_power",
     )
     figure_0 = _fig_to_html(fig, include_plotlyjs=True)
 
@@ -6291,19 +6540,16 @@ def get_injection_dict_forecast_calibration(result: dict) -> dict:
     table1 = table_df.to_html(classes="mystyle", index=False)
     val_start, val_end = result["val_window"]
     injection_dict = {}
-    injection_dict["title"] = "<h2>Load forecast calibration</h2>"
-    injection_dict["subsubtitle0"] = (
-        "<h4>Actual vs forecast methods over the validation window "
-        + f"({val_start} to {val_end})</h4>"
+    injection_dict["title"] = i18n_tag("h2", "plots.calib_title")
+    injection_dict["subsubtitle0"] = i18n_tag(
+        "h4", "plots.calib_window", start=str(val_start), end=str(val_end)
     )
     injection_dict["figure_0"] = figure_0
     if metrics_fig_html is not None:
         injection_dict["figure_calibration_metrics"] = metrics_fig_html
-    injection_dict["subsubtitle1"] = (
-        "<h4>Accuracy metrics by method and split (train / test / val)</h4>"
-    )
+    injection_dict["subsubtitle1"] = i18n_tag("h4", "plots.calib_metrics")
     injection_dict["table1"] = table1
-    injection_dict["subsubtitle2"] = "<h5>" + html.escape(str(result["caveats"])) + "</h5>"
+    injection_dict["subsubtitle2"] = i18n_tag("h5", "plots.calib_caveats")
     return injection_dict
 
 
@@ -7501,12 +7747,14 @@ def get_injection_dict_thermal_calibration(result: dict) -> dict:
     lag_df: pd.DataFrame = result["lag_table"]
     curr = result["current_params"]
     best = result["best_params"]
-    source_label = {
-        "influxdb": "InfluxDB History",
-        "home_assistant": "Home Assistant History",
-        "runtime_payload": "Runtime Payload",
-        "offline_demo": "Offline Synthetic Validation Demo (no live HA/InfluxDB connected)",
-    }.get(result["data_source"], result["data_source"])
+    source_keys = {
+        "influxdb": "plots.source_influx",
+        "home_assistant": "plots.source_ha",
+        "runtime_payload": "plots.source_runtime",
+        "offline_demo": "plots.source_offline",
+    }
+    source_key = source_keys.get(result["data_source"])
+    source_label = ui_text(source_key) if source_key else str(result["data_source"])
 
     # Figure 0: Predicted vs Actual Temperature Trajectory
     fig_traj = make_subplots(specs=[[{"secondary_y": True}]])
@@ -7514,91 +7762,142 @@ def get_injection_dict_thermal_calibration(result: dict) -> dict:
         go.Scatter(
             x=series_df.index,
             y=series_df["T_in"],
-            name="Actual Indoor Temp (T_in)",
+            name=ui_text("plots.temp_in"),
             line={"color": "#0f172a", "width": 3},
             mode=_PLOTLY_LINES_MARKERS,
         ),
         secondary_y=False,
     )
+    mark_last_trace(fig_traj, "plots.temp_in")
     best_inertia_display = round(float(best["thermal_inertia"]), 4)
     fig_traj.add_trace(
         go.Scatter(
             x=series_df.index,
             y=series_df["T_pred_tuned"],
-            name=f"Predicted (Tuned: α={best['heating_rate']}, γ={best['cooling_constant']}, lag={best_inertia_display}h)",
+            name=ui_text(
+                "plots.thermal_pred_tuned",
+                alpha=best["heating_rate"],
+                gamma=best["cooling_constant"],
+                lag=best_inertia_display,
+            ),
             line={"color": "#16a34a", "width": 2.5},
             mode="lines",
         ),
         secondary_y=False,
     )
+    mark_last_trace(
+        fig_traj,
+        "plots.thermal_pred_tuned",
+        alpha=best["heating_rate"],
+        gamma=best["cooling_constant"],
+        lag=best_inertia_display,
+    )
     fig_traj.add_trace(
         go.Scatter(
             x=series_df.index,
             y=series_df["T_pred_current"],
-            name=f"Predicted (Current: α={curr['heating_rate']}, γ={curr['cooling_constant']}, lag={curr['thermal_inertia']}h)",
+            name=ui_text(
+                "plots.thermal_pred_current",
+                alpha=curr["heating_rate"],
+                gamma=curr["cooling_constant"],
+                lag=curr["thermal_inertia"],
+            ),
             line={"color": "#ea580c", "width": 2, "dash": "dash"},
             mode="lines",
         ),
         secondary_y=False,
+    )
+    mark_last_trace(
+        fig_traj,
+        "plots.thermal_pred_current",
+        alpha=curr["heating_rate"],
+        gamma=curr["cooling_constant"],
+        lag=curr["thermal_inertia"],
     )
     if "T_set" in series_df.columns:
         fig_traj.add_trace(
             go.Scatter(
                 x=series_df.index,
                 y=series_df["T_set"],
-                name="Setpoint / Plan Temp Proxy (T_set)",
+                name=ui_text("plots.temp_set"),
                 line={"color": "#8b5cf6", "width": 1.5, "dash": "dot"},
                 mode="lines",
             ),
             secondary_y=False,
         )
+        mark_last_trace(fig_traj, "plots.temp_set")
     fig_traj.add_trace(
         go.Scatter(
             x=series_df.index,
             y=series_df["T_out"],
-            name="Outdoor Temp (T_out)",
+            name=ui_text("plots.temp_out"),
             line={"color": "#0284c7", "width": 1.5, "dash": "dashdot"},
             mode="lines",
         ),
         secondary_y=False,
     )
+    mark_last_trace(fig_traj, "plots.temp_out")
     fig_traj.add_trace(
         go.Bar(
             x=series_df.index,
             y=series_df["P_def"],
-            name="Heater Power (P_def, W)",
+            name=ui_text("plots.heater_power"),
             marker_color="rgba(234, 179, 8, 0.28)",
         ),
         secondary_y=True,
     )
+    mark_last_trace(fig_traj, "plots.heater_power")
     curr_rmse_txt = (
         f"{curr['rmse_trajectory_c']:.3f}°C" if np.isfinite(curr["rmse_trajectory_c"]) else "n/a"
     )
     best_rmse_txt = (
         f"{best['rmse_trajectory_c']:.3f}°C" if np.isfinite(best["rmse_trajectory_c"]) else "n/a"
     )
+    traj_subtitle = ui_text(
+        "plots.thermal_traj_subtitle",
+        source=source_label,
+        current=curr_rmse_txt,
+        tuned=best_rmse_txt,
+    )
     fig_traj.update_layout(
-        title=(
-            f"Predicted vs Actual Indoor Temperature Trajectory"
-            f"<br><sup>Source: {html.escape(source_label)} | Trajectory RMSE: Current={curr_rmse_txt} → Tuned={best_rmse_txt}</sup>"
-        ),
+        title=(f"{ui_text('plots.thermal_trajectory')}<br><sup>{html.escape(traj_subtitle)}</sup>"),
         template="presentation",
         height=500,
     )
-    fig_traj.update_yaxes(title_text="Temperature (°C)", secondary_y=False)
-    fig_traj.update_yaxes(title_text="Heater Power (W)", secondary_y=True)
-    fig_traj.update_xaxes(title_text="Timestamp")
+    fig_traj.update_yaxes(title_text=ui_text("plots.axis_temperature"), secondary_y=False)
+    fig_traj.update_yaxes(title_text=ui_text("plots.axis_heater_power"), secondary_y=True)
+    fig_traj.update_xaxes(title_text=ui_text("plots.axis_timestamp"))
+    mark_figure(
+        fig_traj,
+        title="plots.thermal_trajectory",
+        subtitle={
+            "key": "plots.thermal_traj_subtitle",
+            "vars": {
+                "source": source_label,
+                "current": curr_rmse_txt,
+                "tuned": best_rmse_txt,
+            },
+        },
+        xaxis="plots.axis_timestamp",
+        yaxis="plots.axis_temperature",
+        yaxis2="plots.axis_heater_power",
+    )
 
     # Figure 1: RMSE & Fitted Constants Across Inertia Lags
     fig_lags = make_subplots(specs=[[{"secondary_y": True}]])
     x_lags = [
-        f"{row['thermal_inertia_h']}h ({row['lag_steps']} steps)" for _, row in lag_df.iterrows()
+        ui_text(
+            "plots.thermal_lag_tick",
+            hours=row["thermal_inertia_h"],
+            steps=row["lag_steps"],
+        )
+        for _, row in lag_df.iterrows()
     ]
     fig_lags.add_trace(
         go.Bar(
             x=x_lags,
             y=lag_df["rmse_trajectory_c"],
-            name="Trajectory RMSE (°C)",
+            name=ui_text("plots.axis_rmse"),
             marker_color=[
                 "#16a34a" if int(r["lag_steps"]) == best["lag_steps"] else "#0284c7"
                 for _, r in lag_df.iterrows()
@@ -7608,23 +7907,32 @@ def get_injection_dict_thermal_calibration(result: dict) -> dict:
         ),
         secondary_y=False,
     )
+    mark_last_trace(fig_lags, "plots.axis_rmse")
     fig_lags.add_trace(
         go.Scatter(
             x=x_lags,
             y=lag_df["heating_rate"],
-            name="Fitted heating_rate (°C/h)",
+            name=ui_text("plots.fitted_heating_rate"),
             line={"color": "#ea580c", "width": 2.5},
             mode=_PLOTLY_LINES_MARKERS,
         ),
         secondary_y=True,
     )
+    mark_last_trace(fig_lags, "plots.fitted_heating_rate")
     fig_lags.update_layout(
-        title="Thermal Inertia Lag Sweep (0..4 steps)",
+        title=ui_text("plots.thermal_lag_sweep"),
         template="presentation",
-        xaxis_title="Thermal Inertia Lag",
+        xaxis_title=ui_text("plots.axis_thermal_lag"),
     )
-    fig_lags.update_yaxes(title_text="Trajectory RMSE (°C)", secondary_y=False)
-    fig_lags.update_yaxes(title_text="Fitted Heating Rate (°C/h)", secondary_y=True)
+    fig_lags.update_yaxes(title_text=ui_text("plots.axis_rmse"), secondary_y=False)
+    fig_lags.update_yaxes(title_text=ui_text("plots.axis_heating_rate"), secondary_y=True)
+    mark_figure(
+        fig_lags,
+        title="plots.thermal_lag_sweep",
+        xaxis="plots.axis_thermal_lag",
+        yaxis="plots.axis_rmse",
+        yaxis2="plots.axis_heating_rate",
+    )
 
     # Figure 2: Step-by-Step Temperature Delta (dT actual vs tuned model)
     valid_delta = series_df.dropna(subset=["dT_actual"])
@@ -7633,24 +7941,32 @@ def get_injection_dict_thermal_calibration(result: dict) -> dict:
         go.Bar(
             x=valid_delta.index,
             y=valid_delta["dT_actual"],
-            name="Actual Step ΔT (°C)",
+            name=ui_text("plots.actual_step"),
             marker_color="rgba(37, 99, 235, 0.55)",
         )
     )
+    mark_last_trace(fig_step, "plots.actual_step")
     fig_step.add_trace(
         go.Scatter(
             x=valid_delta.index,
             y=valid_delta["dT_pred_tuned"],
-            name="Tuned Model Step ΔT (°C)",
+            name=ui_text("plots.tuned_step"),
             line={"color": "#16a34a", "width": 2.5},
             mode=_PLOTLY_LINES_MARKERS,
         )
     )
+    mark_last_trace(fig_step, "plots.tuned_step")
     fig_step.update_layout(
-        title="Per-Step Indoor Temperature Change (Actual ΔT vs Tuned Model ΔT)",
+        title=ui_text("plots.thermal_step"),
         template="presentation",
-        xaxis_title="Timestamp",
-        yaxis_title="ΔT per Timestep (°C)",
+        xaxis_title=ui_text("plots.axis_timestamp"),
+        yaxis_title=ui_text("plots.axis_delta_t"),
+    )
+    mark_figure(
+        fig_step,
+        title="plots.thermal_step",
+        xaxis="plots.axis_timestamp",
+        yaxis="plots.axis_delta_t",
     )
 
     best_inertia_json = round(float(best["thermal_inertia"]), 4)
@@ -7669,17 +7985,20 @@ def get_injection_dict_thermal_calibration(result: dict) -> dict:
         orjson.dumps(recommended_patch, option=orjson.OPT_INDENT_2).decode("utf-8")
     )
     fit_warning_note = (
-        '<p class="muted-hint"><strong>Insufficient contiguous transitions:</strong> '
-        "Too few uninterrupted adjacent temperature steps were available to fit the model; "
-        "current coefficients are shown unchanged without a valid prediction score.</p>"
+        '<p class="muted-hint"><strong>'
+        + i18n_tag("span", "plots.thermal_fit_warning_title")
+        + "</strong> "
+        + i18n_tag("span", "plots.thermal_fit_warning_body")
+        + "</p>"
         if not fit_succeeded
         else ""
     )
     cooling_only_note = (
-        '<p class="muted-hint"><strong>Note (cooling-only window):</strong> '
-        "Heater power remained 0 W across the selected history, so only "
-        "<code>cooling_constant</code> was fitted; <code>heating_rate</code> and "
-        "<code>thermal_inertia</code> remain at your current values.</p>"
+        '<p class="muted-hint"><strong>'
+        + i18n_tag("span", "plots.thermal_cooling_title")
+        + "</strong> "
+        + i18n_tag("span", "plots.thermal_cooling_body")
+        + "</p>"
         if result.get("cooling_only") and fit_succeeded
         else ""
     )
@@ -7695,15 +8014,26 @@ def get_injection_dict_thermal_calibration(result: dict) -> dict:
         and math.isfinite(float(best["rmse_trajectory_c"]))
         else "n/a"
     )
+    source_html = i18n_tag("span", source_key) if source_key else html.escape(source_label)
     summary_banner = (
         '<div class="analytics-explainer-card">'
-        f"<h4>Recommended <code>thermal_config</code> for Deferrable Load {result['load_index']} "
-        f"(Source: {html.escape(source_label)})</h4>"
+        "<h4>"
+        + i18n_tag("span", "plots.thermal_recommended", n=result["load_index"])
+        + " ("
+        + source_html
+        + ")</h4>"
         '<div class="plot-method-badges">'
         f'<span class="method-badge method-load">heating_rate: <strong>{best["heating_rate"]} °C/h</strong></span>'
         f'<span class="method-badge method-pv">cooling_constant: <strong>{best["cooling_constant"]} 1/h</strong></span>'
         f'<span class="method-badge method-bias">thermal_inertia: <strong>{best_inertia_json} h ({best["lag_steps"]} steps)</strong></span>'
-        f'<span class="method-badge method-costfun">RMSE Improvement: <strong>{curr_rmse_str} → {best_rmse_str}</strong></span>'
+        '<span class="method-badge method-costfun">'
+        + i18n_tag(
+            "span",
+            "plots.thermal_rmse_improvement",
+            current=curr_rmse_str,
+            tuned=best_rmse_str,
+        )
+        + "</span>"
         "</div>"
         f"{fit_warning_note}{cooling_only_note}"
         f"<pre>{recommended_json}</pre>"
@@ -7719,19 +8049,19 @@ def get_injection_dict_thermal_calibration(result: dict) -> dict:
     table2 = (
         series_df[preview_cols]
         .round(3)
-        .reset_index(names="Timestamp")
+        .reset_index(names=ui_text("plots.axis_timestamp"))
         .to_html(classes="mystyle", index=False)
     )
 
     return {
-        "title": "<h2>Thermal Model Validation &amp; Parameter Auto-Tuning</h2>",
+        "title": i18n_tag("h2", "plots.thermal_title"),
         "subsubtitle0": summary_banner,
         "figure_0": _fig_to_html(fig_traj, include_plotlyjs=True),
         "figure_thermal_lag_comparison": _fig_to_html(fig_lags, include_plotlyjs=False),
         "figure_thermal_scatter": _fig_to_html(fig_step, include_plotlyjs=False),
-        "subsubtitle1": "<h4>Thermal Inertia Lag Fitting Results (curve_fit)</h4>",
+        "subsubtitle1": i18n_tag("h4", "plots.thermal_lag_results"),
         "table1": table1,
-        "subsubtitle2": "<h4>Predicted vs Actual Time-Series Sample</h4>",
+        "subsubtitle2": i18n_tag("h4", "plots.thermal_sample"),
         "table2": table2,
     }
 
@@ -7750,17 +8080,17 @@ def get_injection_dict_forecast_model_tune(df_pred_optim: pd.DataFrame, mlf: MLF
     fig = df_pred_optim.plot(render_mode="svg")
     fig.layout.template = "presentation"
     fig.update_yaxes(title_text=html.escape(str(mlf.model_type)))
-    fig.update_xaxes(title_text="Time")
+    fig.update_xaxes(title_text=ui_text("plots.axis_time"))
+    mark_figure(fig, xaxis="plots.axis_time")
     image_path_0 = _fig_to_html(fig, include_plotlyjs=True)
     # The dict of plots
     injection_dict = {}
-    injection_dict["title"] = "<h2>Custom machine learning forecast model tune</h2>"
+    injection_dict["title"] = i18n_tag("h2", "plots.ml_tune_title")
     injection_dict["subsubtitle0"] = (
-        "<h4>Performed a tuning routine using bayesian optimization for "
-        + html.escape(str(mlf.model_type))
+        "<h4>"
+        + i18n_tag("span", "plots.ml_tune_body", model=str(mlf.model_type))
         + "<br>"
-        + "Forecasting variable "
-        + html.escape(str(mlf.var_model))
+        + i18n_tag("span", "plots.ml_forecast_var", variable=str(mlf.var_model))
         + "</h4>"
     )
     injection_dict["figure_0"] = image_path_0
