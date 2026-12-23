@@ -19954,6 +19954,78 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         expected = 0.05 * (abs(power[0] - 1000.0) + np.abs(np.diff(power)).sum()) / 1000.0
         self.assertAlmostEqual(result["deferrable_power_change_cost"].sum(), expected, places=6)
 
+    def test_deferrable_power_change_penalty_smooths_thermal_config(self):
+        """Smooth room heating while respecting comfort, dwell times and price signals (#1497)."""
+        # Heat loss favours heating late even at a flat price. The higher floor at
+        # step 5 can also be met by running more steadily over the first five steps.
+        room = {
+            "sense": "heat",
+            "start_temperature": 20.0,
+            "heating_rate": 2.0,
+            "cooling_constant": 0.1,
+            "min_temperatures": [19.0] * 5 + [21.0, 19.0, 19.0],
+            "max_temperatures": [23.0] * 8,
+        }
+        overrides = {
+            "def_load_config": [{"thermal_config": room}],
+            "operating_hours_of_each_deferrable_load": [0.0],
+            "minimum_power_of_deferrable_loads": [600.0],
+            "def_minimum_on_time": [2],
+            "def_minimum_off_time": [2],
+            "def_current_off_timesteps": [2],
+            "lp_solver_mip_rel_gap": 0.0,
+        }
+        flat = [0.2] * 8
+        weight = 0.05
+
+        def solve(weights, prices):
+            opt, result = self._run_power_change_scenario(
+                weights, prices, n=len(prices), load_overrides=overrides
+            )
+            self.assertEqual(opt.optim_status, "Optimal")
+            temp = result["predicted_temp_heater0"].to_numpy(dtype=float)
+            self.assertTrue(np.all(temp >= room["min_temperatures"]))
+            self.assertTrue(np.all(temp <= room["max_temperatures"]))
+            power = result["P_deferrable0"].to_numpy(dtype=float)
+            running = power > 1e-3
+            self.assertGreaterEqual(self._min_run_length(running), 2)
+            self.assertGreaterEqual(self._min_run_length(~running), 2)
+            self.assertGreaterEqual(power[running].min(), 600.0 - 1e-3)
+            variation = np.abs(np.diff(power)).sum() / 1000.0
+            if weights and weights[0] > 0:
+                self.assertAlmostEqual(
+                    result["deferrable_power_change_cost0"].sum(), weights[0] * variation, places=6
+                )
+            else:
+                self.assertNotIn("deferrable_power_change_cost", result.columns)
+            return power, variation
+
+        absent, _ = solve(None, flat)
+        baseline, baseline_variation = solve([0.0], flat)
+        np.testing.assert_allclose(absent, baseline, atol=1e-6)
+        smooth, smooth_variation = solve([weight], flat)
+        self.assertLess(smooth_variation, baseline_variation - 1e-3)
+        cheap, _ = solve([weight], [0.05] * 3 + [1.0] * 5)
+        self.assertGreater(cheap[:3].sum(), smooth[:3].sum() + 1.0)
+
+    def test_deferrable_power_change_penalty_keeps_thermal_exclusions(self):
+        """Only standalone modulating electric rooms gain eligibility."""
+        with mock.patch.dict(
+            self.opt.optim_conf,
+            {
+                "number_of_deferrable_loads": 6,
+                "deferrable_power_change_cost": [0.1] * 6,
+                "nominal_power_of_deferrable_loads": [3000.0] * 6,
+                "treat_deferrable_load_as_semi_cont": [True] + [False] * 5,
+                "set_deferrable_load_single_constant": [False, True] + [False] * 4,
+                "is_electric_load": [True, True, False] + [True] * 3,
+                "def_load_config": [{"thermal_config": {}}] * 3
+                + [{"thermal_battery": {}}, {"thermal_source": {}}, {}],
+                "shared_thermal_tanks": [{"load_ids": [5]}],
+            },
+        ):
+            self.assertEqual(self.opt._normalize_def_power_change_weights(), (0.0,) * 6)
+
     def test_deferrable_power_change_penalty_excludes_unsupported_loads(self):
         """Semi-continuous loads retain their existing objective even with a weight configured."""
         opt, result = self._run_power_change_scenario(

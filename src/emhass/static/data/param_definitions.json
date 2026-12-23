@@ -826,7 +826,7 @@
     },
     "deferrable_power_change_cost": {
       "friendly_name": "Deferrable power-change cost",
-      "Description": "Optional soft preference for smoother power setpoints on ordinary modulating electric loads. Each kW of absolute setpoint change costs this many currency units, including changes between adjacent optimization steps; zero disables it. Semi-continuous, single-constant, sequence, thermal and non-electric loads are unaffected. This does not limit ramps or change required energy, and it does not assume a change to zero after the forecast horizon.",
+      "Description": "Optional soft preference for smoother power setpoints on modulating electric loads, including standalone thermal_config rooms. Each kW of absolute setpoint change costs this many currency units, including changes between adjacent optimization steps; zero disables it. Semi-continuous, single-constant, sequence and non-electric loads, thermal_battery, thermal_source, shared tanks and compiled heat_topology loads are unaffected. This does not limit ramps or change required energy, and it does not assume a change to zero after the forecast horizon.",
       "input": "array.float",
       "default_value": 0.0,
       "minimum": 0,
