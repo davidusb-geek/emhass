@@ -168,11 +168,94 @@ def assert_no_undocumented(routes: set, curated: dict, skip: set) -> None:
 _REPO = Path(__file__).resolve().parents[1]
 _PARAM_DEFS = _REPO / "src" / "emhass" / "static" / "data" / "param_definitions.json"
 _CONFIG_DEFAULTS = _REPO / "src" / "emhass" / "data" / "config_defaults.json"
+_RUNTIME_PARAMS = _REPO / "src" / "emhass" / "static" / "data" / "runtime_params.json"
 _LAST_RUN_SCHEMA = _REPO / "docs" / "api" / "v1" / "last-run.schema.json"
 _PLAN_SCHEMA = _REPO / "docs" / "api" / "v1" / "plan.schema.json"
 _DRY_RUN_SCHEMA = _REPO / "docs" / "api" / "v1" / "dry-run.schema.json"
 _HEALTHZ_SCHEMA = _REPO / "docs" / "api" / "healthz.schema.json"
 _OUT = _REPO / "src" / "emhass" / "static" / "openapi.json"
+
+_FORECAST_INPUT_FIELDS = (
+    (
+        "pv_power_forecast",
+        "PV power forecast",
+        "W",
+        "External PV power forecast (list per timestep or ISO timestamp mapping). "
+        "With number_of_inverters > 1, accepts per-inverter nested lists or mappings.",
+    ),
+    (
+        "pv_power_forecast_p10",
+        "PV power forecast (P10)",
+        "W",
+        "Optional P10 companion forecast aligned with pv_power_forecast.",
+    ),
+    (
+        "load_power_forecast",
+        "Load power forecast",
+        "W",
+        "External load power forecast (list per timestep or ISO timestamp mapping).",
+    ),
+    (
+        "load_cost_forecast",
+        "Load cost forecast",
+        "¤/kWh",
+        "External electricity import price forecast (list per timestep or ISO timestamp mapping).",
+    ),
+    (
+        "prod_price_forecast",
+        "Production price forecast",
+        "¤/kWh",
+        "External electricity export price forecast (list per timestep or ISO timestamp mapping).",
+    ),
+    (
+        "outdoor_temperature_forecast",
+        "Outdoor temperature forecast",
+        "°C",
+        "External outdoor temperature forecast (list per timestep or ISO timestamp mapping).",
+    ),
+)
+
+
+def _web_actions() -> list[str]:
+    """Return sorted action names accepted by POST /action/{action_name}."""
+    os.environ["EMHASS_API_TOKEN_AUTOGENERATE"] = "false"
+    from emhass.web_server import WEB_ACTIONS
+
+    return sorted(WEB_ACTIONS)
+
+
+def build_runtime_params_component(runtime_params: dict) -> dict:
+    """Build the OpenAPI RuntimeParams object schema from runtime_params.json and forecast keys."""
+    props: dict = {}
+    for params in runtime_params.values():
+        for key, param in params.items():
+            if key in props:
+                raise SystemExit(
+                    f"generate_openapi: duplicate runtime param key {key!r} across sections"
+                )
+            props[key] = _input_to_schema(param["input"], param)
+    for key, title, unit, desc in _FORECAST_INPUT_FIELDS:
+        props[key] = {
+            "anyOf": [
+                {"type": "array", "items": {"type": "number"}},
+                {"type": "object", "additionalProperties": {"type": "number"}},
+            ],
+            "title": title,
+            "x-unit": unit,
+            "description": f"{desc} (unit: {unit})",
+        }
+    return {
+        "type": "object",
+        "additionalProperties": True,
+        "description": (
+            "Runtime parameters passed to POST /action/{action_name}. Includes the "
+            "runtime-only optimization keys from runtime_params.json and the per-call "
+            "forecast inputs. Any configuration key from Config may also be overridden "
+            "at runtime, so additionalProperties remains true."
+        ),
+        "properties": props,
+    }
+
 
 _PARTICIPANT_API = (
     "https://github.com/davidusb-geek/emhass/blob/master/"
@@ -212,8 +295,10 @@ def build_spec(routes: set | None = None) -> dict:
         routes = discovered_routes()
     param_defs = json.loads(_PARAM_DEFS.read_text(encoding="utf-8"))
     config_defaults = json.loads(_CONFIG_DEFAULTS.read_text(encoding="utf-8"))
+    runtime_params = json.loads(_RUNTIME_PARAMS.read_text(encoding="utf-8"))
     components = {
         "Config": build_config_component(param_defs, config_defaults),
+        "RuntimeParams": build_runtime_params_component(runtime_params),
         "LastRun": _load_json(_LAST_RUN_SCHEMA),
         "Plan": _load_json(_PLAN_SCHEMA),
         "DryRun": _load_json(_DRY_RUN_SCHEMA),
@@ -344,10 +429,10 @@ def build_spec(routes: set | None = None) -> dict:
                         "name": "action_name",
                         "in": "path",
                         "required": True,
-                        "schema": {"type": "string"},
+                        "schema": {"type": "string", "enum": _web_actions()},
                     }
                 ],
-                "requestBody": json_ct({"type": "object", "additionalProperties": True}),
+                "requestBody": json_ct({"$ref": "#/components/schemas/RuntimeParams"}),
                 "responses": {
                     "200": {
                         "description": "Optimization plan",

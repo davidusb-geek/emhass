@@ -213,12 +213,47 @@ class TestBuildSpec(unittest.TestCase):
         self.assertIn("Retry-After", responses["429"]["headers"])
         self.assertIn("Retry-After", responses["503"]["headers"])
 
-    def test_action_request_is_open_object(self):
+    def test_action_name_enum_matches_web_actions(self):
+        from emhass.web_server import WEB_ACTIONS
+
+        spec = gen.build_spec()
+        params = spec["paths"]["/action/{action_name}"]["post"]["parameters"]
+        action_param = next(p for p in params if p["name"] == "action_name")
+        self.assertEqual(action_param["in"], "path")
+        self.assertEqual(action_param["schema"]["type"], "string")
+        self.assertEqual(action_param["schema"]["enum"], sorted(WEB_ACTIONS))
+
+    def test_action_request_refs_runtime_params_component(self):
         spec = gen.build_spec()
         body = spec["paths"]["/action/{action_name}"]["post"]["requestBody"]
         schema = body["content"]["application/json"]["schema"]
-        self.assertEqual(schema["type"], "object")
-        self.assertTrue(schema["additionalProperties"])
+        self.assertEqual(schema, {"$ref": "#/components/schemas/RuntimeParams"})
+        comp = spec["components"]["schemas"]["RuntimeParams"]
+        self.assertEqual(comp["type"], "object")
+        self.assertTrue(comp["additionalProperties"])
+        rp_data = json.loads(
+            (REPO_ROOT / "src" / "emhass" / "static" / "data" / "runtime_params.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        rp_keys = {k for section in rp_data.values() for k in section}
+        forecast_keys = {
+            "pv_power_forecast",
+            "pv_power_forecast_p10",
+            "load_power_forecast",
+            "load_cost_forecast",
+            "prod_price_forecast",
+            "outdoor_temperature_forecast",
+        }
+        self.assertTrue(rp_keys.issubset(comp["properties"]))
+        self.assertTrue(forecast_keys.issubset(comp["properties"]))
+        for key in forecast_keys:
+            with self.subTest(key=key):
+                branches = comp["properties"][key]["anyOf"]
+                self.assertIn({"type": "array", "items": {"type": "number"}}, branches)
+                self.assertIn(
+                    {"type": "object", "additionalProperties": {"type": "number"}}, branches
+                )
 
 
 class TestOpenapiArtifact(unittest.TestCase):
@@ -246,7 +281,7 @@ class TestOpenapiArtifact(unittest.TestCase):
         # every internal $ref resolves to a declared component
         names = set(spec["components"]["schemas"])
         text = json.dumps(spec)
-        for ref in ("Config", "LastRun", "Healthz"):
+        for ref in ("Config", "RuntimeParams", "LastRun", "Healthz"):
             if f"#/components/schemas/{ref}" in text:
                 self.assertIn(ref, names)
 
