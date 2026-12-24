@@ -1,5 +1,6 @@
 """Tests for generated_at attribute and last-post order on sensor.optim_status (#1181)."""
 
+import asyncio
 import json
 import logging
 import os
@@ -11,7 +12,7 @@ from datetime import UTC, datetime
 
 import pandas as pd
 
-from emhass import command_line
+from emhass import command_line, retrieve_hass
 from tests.test_ha_reply_bounds import (
     _full_publish_frame,
     _full_publish_input,
@@ -102,7 +103,9 @@ class TestOptimStatusGeneratedAt(unittest.IsolatedAsyncioTestCase):
                     await saver.close()
 
                 metadata = json.loads(
-                    (data_path / "entities" / "metadata.json").read_text(encoding="utf-8")
+                    (data_path / "entities" / "metadata.json").read_text(
+                        encoding=retrieve_hass._metadata_encoding()
+                    )
                 )
                 self.assertEqual(
                     metadata["sensor.optim_status"]["attributes"]["generated_at"], expected
@@ -145,18 +148,23 @@ class TestOptimStatusGeneratedAt(unittest.IsolatedAsyncioTestCase):
                 return resp, payload
 
             rh.post_data = spy_post_data
+            frame = _full_publish_frame()
             try:
                 await command_line.publish_data(
-                    _full_publish_input(rh), logger, opt_res_latest=_full_publish_frame()
+                    _full_publish_input(rh), logger, opt_res_latest=frame
+                )
+                first = captured["sensor.optim_status"]["attributes"]["generated_at"]
+                await asyncio.sleep(0.01)
+                await command_line.publish_data(
+                    _full_publish_input(rh), logger, opt_res_latest=frame
                 )
             finally:
                 await rh.close()
             posted = ha.posted()
 
         self.assertEqual(posted[-1], "sensor.optim_status")
-        self.assertRegex(
-            captured["sensor.optim_status"]["attributes"]["generated_at"], ISO_UTC_MS_RE
-        )
+        self.assertRegex(first, ISO_UTC_MS_RE)
+        self.assertEqual(captured["sensor.optim_status"]["attributes"]["generated_at"], first)
 
     async def test_in_publish_order_places_optim_status_last(self):
         with tempfile.TemporaryDirectory() as tmp:

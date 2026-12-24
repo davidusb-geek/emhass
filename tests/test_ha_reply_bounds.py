@@ -3831,7 +3831,7 @@ class TestSetpointsAndPublishOrder(unittest.IsolatedAsyncioTestCase):
 
 def test_per_inverter_setpoints_go_with_the_control_entities():
     """Above one inverter the curtailment and hybrid inverter sensors, site totals and per
-    inverter, are posted after the grid and before status and costs; the PV forecasts per
+    inverter, are posted after the grid and before costs; the PV forecasts per
     inverter (and spill) with the forecasts. The summary keeps its column order."""
     from tests.test_multi_inverter_publish import THREE, THREE_COLUMNS, _run_publish
 
@@ -3845,7 +3845,6 @@ def test_per_inverter_setpoints_go_with_the_control_entities():
         "sensor.p_hybrid_inverter_inverter1",
         "sensor.p_pv_curtailment_inverter2",
         "sensor.p_hybrid_inverter_inverter2",
-        "sensor.optim_status",
         "sensor.total_cost_fun_value",
         "sensor.unit_load_cost",
         "sensor.unit_prod_price",
@@ -3854,6 +3853,7 @@ def test_per_inverter_setpoints_go_with_the_control_entities():
         "sensor.p_pv_forecast_inverter1",
         "sensor.p_pv_spill_inverter1",
         "sensor.p_pv_forecast_inverter2",
+        "sensor.optim_status",
     ]
     assert list(frame.columns) == [
         "P_Load",
