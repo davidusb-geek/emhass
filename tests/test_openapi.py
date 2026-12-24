@@ -228,6 +228,9 @@ class TestBuildSpec(unittest.TestCase):
         for key in gen._RUNTIME_WIRE_TYPES:
             with self.subTest(key=key):
                 self.assertIn("array", [branch["type"] for branch in props[key]["anyOf"]])
+        self.assertNotIn("number", [branch["type"] for branch in props["soc_floor"]["anyOf"]])
+        for key in ("soc_init", "soc_final"):
+            self.assertIn({"type": "array", "items": {"type": "number"}}, props[key]["anyOf"])
         nullable = {"type": "array", "items": {"type": ["number", "null"]}}
         self.assertIn(nullable, props["soc_target"]["anyOf"])
         for key in gen._PER_INVERTER_FORECASTS:

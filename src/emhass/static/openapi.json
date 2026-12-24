@@ -2302,10 +2302,7 @@
               {
                 "type": "array",
                 "items": {
-                  "type": [
-                    "number",
-                    "null"
-                  ]
+                  "type": "number"
                 }
               }
             ],
@@ -2321,10 +2318,7 @@
               {
                 "type": "array",
                 "items": {
-                  "type": [
-                    "number",
-                    "null"
-                  ]
+                  "type": "number"
                 }
               }
             ],
@@ -2473,9 +2467,6 @@
           },
           "soc_floor": {
             "anyOf": [
-              {
-                "type": "number"
-              },
               {
                 "type": "array",
                 "items": {

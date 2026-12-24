@@ -216,10 +216,10 @@ _FORECAST_INPUT_FIELDS = (
 )
 
 
-def _scalar_or_lists(type_: str, depth: int) -> dict:
-    """A scalar, or lists nested up to `depth` levels whose entries may be null."""
-    options = [{"type": type_}]
-    items: dict = {"type": [type_, "null"]}
+def _scalar_or_lists(type_: str, depth: int, nullable: bool = True, scalar: bool = True) -> dict:
+    """A scalar, or lists nested up to `depth` levels."""
+    options = [{"type": type_}] if scalar else []
+    items: dict = {"type": [type_, "null"] if nullable else type_}
     for _ in range(depth):
         options.append({"type": "array", "items": items})
         items = {"anyOf": [items, {"type": "array", "items": items}]}
@@ -228,17 +228,18 @@ def _scalar_or_lists(type_: str, depth: int) -> dict:
 
 # Request forms the runtime parser accepts that are wider than the web UI's widget type:
 # key -> (JSON type, list nesting depth). One level covers one value per battery or load,
-# two levels cover one series per battery or load.
+# two levels cover one series per battery or load. soc_init and soc_final reject null
+# entries, and soc_floor rejects a bare number.
 _RUNTIME_WIRE_TYPES = {
-    "soc_init": ("number", 1),
-    "soc_final": ("number", 1),
+    "soc_init": ("number", 1, False),
+    "soc_final": ("number", 1, False),
     "soc_target": ("number", 1),
     "soc_target_timestep": ("integer", 1),
     "battery_discharge_energy_max": ("number", 1),
     "battery_availability": ("number", 2),
     "battery_discharge_availability": ("number", 2),
     "def_availability": ("number", 2),
-    "soc_floor": ("number", 2),
+    "soc_floor": ("number", 2, True, False),
 }
 _PER_INVERTER_FORECASTS = ("pv_power_forecast", "pv_power_forecast_p10")
 
