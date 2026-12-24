@@ -70,7 +70,7 @@ watts of source input:
 | `nominal_power` | Maximum source input power in W. |
 | `min_power` | Optional minimum input power in W; default `0`. Must not exceed `nominal_power`. |
 | `treat_as_semi_cont` | Optional on/off behavior at `nominal_power` (lower where `max_thermal_power` binds, see below); default `true`. |
-| `supply_temperature` | Fixed heat-pump supply temperature in degrees Celsius. |
+| `supply_temperature` | Fixed heat-pump supply temperature in degrees Celsius. A number, or a per-timestep list for a supply profile no outdoor-temperature curve can express (for example charging the slab above the weather curve before a peak period), as on a [`thermal_battery`](thermal_battery.md): a single-element list means the same as the number, a longer list is truncated to the horizon, and a shorter one is rejected. Every entry must be a number. |
 | `heating_curve` | Alternative heat-pump supply-temperature curve. |
 | `cooling_curve` | For a `cool` storage: the same shape as `heating_curve` (defaults `min_supply` 5, `max_supply` 18), giving a weather-compensated chilled supply temperature. The cooling Carnot lift (outdoor minus supply) is applied automatically. |
 | `carnot_efficiency` | Heat-pump Carnot efficiency; default `0.4`. |
@@ -114,8 +114,9 @@ rely on a COP the unit cannot reach at that temperature. With
 `cop_solver: auto`, EMHASS checks each curve-driven heat pump (`heating_curve`
 or `cooling_curve`) after the solve and, only when the COP it used disagrees
 with the temperature it planned, refines the storage's trajectory with an exact
-dynamic program and solves once more. A constant `supply_temperature` source
-has a fixed COP and is not refined.
+dynamic program and solves once more. A `supply_temperature` source, a number
+or a per-timestep profile, is priced at that supply temperature and is not
+refined.
 
 The default is `static`: no refinement, exactly the previous behaviour. Turn it
 on for a buffer or tank that a heat pump regularly charges well above its curve
@@ -203,7 +204,8 @@ is set.
 
 `supply_temperature` only sets the heat pump's COP; it is not a ceiling. Without
 `max_supply_temperature` the optimizer may plan to heat the storage above the
-supply temperature, and the compiler logs a warning for such a heat pump. To
+supply temperature, and the compiler logs a warning for such a heat pump (for a
+profile, when the storage maximum is above the profile's highest value). To
 cap the storage at the supply temperature, set `max_supply_temperature` equal
 to `supply_temperature`. The cap is opt-in because it makes a storage whose
 minimum temperature sits at the supply temperature infeasible.

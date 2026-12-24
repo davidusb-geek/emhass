@@ -17863,6 +17863,76 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(res["P_deferrable0"].sum(), 0.0)
         self.assertGreaterEqual(res["predicted_temp_heater0"].iloc[-1], 39.0)
 
+    def _fixed_supply_house(self, supply):
+        """A heat_topology heat pump with a fixed supply (a number or a per-step
+        profile) heating a house zone at 0 C outside, peak/off-peak tariff.
+        Returns (optimization, result, off-peak mask)."""
+        from emhass import utils
+
+        topo = {
+            "sources": [
+                {
+                    "id": "hp",
+                    "type": "heatpump",
+                    "nominal_power": 2500,
+                    "treat_as_semi_cont": False,
+                    "carnot_efficiency": 0.45,
+                    "supply_temperature": supply,
+                }
+            ],
+            "storage": [
+                {
+                    "id": "house",
+                    "thermal_mass": 8.0,
+                    "loss_coefficient": 0.18,
+                    "start_temperature": 20.0,
+                    "min_temperature": [19.0] * 48,
+                    "max_temperature": [22.0] * 48,
+                    "desired_temperature": 20.0,
+                    "penalty_factor": 5,
+                }
+            ],
+            "flows": [{"from": "hp", "to": "house"}],
+        }
+        for key, val in utils.compile_heat_topology(topo).items():
+            self.optim_conf[key] = val
+        self.df_input_data_dayahead = self.prepare_forecast_data()
+        self.df_input_data_dayahead["outdoor_temperature_forecast"] = [0.0] * 48
+        hours = np.arange(48) / 2.0
+        off_peak = (hours >= 22) | (hours < 6)
+        opt = self.create_optimization()
+        res = opt.perform_optimization(
+            self.df_input_data_dayahead,
+            self.p_pv_forecast.values.ravel(),
+            self.p_load_forecast.values.ravel(),
+            np.where(off_peak, 0.22, 0.31),
+            np.full(48, 0.046),
+        )
+        return opt, res, off_peak
+
+    def test_topology_fixed_supply_profile_is_priced_per_step(self):
+        """#1503: a per-step supply_temperature on a heat_topology heat pump is priced
+        at each step's COP. The same value at every step plans like the number, and a
+        hotter flow during the off-peak hours makes those hours dearer in heat, so
+        more electricity is bought there for the same comfort."""
+        opt, res_scalar, off_peak = self._fixed_supply_house(30.0)
+        self.assertEqual(opt.optim_status, "Optimal")
+        _, res_flat, _ = self._fixed_supply_house([30.0] * 48)
+        np.testing.assert_allclose(
+            res_flat["P_deferrable0"].to_numpy(dtype=float),
+            res_scalar["P_deferrable0"].to_numpy(dtype=float),
+            atol=1e-3,
+        )
+        opt, res_profile, _ = self._fixed_supply_house(list(np.where(off_peak, 36.0, 30.0)))
+        self.assertEqual(opt.optim_status, "Optimal")
+        elec_scalar = res_scalar["P_deferrable0"].to_numpy(dtype=float)[off_peak].sum()
+        elec_profile = res_profile["P_deferrable0"].to_numpy(dtype=float)[off_peak].sum()
+        self.assertGreater(elec_profile, elec_scalar * 1.05)
+
+    def test_topology_fixed_supply_profile_shorter_than_horizon_is_refused(self):
+        with self.assertRaises(ValueError):
+            self._fixed_supply_house([30.0] * 10)
+
     def _buffer_feeds_house(self, cop_solver, load_w=500.0):
         """A heating-curve heat pump charges a small buffer that feeds a house
         zone through a gradient-limited transfer; the house starts below its
