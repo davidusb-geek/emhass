@@ -181,14 +181,18 @@ async def _build_ml_predict_day(
         logger.warning(f"Forecast calibration: mlforecaster fit failed ({exc}); skipping method")
         return None
 
+    # The observations that the model needs to start the forecast: more than num_lags
+    # when the daily lags are in use (MLForecaster.add_daily_lags).
+    window_size = mlf.forecaster.window_size
+
     def ml_predict_day(history_before: pd.Series, target_dates: pd.DatetimeIndex) -> pd.Series:
         horizon = len(target_dates)
-        if len(history_before) < num_lags:
+        if len(history_before) < window_size:
             return pd.Series(np.nan, index=target_dates)
-        # skforecast only needs the last num_lags observations to seed the
-        # recursion; pass a little more (2x) as a safe margin so a short gap
+        # skforecast only needs the last window_size observations to seed the
+        # recursion; pass a little more (one day) as a safe margin so a short gap
         # near the boundary still leaves enough non-NaN lags.
-        last_window = history_before.iloc[-num_lags * 2 :]
+        last_window = history_before.iloc[-(window_size + num_lags) :]
         try:
             # The fitted forecaster expects the same time-feature exog columns
             # produced at fit time (MLForecaster.add_time_features), over the horizon.

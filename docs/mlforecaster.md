@@ -36,6 +36,10 @@ The minimum number of `historic_days_to_retrieve` is hard coded to 9 by default.
 
 - `num_lags`: the number of auto-regression lags to consider. A good starting point is to fix this at one day. For example, if your time step is 30 minutes, then fix this to 48, if the time step is 1 hour fix this to 24 and so on.
 
+```{note}
+With 30 days of training data or more, the model also gets the load at the same time of the day on each of the 7 previous days as lags. The training data is the retrieved history without the test period, so this needs a `historic_days_to_retrieve` of 32 or more with the default `split_date_delta` of 48 h. These lags give the model the recent level of the load: with one day of lags alone, the forecast stays too low when the load grows along the season. On `data/long_train_data.pkl` with 60 days of history they bring the mean bias of `LinearRegression` from -109 W to -20 W, the MAE from 682 W to 672 W and the RMSE from 946 W to 918 W. With a shorter history these lags can make the forecast worse (with 14 days, the MAE of `LinearRegression` goes from 719 W to 859 W), so they are not used. The `forecast-model-tune` action searches the number of consecutive lags, and a tuned model does not have the daily lags.
+```
+
 - `split_date_delta`: the delta from now to `split_date_delta` that will be used as the test period to evaluate the model.
 
 - `perform_backtest`: if `True` then a backtesting routine is performed to evaluate the performance of the model on the complete train set.
@@ -269,7 +273,7 @@ The tuning routine can be computing intense. If you have problems with computati
 
 ```{note}
 
-When the model is used inside an optimization run (`load_forecast_method: mlforecaster` with `dayahead-optim` or `naive-mpc-optim`), EMHASS automatically retrieves enough recent load history to fill the model's last window: at least as many past samples as the model has lags. For example, a tuned model with 144 lags at a 30 min time step needs 3 days of history. Make sure your Home Assistant recorder (`purge_keep_days`) retains at least that much history for the load sensor, otherwise the forecast will abort with an explicit error.
+When the model is used inside an optimization run (`load_forecast_method: mlforecaster` with `dayahead-optim` or `naive-mpc-optim`), EMHASS automatically retrieves enough recent load history to fill the model's last window: as many past samples as the oldest lag of the model. For example, a tuned model with 144 lags at a 30 min time step needs 3 days of history, and a model with the daily lags needs 7 days. Make sure your Home Assistant recorder (`purge_keep_days`) retains at least that much history for the load sensor, otherwise the forecast will abort with an explicit error.
 ```
 
 ## How does this work? 

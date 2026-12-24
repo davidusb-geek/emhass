@@ -108,6 +108,33 @@ class TestForecastCalibration(unittest.TestCase):
             val_mae = table.loc[table["method"] == method, "val_mae"].iloc[0]
             self.assertNotEqual(val_mae, "N/A", f"{method} produced no val MAE")
 
+    def test_mlforecaster_gets_the_window_its_daily_lags_need(self):
+        """With the daily lags the model needs 7 days of history to start a forecast."""
+        load = build_load(days=80)
+        train_load = load.iloc[: 50 * STEPS_PER_DAY]
+        predict_day = run(
+            fc._build_ml_predict_day(
+                train_load, FREQ, "load", "LinearRegression", EMHASS_CONF, logger
+            )
+        )
+        target = load.index[60 * STEPS_PER_DAY : 61 * STEPS_PER_DAY]
+        pred = predict_day(load.iloc[: 60 * STEPS_PER_DAY], target)
+        self.assertFalse(pred.isna().any())
+        self.assertLess((pred - load.loc[target]).abs().mean(), 100)
+        # Less history than the window: no forecast, as before with less than one day
+        short = predict_day(load.iloc[57 * STEPS_PER_DAY : 60 * STEPS_PER_DAY], target)
+        self.assertTrue(short.isna().all())
+        # The limit is the window of the model: 7 days
+        window_size = 7 * STEPS_PER_DAY
+        exact = predict_day(
+            load.iloc[60 * STEPS_PER_DAY - window_size : 60 * STEPS_PER_DAY], target
+        )
+        self.assertFalse(exact.isna().any())
+        one_less = predict_day(
+            load.iloc[60 * STEPS_PER_DAY - window_size + 1 : 60 * STEPS_PER_DAY], target
+        )
+        self.assertTrue(one_less.isna().all())
+
     def test_train_column_na_for_naive_and_typical(self):
         load = build_load(days=80)
         res = run(fc.compute_forecast_calibration(load, FREQ, EMHASS_CONF, logger))
