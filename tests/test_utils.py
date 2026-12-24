@@ -6885,6 +6885,62 @@ class TestCompileHeatTopology(unittest.TestCase):
         with self.assertNoLogs(logger, level="WARNING"):
             utils.compile_heat_topology(cooling)
 
+    @staticmethod
+    def _fixed_supply_topology(supply, storage_max=60):
+        return {
+            "sources": [
+                {
+                    "id": "hp",
+                    "type": "heatpump",
+                    "supply_temperature": supply,
+                    "carnot_efficiency": 0.4,
+                    "nominal_power": 3000,
+                }
+            ],
+            "storage": [
+                {
+                    "id": "buf",
+                    "volume": 0.1,
+                    "start_temperature": 38,
+                    "min_temperature": [30] * 48,
+                    "max_temperature": [storage_max] * 48,
+                    "thermal_loss": 0.08,
+                }
+            ],
+            "flows": [{"from": "hp", "to": "buf"}],
+        }
+
+    def test_fixed_supply_hp_accepts_a_per_step_profile(self):
+        """#1503: a heatpump source's supply_temperature may be a per-timestep list,
+        as on a thermal_battery (#1327). It is passed through as floats for
+        resolve_thermal_battery_cop to price; a number stays a number."""
+        profile = [30] * 24 + [36.0] * 24
+        out = utils.compile_heat_topology(self._fixed_supply_topology(profile))
+        src = out["def_load_config"][0]["thermal_source"]
+        self.assertEqual(src["supply_temperature"], [30.0] * 24 + [36.0] * 24)
+        self.assertTrue(all(isinstance(v, float) for v in src["supply_temperature"]))
+        out = utils.compile_heat_topology(self._fixed_supply_topology(tuple(profile)))
+        self.assertEqual(out["def_load_config"][0]["thermal_source"]["supply_temperature"], profile)
+        out = utils.compile_heat_topology(self._fixed_supply_topology(45))
+        self.assertEqual(out["def_load_config"][0]["thermal_source"]["supply_temperature"], 45.0)
+
+    def test_fixed_supply_hp_profile_rejects_bad_values(self):
+        for bad in ([], [30, "35"], [30, True], [30, float("nan")], [[30, 35]]):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "supply_temperature"):
+                utils.compile_heat_topology(self._fixed_supply_topology(bad))
+
+    def test_fixed_supply_hp_profile_warning_uses_the_peak(self):
+        """The fixed-supply ceiling warning compares the storage maximum with the
+        profile's highest value: a storage capped at or below that peak is not warned."""
+        logger = logging.getLogger("emhass.utils")
+        with self.assertNoLogs(logger, level="WARNING"):
+            utils.compile_heat_topology(
+                self._fixed_supply_topology([35] * 24 + [45] * 24, storage_max=40)
+            )
+        with self.assertLogs(logger, level="WARNING") as cm:
+            utils.compile_heat_topology(self._fixed_supply_topology([35] * 48, storage_max=40))
+        self.assertTrue(any("supply_temperature=35 C" in m for m in cm.output), cm.output)
+
     def test_two_sources_one_storage(self):
         """HP + gas both feed the same DHW tank."""
         topo = {
