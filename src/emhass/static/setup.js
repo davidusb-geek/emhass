@@ -151,8 +151,8 @@ const STEPS = [
       {
         key: "load_cost_forecast_sensor",
         label: "Price sensor",
-        help: "The sensor with today's and tomorrow's prices, for example from the Nordpool integration.",
-        tip: "Nordpool and Zonneplan sensors work as they are. Other sensors must hold the prices as a list in an attribute, each entry with a start time and a price. Not in the list? Pick \"Another sensor\" and type its name.",
+        help: "The sensor of your energy supplier or price integration with today's and tomorrow's prices.",
+        tip: "The sensor must hold the prices as a list in an attribute, each entry with a start time and a price. Not in the list? Pick \"Another sensor\" and type its name.",
         type: "text",
         entity: { domain: "sensor" },
       },

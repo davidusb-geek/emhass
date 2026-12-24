@@ -1471,7 +1471,7 @@
             "type": "string",
             "default": "",
             "title": "Load cost price sensor",
-            "description": "Entity id of the Home Assistant sensor that holds the dynamic consumption prices (for example a Nordpool sensor). Nordpool and Zonneplan are recognised automatically: the prices are read from attributes that are lists of objects with a start time and a price."
+            "description": "Entity id of the Home Assistant sensor that holds the dynamic consumption prices. The prices are read from attributes that are lists of objects with a start time and a price."
           },
           "load_cost_forecast_sensor_attributes": {
             "type": "array",
@@ -1480,7 +1480,7 @@
               "default": "raw_today"
             },
             "title": "Load cost price attributes",
-            "description": "Names of the sensor attributes that hold the prices of today and tomorrow. The defaults fit the Nordpool integration; when they hold no prices, EMHASS looks for any attribute with a list of prices (Zonneplan, for example). Where tomorrow's prices are not published yet, the last known price is held."
+            "description": "Names of the sensor attributes that hold the prices of today and tomorrow. When the default names hold no prices, EMHASS looks for any attribute with a list of prices. Where tomorrow's prices are not published yet, the last known price is held."
           },
           "load_peak_hour_periods": {
             "type": "array",
@@ -1544,7 +1544,7 @@
               "default": "raw_today"
             },
             "title": "PV production price attributes",
-            "description": "Names of the sensor attributes that hold the injection prices of today and tomorrow. The defaults fit the Nordpool integration."
+            "description": "Names of the sensor attributes that hold the injection prices of today and tomorrow."
           },
           "photovoltaic_production_sell_price": {
             "type": "number",
