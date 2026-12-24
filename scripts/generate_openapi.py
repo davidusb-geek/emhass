@@ -181,7 +181,8 @@ _FORECAST_INPUT_FIELDS = (
         "PV power forecast",
         "W",
         "External PV power forecast (list per timestep or ISO timestamp mapping). "
-        "With number_of_inverters > 1, accepts per-inverter nested lists or mappings.",
+        "With number_of_inverters > 1, accepts per-inverter nested lists or mappings. "
+        "A string list literal is not accepted together with pv_power_forecast_p10.",
     ),
     (
         "pv_power_forecast_p10",
@@ -283,6 +284,12 @@ def build_runtime_params_component(runtime_params: dict) -> dict:
     for key in _PER_INVERTER_FORECASTS:
         flat = props[key]["anyOf"]
         props[key]["anyOf"] = [*flat, {"type": "array", "items": {"anyOf": list(flat)}}]
+    # The parser also reads a string holding a list literal, such as "[1, 2, 3]", except for
+    # the P10 pair: pv_power_forecast_p10, and pv_power_forecast when both are sent.
+    for key, *_ in _FORECAST_INPUT_FIELDS:
+        if key == "pv_power_forecast_p10":
+            continue
+        props[key]["anyOf"] = [*props[key]["anyOf"], {"type": "string"}]
     return {
         "type": "object",
         "additionalProperties": True,

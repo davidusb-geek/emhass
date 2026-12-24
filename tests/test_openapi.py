@@ -235,9 +235,11 @@ class TestBuildSpec(unittest.TestCase):
         self.assertIn(nullable, props["soc_target"]["anyOf"])
         for key in gen._PER_INVERTER_FORECASTS:
             with self.subTest(key=key):
-                self.assertEqual(
-                    props[key]["anyOf"][-1]["items"]["anyOf"], props[key]["anyOf"][:-1]
-                )
+                branches = [b for b in props[key]["anyOf"] if b != {"type": "string"}]
+                *flat, nested = branches
+                self.assertEqual(nested["items"]["anyOf"], flat)
+        self.assertIn({"type": "string"}, props["load_power_forecast"]["anyOf"])
+        self.assertNotIn({"type": "string"}, props["pv_power_forecast_p10"]["anyOf"])
 
     def test_action_request_refs_runtime_params_component(self):
         spec = gen.build_spec()

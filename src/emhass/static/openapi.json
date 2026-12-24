@@ -2720,11 +2720,14 @@
                     }
                   ]
                 }
+              },
+              {
+                "type": "string"
               }
             ],
             "title": "PV power forecast",
             "x-unit": "W",
-            "description": "External PV power forecast (list per timestep or ISO timestamp mapping). With number_of_inverters > 1, accepts per-inverter nested lists or mappings. (unit: W)"
+            "description": "External PV power forecast (list per timestep or ISO timestamp mapping). With number_of_inverters > 1, accepts per-inverter nested lists or mappings. A string list literal is not accepted together with pv_power_forecast_p10. (unit: W)"
           },
           "pv_power_forecast_p10": {
             "anyOf": [
@@ -2777,6 +2780,9 @@
                 "additionalProperties": {
                   "type": "number"
                 }
+              },
+              {
+                "type": "string"
               }
             ],
             "title": "Load power forecast",
@@ -2796,6 +2802,9 @@
                 "additionalProperties": {
                   "type": "number"
                 }
+              },
+              {
+                "type": "string"
               }
             ],
             "title": "Load cost forecast",
@@ -2815,6 +2824,9 @@
                 "additionalProperties": {
                   "type": "number"
                 }
+              },
+              {
+                "type": "string"
               }
             ],
             "title": "Production price forecast",
@@ -2834,6 +2846,9 @@
                 "additionalProperties": {
                   "type": "number"
                 }
+              },
+              {
+                "type": "string"
               }
             ],
             "title": "Outdoor temperature forecast",
