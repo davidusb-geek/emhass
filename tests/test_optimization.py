@@ -17923,11 +17923,19 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
             res_scalar["P_deferrable0"].to_numpy(dtype=float),
             atol=1e-3,
         )
-        opt, res_profile, _ = self._fixed_supply_house(list(np.where(off_peak, 36.0, 30.0)))
+        profile = np.where(off_peak, 36.0, 30.0)
+        opt, res_profile, _ = self._fixed_supply_house(list(profile))
         self.assertEqual(opt.optim_status, "Optimal")
         elec_scalar = res_scalar["P_deferrable0"].to_numpy(dtype=float)[off_peak].sum()
         elec_profile = res_profile["P_deferrable0"].to_numpy(dtype=float)[off_peak].sum()
         self.assertGreater(elec_profile, elec_scalar * 1.05)
+        # Each step's own COP (Carnot, 0 C outside) drives that step's temperature change.
+        cops = 0.45 * (profile + 273.15) / profile
+        power_kw = res_profile["P_deferrable0"].to_numpy(dtype=float) / 1000
+        temps = res_profile["predicted_temp_heater0"].to_numpy(dtype=float)
+        expected_change = 0.5 * (cops * power_kw - 0.18 * temps)[:-1] / 8.0
+        # Published temperatures are rounded to 0.01 C.
+        np.testing.assert_allclose(np.diff(temps), expected_change, atol=0.0101)
 
     def test_topology_fixed_supply_profile_shorter_than_horizon_is_refused(self):
         with self.assertRaises(ValueError):
