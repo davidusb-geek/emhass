@@ -216,6 +216,33 @@ _FORECAST_INPUT_FIELDS = (
 )
 
 
+def _scalar_or_lists(type_: str, depth: int) -> dict:
+    """A scalar, or lists nested up to `depth` levels whose entries may be null."""
+    options = [{"type": type_}]
+    items: dict = {"type": [type_, "null"]}
+    for _ in range(depth):
+        options.append({"type": "array", "items": items})
+        items = {"anyOf": [items, {"type": "array", "items": items}]}
+    return {"anyOf": options}
+
+
+# Request forms the runtime parser accepts that are wider than the web UI's widget type:
+# key -> (JSON type, list nesting depth). One level covers one value per battery or load,
+# two levels cover one series per battery or load.
+_RUNTIME_WIRE_TYPES = {
+    "soc_init": ("number", 1),
+    "soc_final": ("number", 1),
+    "soc_target": ("number", 1),
+    "soc_target_timestep": ("integer", 1),
+    "battery_discharge_energy_max": ("number", 1),
+    "battery_availability": ("number", 2),
+    "battery_discharge_availability": ("number", 2),
+    "def_availability": ("number", 2),
+    "soc_floor": ("number", 2),
+}
+_PER_INVERTER_FORECASTS = ("pv_power_forecast", "pv_power_forecast_p10")
+
+
 def _web_actions() -> list[str]:
     """Return sorted action names accepted by POST /action/{action_name}."""
     os.environ["EMHASS_API_TOKEN_AUTOGENERATE"] = "false"
@@ -233,7 +260,15 @@ def build_runtime_params_component(runtime_params: dict) -> dict:
                 raise SystemExit(
                     f"generate_openapi: duplicate runtime param key {key!r} across sections"
                 )
-            props[key] = _input_to_schema(param["input"], param)
+            schema = _input_to_schema(param["input"], param)
+            if key in _RUNTIME_WIRE_TYPES:
+                annotations = {
+                    name: value
+                    for name, value in schema.items()
+                    if name in ("title", "description", "x-unit")
+                }
+                schema = _scalar_or_lists(*_RUNTIME_WIRE_TYPES[key]) | annotations
+            props[key] = schema
     for key, title, unit, desc in _FORECAST_INPUT_FIELDS:
         props[key] = {
             "anyOf": [
@@ -244,6 +279,9 @@ def build_runtime_params_component(runtime_params: dict) -> dict:
             "x-unit": unit,
             "description": f"{desc} (unit: {unit})",
         }
+    for key in _PER_INVERTER_FORECASTS:
+        flat = props[key]["anyOf"]
+        props[key]["anyOf"] = [*flat, {"type": "array", "items": {"anyOf": list(flat)}}]
     return {
         "type": "object",
         "additionalProperties": True,

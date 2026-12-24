@@ -2295,70 +2295,260 @@
             "description": "Number of timesteps the naive-MPC optimization looks ahead. Defaults to 10. A whole number from 2 to 5760. Only used by the naive-mpc-optim action, which needs at least 5 to plan. See passing_data.md / study_cases/mpc.md. (unit: timesteps)"
           },
           "soc_init": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            ],
             "title": "Initial battery state of charge",
             "x-unit": "fraction",
             "description": "Battery state of charge at the start of the horizon, as a fraction in [0,1] (NOT percent). Defaults to battery_target_state_of_charge when omitted. If passed outside [battery_minimum_state_of_charge, battery_maximum_state_of_charge] a warning is logged and the real SOC is kept for optimization recovery. Only used by naive-mpc-optim. See passing_data.md. (unit: fraction)"
           },
           "soc_final": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            ],
             "title": "Final battery state of charge",
             "x-unit": "fraction",
             "description": "Target battery state of charge at the end of the horizon, as a fraction in [0,1] (NOT percent). Defaults to battery_target_state_of_charge when omitted; clamped to [battery_minimum_state_of_charge, battery_maximum_state_of_charge] if out of range. Independent of soc_init. Only used by naive-mpc-optim. See passing_data.md. (unit: fraction)"
           },
           "soc_target": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            ],
             "title": "Intermediate battery state of charge target",
             "x-unit": "fraction",
             "description": "Optional minimum battery state of charge, as a fraction in [0,1] (NOT percent), that must be reached by soc_target_timestep, after which the battery is free to discharge again. Defaults to no intermediate target (None) so behaviour is unchanged when omitted. Clamped to [battery_minimum_state_of_charge, battery_maximum_state_of_charge] if out of range. An unreachable target by its timestep makes the problem infeasible. Only used by naive-mpc-optim. See issue #553 and passing_data.md. (unit: fraction)"
           },
           "soc_target_timestep": {
-            "type": "integer",
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              }
+            ],
             "title": "Intermediate SOC target timestep",
             "x-unit": "timesteps",
             "description": "The 0-based horizon timestep by which soc_target must be met. Defaults to the last timestep when soc_target is given but this is omitted; clamped to [0, prediction_horizon-1]. Ignored when soc_target is not set. Only used by naive-mpc-optim. See issue #553 and passing_data.md. (unit: timesteps)"
           },
           "battery_availability": {
-            "type": "array",
-            "items": {
-              "type": "number"
-            },
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            ],
             "title": "Battery availability (EV / V2G)",
             "x-unit": "fraction",
             "description": "Optional, one entry per battery: null (always available), a number, or a list with one value per timestep. Each value is a fraction in [0,1] (NOT percent) that scales the battery's charge and discharge power limits; 0 = not connected, its SOC is then frozen. A soc_target without timestep applies at the battery's last available timestep (the departure). Defaults to always available, so behaviour is unchanged when omitted. Only used by naive-mpc-optim. See passing_data.md. (unit: fraction)"
           },
           "battery_discharge_energy_max": {
-            "type": "array",
-            "items": {
-              "type": "number"
-            },
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            ],
             "title": "Battery discharge energy budget (EV / V2G)",
             "x-unit": "Wh",
             "description": "Optional, one entry per battery: the maximum energy (Wh, battery side) the battery may deliver over the horizon, or null for no cap, e.g. a V2G warranty budget. Applies to one run: pass the budget that is still left on every call. Must be >= 0. Only used by naive-mpc-optim. See passing_data.md. (unit: Wh)"
           },
           "battery_discharge_availability": {
-            "type": "array",
-            "items": {
-              "type": "number"
-            },
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            ],
             "title": "Battery discharge availability",
             "x-unit": "fraction",
             "description": "Optional, one entry per battery: null (no cap), a number, or a list with one value per timestep. Each value is a fraction in [0,1] (NOT percent) that scales only the battery's discharge power limit; 0 = the battery may not discharge in that step, while charging stays allowed. Same shape and validation as battery_availability, and multiplied with it. Defaults to no cap, so behaviour is unchanged when omitted. Only used by naive-mpc-optim. See passing_data.md. (unit: fraction)"
           },
           "soc_floor": {
-            "type": "array",
-            "items": {
-              "type": "number"
-            },
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            ],
             "title": "Battery state of charge floor per timestep",
             "x-unit": "fraction",
             "description": "Optional minimum battery state of charge for each timestep, as a fraction in [0,1] (NOT percent), held through each step (its start and its end). One entry per battery: null (no floor) or a list with one value per timestep; with one battery a flat list is its series. null or a value at or below battery_minimum_state_of_charge means no floor at that step; a value above battery_maximum_state_of_charge is lowered to it; a list shorter than the horizon means no floor after it. The floor is soft: it is held whenever the battery can hold it, and a plan that cannot is still made, with a warning logged. A run that starts under the floor keeps that shortfall instead of charging back up: the battery is held at soc_init (no discharge) and a later rise is built by its own increase. A floor out of reach is lowered to what the battery can reach by then (warning logged). Defaults to no floor, so behaviour is unchanged when omitted. Only used by naive-mpc-optim. See passing_data.md. (unit: fraction)"
           },
           "def_availability": {
-            "type": "array",
-            "items": {
-              "type": "number"
-            },
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            ],
             "title": "Deferrable load availability",
             "x-unit": "fraction",
             "description": "Optional, one entry per deferrable load: null (always available), a number, or a list with one value per timestep. Each value is a fraction in [0,1] (NOT percent) that scales the load's nominal power ceiling for that timestep; 0 = the load must not run, whatever else would force it on (def_current_state, def_current_power, minimum on-time). A semi-continuous load runs at its ON level or not at all, so for it any value below 1 blocks the step. Same shape and validation as battery_availability. Defaults to always available, so behaviour is unchanged when omitted. Only used by naive-mpc-optim. See passing_data.md. (unit: fraction)"
@@ -2520,6 +2710,25 @@
                 "additionalProperties": {
                   "type": "number"
                 }
+              },
+              {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "number"
+                      }
+                    }
+                  ]
+                }
               }
             ],
             "title": "PV power forecast",
@@ -2538,6 +2747,25 @@
                 "type": "object",
                 "additionalProperties": {
                   "type": "number"
+                }
+              },
+              {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "number"
+                      }
+                    }
+                  ]
                 }
               }
             ],

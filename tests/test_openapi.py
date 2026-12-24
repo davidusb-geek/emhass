@@ -223,6 +223,19 @@ class TestBuildSpec(unittest.TestCase):
         self.assertEqual(action_param["schema"]["type"], "string")
         self.assertEqual(action_param["schema"]["enum"], sorted(WEB_ACTIONS))
 
+    def test_runtime_params_accepts_per_battery_and_per_inverter_forms(self):
+        props = gen.build_spec()["components"]["schemas"]["RuntimeParams"]["properties"]
+        for key in gen._RUNTIME_WIRE_TYPES:
+            with self.subTest(key=key):
+                self.assertIn("array", [branch["type"] for branch in props[key]["anyOf"]])
+        nullable = {"type": "array", "items": {"type": ["number", "null"]}}
+        self.assertIn(nullable, props["soc_target"]["anyOf"])
+        for key in gen._PER_INVERTER_FORECASTS:
+            with self.subTest(key=key):
+                self.assertEqual(
+                    props[key]["anyOf"][-1]["items"]["anyOf"], props[key]["anyOf"][:-1]
+                )
+
     def test_action_request_refs_runtime_params_component(self):
         spec = gen.build_spec()
         body = spec["paths"]["/action/{action_name}"]["post"]["requestBody"]
