@@ -5326,7 +5326,7 @@ async def _publish_data(
     # loads), then costs and prices, then the forecasts, then optim_status last with
     # generated_at so Home Assistant only triggers once the full plan is published.
     # _publish_rank orders saved entities the same way.
-    # Kept on the frame, so publishing the same plan again reports the same time.
+    # Kept on the frame, so publishing the same frame again reports the same time.
     generated_at = opt_res_latest.attrs.setdefault(
         "generated_at", _format_generated_at(datetime.now(UTC).timestamp())
     )
