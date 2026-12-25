@@ -567,7 +567,7 @@
     },
     "load_cost_forecast_sensor_attributes": {
       "friendly_name": "Load cost price attributes",
-      "Description": "Names of the sensor attributes that hold the prices of today and tomorrow. When the default names hold no prices, EMHASS looks for any attribute with a list of prices. Where tomorrow's prices are not published yet, the last known price is held.",
+      "Description": "Names of the sensor attributes that hold the prices of today and tomorrow. When the configured names hold no prices, EMHASS looks for any attribute with a list of prices. Where tomorrow's prices are not published yet, the last known price is held.",
       "input": "array.string",
       "default_value": "raw_today",
       "unit": "none",

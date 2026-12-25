@@ -438,14 +438,14 @@ In both cases the peak is the same absolute interval, 07:00-11:00 UTC. Without `
 
 ### Dynamic prices from a Home Assistant sensor
 
-With `load_cost_forecast_method=sensor` (and `production_price_forecast_method=sensor` for injection prices) EMHASS reads the prices from the attributes of a Home Assistant sensor on every run, so no prices need to be passed with the request. The parameters are described in the [configuration documentation](config.md).
+With `load_cost_forecast_method=sensor` (and `production_price_forecast_method=sensor` for injection prices) EMHASS reads the prices from the attributes of a Home Assistant sensor on every `dayahead-optim` and `naive-mpc-optim` run, so no prices need to be passed with the request. `perfect-optim` does not support sensor pricing: the action fails with the `sensor` method. The parameters are described in the [configuration documentation](config.md).
 
 These integrations are known to work as they are:
 
 | Integration | Price attributes |
 |---|---|
 | [Nordpool](https://github.com/custom-components/nordpool) | `raw_today`, `raw_tomorrow` (the defaults) |
-| Zonneplan | `forecast`, listed in 1e-7 euro and rescaled to the sensor state |
+| Zonneplan | `forecast`, listed in 1e-7 euro and rescaled to the sensor state. When the current state is zero the scale cannot be told, and the optimization stops if the prices are too high to be prices per kWh |
 
 ## PV production selling price forecast
 
