@@ -1252,6 +1252,11 @@ table.mystyle tbody tr:nth-child(even) td:first-child {
     display: none;
   }
 
+  /* The setup header links are text only: keep their labels on a phone */
+  .top-links .wizard-link .icon-btn-label {
+    display: inline;
+  }
+
   .page-shell {
     padding: 0.75rem 0.65rem 2rem;
     gap: 0.85rem;
@@ -1470,4 +1475,340 @@ table.mystyle tbody tr:nth-child(even) td:first-child {
     background: linear-gradient(180deg, rgba(15, 30, 63, 0.45), rgba(10, 21, 48, 0.2));
     box-shadow: inset 0 1px 0 rgba(59, 156, 255, 0.14);
   }
+}
+
+/* ==========================================================================
+   Setup wizard (templates/setup.html, static/setup.js)
+   ========================================================================== */
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.wizard-card {
+  max-width: 720px;
+  width: 100%;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.wizard-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.wizard-progress-text {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.wizard-bar-track {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border-soft);
+  overflow: hidden;
+}
+
+.wizard-bar {
+  height: 100%;
+  width: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wizard-bar {
+    transition: none;
+  }
+}
+
+.wizard-step h2 {
+  margin: 0 0 0.5rem;
+}
+
+.wizard-intro {
+  margin: 0 0 1rem;
+  color: var(--text-muted);
+}
+
+.wizard-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-bottom: 1rem;
+}
+
+.wizard-field label {
+  font-weight: 600;
+}
+
+.wizard-field-bool {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.wizard-field-bool input {
+  width: 1.15rem;
+  height: 1.15rem;
+}
+
+.wizard-control {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.wizard-entity {
+  flex: 1;
+  min-width: 0;
+}
+
+.wizard-entity select,
+.wizard-entity input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.wizard-control input,
+.wizard-control select {
+  flex: 1;
+  min-width: 0;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+}
+
+.wizard-unit {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+
+.wizard-help {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.wizard-nav,
+.wizard-done-actions {
+  display: flex;
+  gap: 0.75rem;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.wizard-nav[hidden] {
+  display: none;
+}
+
+.wizard-done-actions {
+  justify-content: flex-start;
+}
+
+.wizard-alert {
+  margin: 0;
+}
+
+.wizard-alert p {
+  margin: 0.15rem 0;
+}
+
+.wizard-alert-success {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+/* The review table always fits the card: fixed columns, text wraps instead of overflowing */
+table.wizard-review {
+  width: 100%;
+  table-layout: fixed;
+}
+
+table.wizard-review th,
+table.wizard-review td,
+table.wizard-review tbody td:first-child,
+table.wizard-review thead th:first-child {
+  position: static;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+
+table.wizard-review th:first-child {
+  width: 40%;
+}
+
+.wizard-step a:not(.icon-btn) {
+  color: var(--accent-hover);
+}
+
+.wizard-example {
+  margin: 0 0 1rem;
+  padding: 0.75rem 1rem;
+  overflow-x: auto;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-size: 0.85rem;
+}
+
+.wizard-example code {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.wizard-label-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.wizard-tip-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.wizard-tip {
+  width: 1.25rem;
+  height: 1.25rem;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: help;
+}
+
+.wizard-tip:hover,
+.wizard-tip:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.wizard-tipbox {
+  display: none;
+  position: absolute;
+  top: calc(100% + 0.3rem);
+  left: 0;
+  z-index: 10;
+  width: max-content;
+  max-width: min(18rem, calc(100vw - 3rem));
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.85rem;
+  font-weight: 400;
+  line-height: 1.4;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.35);
+}
+
+.wizard-tip-wrap.open .wizard-tipbox {
+  display: block;
+}
+
+.wizard-tipbox.align-end {
+  right: 0;
+  left: auto;
+}
+
+.wizard-details {
+  margin: 0 0 1rem;
+}
+
+.wizard-details summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.wizard-details[open] summary {
+  margin-bottom: 0.75rem;
+}
+
+.wizard-warning {
+  display: none;
+  margin: 0.4rem 0 0;
+  padding: 0.45rem 0.7rem;
+  border-left: 4px solid #d98a00;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.wizard-status {
+  margin: 0 0 1.25rem;
+  padding: 0.6rem 0.9rem;
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.wizard-status p {
+  margin: 0;
+}
+
+.wizard-status-ok {
+  border-left-color: #2e9e5b;
+}
+
+.wizard-status-warn {
+  border-left-color: #d98a00;
+}
+
+.wizard-callout {
+  margin: 0 0 1.25rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--accent);
+  border-left-width: 4px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.wizard-callout p {
+  margin: 0.5rem 0 0;
+}
+
+.wizard-copy-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: -0.5rem 0 1rem;
+}
+
+.wizard-step h3 {
+  margin: 1.25rem 0 0.5rem;
+}
+
+.wizard-entity input[type="search"] {
+  margin-bottom: 0.4rem;
 }

@@ -549,11 +549,31 @@
   "Tariff": {
     "load_cost_forecast_method": {
       "friendly_name": "Load cost method",
-      "Description": "Define the method that will be used for load cost forecast. The options are ‘hp_hc_periods’ for peak and non-peak hours contracts, and ‘csv’ to load custom cost from CSV file.",
+      "Description": "Define the method that will be used for load cost forecast. The options are ‘hp_hc_periods’ for peak and non-peak hours contracts, ‘csv’ to load custom cost from CSV file, and ‘sensor’ to read dynamic prices from a Home Assistant sensor. Prices passed with a request (load_cost_forecast) always take priority.",
       "input": "select",
-      "select_options": ["hp_hc_periods", "csv"],
+      "select_options": ["hp_hc_periods", "csv", "sensor"],
       "default_value": "hp_hc_periods",
       "unit": "none"
+    },
+    "load_cost_forecast_sensor": {
+      "friendly_name": "Load cost price sensor",
+      "Description": "Entity id of the Home Assistant sensor that holds the dynamic consumption prices. The prices are read from attributes that are lists of objects with a start time and a price.",
+      "input": "string",
+      "default_value": "",
+      "unit": "none",
+      "requires": {
+        "load_cost_forecast_method": "sensor"
+      }
+    },
+    "load_cost_forecast_sensor_attributes": {
+      "friendly_name": "Load cost price attributes",
+      "Description": "Names of the sensor attributes that hold the prices of today and tomorrow. When the configured names hold no prices, EMHASS looks for any attribute with a list of prices. Where tomorrow's prices are not published yet, the last known price is held.",
+      "input": "array.string",
+      "default_value": "raw_today",
+      "unit": "none",
+      "requires": {
+        "load_cost_forecast_method": "sensor"
+      }
     },
     "load_peak_hour_periods": {
       "friendly_name": "List peak hour periods",
@@ -599,11 +619,31 @@
     },
     "production_price_forecast_method": {
       "friendly_name": "PV power production price forecast method",
-      "Description": "Define the method that will be used for PV power production price forecast. This is the price that is paid by the utility for energy injected into the grid. The options are ‘constant’ for a constant fixed value or ‘csv’ to load custom price forecasts from a CSV file.",
+      "Description": "Define the method that will be used for PV power production price forecast. This is the price that is paid by the utility for energy injected into the grid. The options are ‘constant’ for a constant fixed value ‘csv’ to load custom price forecasts from a CSV file, or ‘sensor’ to read dynamic prices from a Home Assistant sensor. Prices passed with a request (prod_price_forecast) always take priority.",
       "input": "select",
-      "select_options": ["constant", "csv"],
+      "select_options": ["constant", "csv", "sensor"],
       "default_value": "constant",
       "unit": "none"
+    },
+    "production_price_forecast_sensor": {
+      "friendly_name": "PV production price sensor",
+      "Description": "Entity id of the Home Assistant sensor that holds the dynamic injection prices. Same attribute format as the load cost sensor.",
+      "input": "string",
+      "default_value": "",
+      "unit": "none",
+      "requires": {
+        "production_price_forecast_method": "sensor"
+      }
+    },
+    "production_price_forecast_sensor_attributes": {
+      "friendly_name": "PV production price attributes",
+      "Description": "Names of the sensor attributes that hold the injection prices of today and tomorrow.",
+      "input": "array.string",
+      "default_value": "raw_today",
+      "unit": "none",
+      "requires": {
+        "production_price_forecast_method": "sensor"
+      }
     },
     "photovoltaic_production_sell_price": {
       "friendly_name": "Constant PV power production price",

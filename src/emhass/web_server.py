@@ -60,6 +60,7 @@ from emhass.command_line import (
     weather_forecast_cache,
 )
 from emhass.connection_manager import close_global_connection, get_websocket_client, is_connected
+from emhass.retrieve_hass import RetrieveHass
 from emhass.utils import (
     DRY_RUN_ACTIONS,
     DRY_RUN_FLAGS,
@@ -1146,6 +1147,95 @@ async def configuration():
             current_year=datetime.now().year,
         )
     )
+
+
+@app.route("/setup", methods=["GET"])
+async def setup_wizard():
+    """Render the guided setup wizard (it reads and saves the config with get-config/set-config)."""
+    app.logger.info("serving setup.html...")
+    template = templates.get_template("setup.html")
+    return await make_response(
+        template.render(
+            emhass_version=last_run.emhass_version(),
+            current_year=datetime.now().year,
+        )
+    )
+
+
+async def _wizard_retrieve_hass() -> RetrieveHass:
+    """A RetrieveHass for the setup wizard's read-only Home Assistant calls."""
+    config = await build_config(
+        emhass_conf,
+        app.logger,
+        str(emhass_conf["defaults_path"]),
+        str(emhass_conf["config_path"]),
+        str(emhass_conf["legacy_config_path"]),
+    )
+    config = config if isinstance(config, dict) else {}
+    return RetrieveHass(
+        params_secrets.get("hass_url", ""),
+        params_secrets.get("long_lived_token", ""),
+        pd.Timedelta(minutes=30),
+        UTC,
+        {
+            "retrieve_hass_conf": {
+                "ssl_no_verify": config.get("ssl_no_verify") is True,
+                "use_websocket": config.get("use_websocket") is True,
+            }
+        },
+        emhass_conf,
+        app.logger,
+    )
+
+
+@app.route("/ha-status", methods=["GET"])
+async def ha_status():
+    """Read-only check of the Home Assistant connection, for the setup wizard's first step.
+
+    Always answers 200 with ``state``: "connected" (plus the time zone and location Home
+    Assistant reports), "not_configured" (no URL or token) or "unreachable".
+    """
+    rh = await _wizard_retrieve_hass()
+    try:
+        ok = await rh.get_ha_config()
+    finally:
+        await rh.close()
+    ha = rh.ha_config if isinstance(rh.ha_config, dict) else {}
+    if not ok:
+        return await make_response({"state": "unreachable"}, 200)
+    if not ha:
+        return await make_response({"state": "not_configured"}, 200)
+    body = {"state": "connected"}
+    tz = ha.get("time_zone")
+    if isinstance(tz, str):
+        body["time_zone"] = tz[:64]
+    for key in ("latitude", "longitude"):
+        value = ha.get(key)
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            body[key] = round(float(value), 4)
+    return await make_response(body, 200)
+
+
+@app.route("/ha-entities", methods=["GET"])
+async def ha_entities():
+    """The Home Assistant entities of one domain and unit, for the setup wizard's pickers.
+
+    The wizard falls back to typing the name when this answers with an error.
+    """
+    domain = request.args.get("domain", "")
+    unit = request.args.get("unit") or None
+    if not re.fullmatch(r"[a-z_]{1,40}", domain) or (
+        unit is not None and any(len(part) > 20 for part in unit.split(","))
+    ):
+        return await make_response({"error": "domain or unit is not valid"}, 400)
+    rh = await _wizard_retrieve_hass()
+    try:
+        entities = await rh.list_entities(domain, unit)
+    finally:
+        await rh.close()
+    if entities is None:
+        return await make_response({"error": "Home Assistant could not be read"}, 502)
+    return await make_response({"entities": entities}, 200)
 
 
 @app.route("/template", methods=["GET"])

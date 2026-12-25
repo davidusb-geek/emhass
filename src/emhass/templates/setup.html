@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>EMHASS — Setup Wizard</title>
+    <link rel="icon" type="image/png" href="static/img/emhass_icon.png" />
+    <link rel="stylesheet" href="static/style.css" />
+  </head>
+  <body>
+    <header class="app-header">
+      <div class="brand-group">
+        <img
+          src="static/img/emhass_logo_short.svg"
+          alt="EMHASS logo"
+          class="brand-logo"
+        />
+        <div class="brand-text">
+          <h1 class="app-title">EMHASS Setup</h1>
+          <span class="app-subtitle">Guided first-time setup</span>
+        </div>
+      </div>
+
+      <div class="header-badges">
+        <span id="emhass-version-badge" class="badge version-badge" title="Installed EMHASS version">
+          {% if emhass_version %}EMHASS v{{ emhass_version }}{% else %}EMHASS{% endif %}
+        </span>
+      </div>
+
+      <div id="top-links" class="top-links">
+        <a href="./" class="icon icon-btn wizard-link" title="Back to optimization dashboard">
+          <span class="icon-btn-label">Dashboard</span>
+        </a>
+        <a href="configuration" class="icon icon-btn wizard-link" title="Open the full configuration page">
+          <span class="icon-btn-label">All settings</span>
+        </a>
+      </div>
+    </header>
+
+    <main class="page-shell">
+      <section class="card wizard-card" aria-labelledby="wizard-heading">
+        <h2 id="wizard-heading" class="visually-hidden">Setup wizard</h2>
+        <div class="wizard-progress-row">
+          <span id="wizard-progress" class="wizard-progress-text" aria-live="polite"></span>
+          <div class="wizard-bar-track" aria-hidden="true"><div id="wizard-bar" class="wizard-bar"></div></div>
+        </div>
+
+        <div id="wizard-alert" class="alert wizard-alert" role="alert" style="display: none"></div>
+
+        <div id="wizard-step" class="wizard-step"></div>
+
+        <div id="wizard-nav" class="wizard-nav">
+          <button id="wizard-back" type="button" class="action-btn">Back</button>
+          <button id="wizard-next" type="button" class="action-btn primary-action">Next</button>
+        </div>
+      </section>
+    </main>
+
+    <footer id="footer" class="app-footer">
+      <p>
+        &copy; Copyright 2021-<span id="current-year">{{ current_year | default(2026) }}</span>
+        David HERNANDEZ &bull; EMHASS
+        <span class="footer-version">{% if emhass_version %}v{{ emhass_version }}{% endif %}</span>
+        &bull; MIT License
+      </p>
+    </footer>
+
+    <script src="static/setup.js"></script>
+  </body>
+</html>

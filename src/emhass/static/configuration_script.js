@@ -1553,7 +1553,7 @@ async function loadConfigurationBoxPage(config) {
 }
 
 //function in control of status icons and alert box from a fetch request
-async function showChangeStatus(status, logJson) {
+function showChangeStatus(status, logJson) {
   let loading = document.getElementById("loader"); //element showing statuses
   if (loading === null) {
     console.log("unable to find loader element");
@@ -1748,10 +1748,14 @@ const BASIC_PARAM_IDS = new Set([
   "sensor_power_photovoltaics",
   "sensor_power_load_no_var_loads",
   "load_cost_forecast_method",
+  "load_cost_forecast_sensor",
+  "load_cost_forecast_sensor_attributes",
   "load_peak_hour_periods",
   "load_peak_hours_cost",
   "load_offpeak_hours_cost",
   "production_price_forecast_method",
+  "production_price_forecast_sensor",
+  "production_price_forecast_sensor_attributes",
   "photovoltaic_production_sell_price",
   "capacity_cost_per_kw",
   "capacity_charge_interval_timesteps",
@@ -1889,9 +1893,19 @@ function setupDynamicVisibility() {
       when: (el) => el.value === "hp_hc_periods",
     },
     {
+      controller: "load_cost_forecast_method",
+      targets: ["load_cost_forecast_sensor", "load_cost_forecast_sensor_attributes"],
+      when: (el) => el.value === "sensor",
+    },
+    {
       controller: "production_price_forecast_method",
       targets: ["photovoltaic_production_sell_price"],
       when: (el) => el.value === "constant",
+    },
+    {
+      controller: "production_price_forecast_method",
+      targets: ["production_price_forecast_sensor", "production_price_forecast_sensor_attributes"],
+      when: (el) => el.value === "sensor",
     },
     {
       controller: "set_use_adjusted_pv",
