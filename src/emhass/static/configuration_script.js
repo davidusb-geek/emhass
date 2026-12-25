@@ -1553,7 +1553,7 @@ async function loadConfigurationBoxPage(config) {
 }
 
 //function in control of status icons and alert box from a fetch request
-async function showChangeStatus(status, logJson) {
+function showChangeStatus(status, logJson) {
   let loading = document.getElementById("loader"); //element showing statuses
   if (loading === null) {
     console.log("unable to find loader element");
