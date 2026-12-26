@@ -270,7 +270,7 @@ The floor on epoch seconds is the local step boundary only when the UTC offset i
 It is possible to also pass other data during runtime to automate energy management. For example, it could be useful to dynamically update the total number of hours for each deferrable load (`operating_hours_of_each_deferrable_load`) using for instance a correlation with the outdoor temperature (useful for water heater for example). 
 
 A machine-readable schema of the runtime-only optimization parameters is committed at
-`src/emhass/static/data/runtime_params.json`. The test suite checks it against the configuration surfaces. It is not currently used to generate the OpenAPI spec, whose `/action/{action_name}` request body is a generic JSON object, and it does not describe the forecast keys above.
+`src/emhass/static/data/runtime_params.json`. The test suite checks it against the configuration surfaces, and `scripts/generate_openapi.py` combines it with the forecast keys above into the `RuntimeParams` component referenced by `/action/{action_name}` (`additionalProperties` stays `true` so configuration keys from `Config` can also be overridden at runtime).
 
 Here is the list of the other additional dictionary keys that can be passed at runtime:
 

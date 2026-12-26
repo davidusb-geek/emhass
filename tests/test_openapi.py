@@ -213,12 +213,103 @@ class TestBuildSpec(unittest.TestCase):
         self.assertIn("Retry-After", responses["429"]["headers"])
         self.assertIn("Retry-After", responses["503"]["headers"])
 
-    def test_action_request_is_open_object(self):
+    def test_action_name_enum_matches_web_actions(self):
+        from emhass.web_server import WEB_ACTIONS
+
+        spec = gen.build_spec()
+        params = spec["paths"]["/action/{action_name}"]["post"]["parameters"]
+        action_param = next(p for p in params if p["name"] == "action_name")
+        self.assertEqual(action_param["in"], "path")
+        self.assertEqual(action_param["schema"]["type"], "string")
+        self.assertEqual(action_param["schema"]["enum"], sorted(WEB_ACTIONS))
+
+    def test_runtime_params_accepts_per_battery_and_per_inverter_forms(self):
+        props = gen.build_spec()["components"]["schemas"]["RuntimeParams"]["properties"]
+        for key in gen._RUNTIME_WIRE_TYPES:
+            with self.subTest(key=key):
+                self.assertIn("array", [branch["type"] for branch in props[key]["anyOf"]])
+        self.assertNotIn("number", [branch["type"] for branch in props["soc_floor"]["anyOf"]])
+        for key in ("soc_init", "soc_final"):
+            self.assertIn({"type": "array", "items": {"type": "number"}}, props[key]["anyOf"])
+        nullable = {"type": "array", "items": {"type": ["number", "null"]}}
+        self.assertIn(nullable, props["soc_target"]["anyOf"])
+        for key in gen._PER_INVERTER_FORECASTS:
+            with self.subTest(key=key):
+                branches = [b for b in props[key]["anyOf"] if b != {"type": "string"}]
+                *flat, nested = branches
+                self.assertEqual(nested["items"]["anyOf"], flat)
+        self.assertIn({"type": "string"}, props["load_power_forecast"]["anyOf"])
+        self.assertNotIn({"type": "string"}, props["pv_power_forecast_p10"]["anyOf"])
+
+    def test_runtime_params_accepts_object_lists_and_capacity_tariff_forms(self):
+        props = gen.build_spec()["components"]["schemas"]["RuntimeParams"]["properties"]
+        for key in gen._OBJECT_LIST_KEYS:
+            with self.subTest(key=key):
+                self.assertEqual(props[key]["type"], "array")
+                self.assertEqual(props[key]["items"], {"type": "object"})
+        number_list = {"type": "array", "items": {"type": "number"}}
+        self.assertIn({"type": "number"}, props["current_period_peak"]["anyOf"])
+        nullable = {"type": "array", "items": {"type": ["number", "null"]}}
+        self.assertIn(nullable, props["current_period_peak"]["anyOf"])
+        for key in gen._CAPACITY_SERIES_KEYS:
+            with self.subTest(key=key):
+                flat, per_component, _null = props[key]["anyOf"]
+                self.assertEqual(flat, number_list)
+                self.assertEqual(per_component["items"]["anyOf"], [number_list, {"type": "null"}])
+
+    def test_runtime_params_accepts_load_state_forms_nulls_and_rejects_string_p50_with_p10(self):
+        component = gen.build_spec()["components"]["schemas"]["RuntimeParams"]
+        props = component["properties"]
+        for key in gen._PER_LOAD_STATE_KEYS:
+            with self.subTest(key=key):
+                one, many, text = props[key]["anyOf"]
+                self.assertEqual(many["items"], one)
+                self.assertEqual(text, {"type": "string"})
+        for key in gen._NULLABLE_RUNTIME_KEYS:
+            with self.subTest(key=key):
+                self.assertIn({"type": "null"}, props[key]["anyOf"])
+        for key in ("soc_init", "soc_final", "soc_target"):
+            self.assertNotIn({"type": "null"}, props[key]["anyOf"])
+        paired = component["dependentSchemas"]["pv_power_forecast_p10"]["properties"]
+        self.assertNotIn({"type": "string"}, paired["pv_power_forecast"]["anyOf"])
+        self.assertIn({"type": "string"}, props["pv_power_forecast"]["anyOf"])
+
+    def test_forecast_key_duplicating_a_runtime_param_stops_generation(self):
+        runtime_params = {"section": {"load_power_forecast": {"input": "array.float"}}}
+        with self.assertRaises(SystemExit):
+            gen.build_runtime_params_component(runtime_params)
+
+    def test_action_request_refs_runtime_params_component(self):
         spec = gen.build_spec()
         body = spec["paths"]["/action/{action_name}"]["post"]["requestBody"]
         schema = body["content"]["application/json"]["schema"]
-        self.assertEqual(schema["type"], "object")
-        self.assertTrue(schema["additionalProperties"])
+        self.assertEqual(schema, {"$ref": "#/components/schemas/RuntimeParams"})
+        comp = spec["components"]["schemas"]["RuntimeParams"]
+        self.assertEqual(comp["type"], "object")
+        self.assertTrue(comp["additionalProperties"])
+        rp_data = json.loads(
+            (REPO_ROOT / "src" / "emhass" / "static" / "data" / "runtime_params.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        rp_keys = {k for section in rp_data.values() for k in section}
+        forecast_keys = {
+            "pv_power_forecast",
+            "pv_power_forecast_p10",
+            "load_power_forecast",
+            "load_cost_forecast",
+            "prod_price_forecast",
+            "outdoor_temperature_forecast",
+        }
+        self.assertTrue(rp_keys.issubset(comp["properties"]))
+        self.assertTrue(forecast_keys.issubset(comp["properties"]))
+        for key in forecast_keys:
+            with self.subTest(key=key):
+                branches = comp["properties"][key]["anyOf"]
+                self.assertIn({"type": "array", "items": {"type": "number"}}, branches)
+                self.assertIn(
+                    {"type": "object", "additionalProperties": {"type": "number"}}, branches
+                )
 
 
 class TestOpenapiArtifact(unittest.TestCase):
@@ -246,7 +337,7 @@ class TestOpenapiArtifact(unittest.TestCase):
         # every internal $ref resolves to a declared component
         names = set(spec["components"]["schemas"])
         text = json.dumps(spec)
-        for ref in ("Config", "LastRun", "Healthz"):
+        for ref in ("Config", "RuntimeParams", "LastRun", "Healthz"):
             if f"#/components/schemas/{ref}" in text:
                 self.assertIn(ref, names)
 
