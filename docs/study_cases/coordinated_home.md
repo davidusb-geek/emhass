@@ -71,7 +71,13 @@ openssl rand -hex 24
 {"publish_prefix": "garage_"}
 ```
 
-The prefix keeps its sensors apart from the main ones, for example `sensor.garage_p_deferrable0`.
+The prefix renames the garage's sensors: `sensor.p_deferrable0` becomes `sensor.garage_p_deferrable0`. **Change every garage automation that reads the old names**, or its devices will not follow the new plan.
+
+If the garage has its own Home Assistant, you can keep the old names. Use this instead:
+
+```json
+{"key": "garage"}
+```
 
 **Restart it**, then check from another machine that it answers:
 
@@ -125,7 +131,7 @@ From now on, do not run optimizations on the garage EMHASS yourself. They would 
 
 ## Step 4: Run and check
 
-Run EMHASS as before, for example with `naive-mpc-optim` and then `publish-data`. Your automations do not change.
+Run EMHASS as before, for example with `naive-mpc-optim` and then `publish-data`. The main EMHASS keeps its sensor names, so its automations do not change.
 
 Open the main EMHASS page and look at two things in the **Data Tables** tab:
 
@@ -168,7 +174,7 @@ EMHASS sends a token only to an address it has confirmed. It confirms the first 
 
 ## Try it without hardware
 
-This demo runs the home above on one computer. You need Docker, Python 3 and about 5 GB of disk. Save [demo.sh](coordinated_demo/demo.sh) and [plan.py](coordinated_demo/plan.py) in a new folder, and open a terminal there.
+This demo runs the home above on one computer. You need Docker, Python 3.9 or later and about 5 GB of disk. Save [demo.sh](coordinated_demo/demo.sh) and [plan.py](coordinated_demo/plan.py) in a new folder, and open a terminal there.
 
 1. Start a Home Assistant to receive the plans:
 

@@ -75,7 +75,9 @@ Devices with the same `group` are planned together, and share one saving.
 
 ### Site sent with a request
 
-`site` can be sent with a request, like any runtime parameter. If it is not valid, the configured one is used. A request's `site` cannot name a remote solver, and a run with such a `site` ignores them, including any plan they still run.
+`site` can be sent with a request, like any runtime parameter. It replaces the configured one for that run, so the run plans without the configured remote solvers, and does not count any plan they still run.
+
+If it is not valid, the configured `site` is used, with its remote solvers. A request's `site` that names a remote solver is not valid.
 
 ### How site relates to other EMHASS settings
 
@@ -127,7 +129,7 @@ Set `participant_api`, and a `participant_token` secret of at least 16 character
 "participant_api": {"publish_prefix": "garage_"}
 ```
 
-`publish_prefix` keeps the sensors of two EMHASS on one Home Assistant apart.
+`publish_prefix` keeps the sensors of two EMHASS on one Home Assistant apart. It renames the participant's sensors, so update any automation that reads them. With a Home Assistant of its own, use `{"key": "garage"}` instead to keep the names. `key` is the participant's name in the coordinator's log.
 
 A participant plans its battery and its deferrable loads, within its own `maximum_power_from_grid` and `maximum_power_to_grid`. It needs:
 
@@ -162,7 +164,7 @@ An address with a user name, `%`, `\` or a non-ASCII character in its server par
 
 1. The coordinator asks each participant for its best plan at given prices. This changes nothing on the participant. It is not told the rest of the home's load, unless it lists `best_response` among its `kinds`.
 2. When the whole plan is made, the coordinator sends each participant its part (a *commit*). Only a plan that starts now is sent. A dry run or another day's plan is not.
-3. The participant publishes its part, slot by slot, until a newer plan replaces it or it ends. It continues after a restart.
+3. The participant publishes its part, slot by slot, until a newer plan replaces it or it ends. It continues after a restart. When the plan ends, Home Assistant keeps the last value published.
 
 If something goes wrong, a plan is still made:
 
@@ -174,7 +176,11 @@ If something goes wrong, a plan is still made:
 | It still runs an earlier plan | Counts that plan as load that cannot move |
 | The home cannot be planned again | The default solver plans around the participants that are already running |
 
-In the last case, the default solver holds the main meter's limits but not those in `site`. `P_Load` then includes what the participants draw. What they supply meets the home's load first; the rest is planned as generation if there is one non-hybrid inverter, no curtailment and `set_total_pv_sell` is off. Otherwise it goes to the grid unplanned, possibly beyond the export limit, and the log says so.
+In the last case, the default solver holds the main meter's limits but not those in `site`. `P_Load` then includes what the participants draw. What they supply is used in this order:
+
+1. It meets the home's load.
+2. The rest is planned as generation, up to what the export limit leaves beside the home's own PV. This needs one non-hybrid inverter, no curtailment and `set_total_pv_sell` off.
+3. Anything left goes to the grid unplanned, possibly beyond the export limit. The log says so.
 
 ### Participant API
 
@@ -194,11 +200,11 @@ It is served on port 5000, not through Home Assistant ingress. Every call carrie
 | --- | --- |
 | 202 | Commit received. It is published next |
 | 401 | Wrong token |
-| 404 | `participant_api` is not set |
+| 404 | `participant_api` is not set, or no commit has that `<id>` |
 | 408, 413 | The body took over 30 s to arrive, or is over 1 MiB |
-| 409 | It cannot plan this horizon, or the commit did not run |
+| 409 | It cannot plan this horizon, or the commit did not run, including for a reason that gives 503 on the other calls |
 | 429 | It is running an optimization of its own |
-| 503 | No valid `participant_token`, more than one web worker, or an unexpected error |
+| 503 | No valid `participant_token` or more than one web worker (409 for a commit), or an unexpected error |
 
 **For developers:**
 
