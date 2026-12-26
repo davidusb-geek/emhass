@@ -34,6 +34,7 @@ import pandas as pd
 
 from emhass import last_run, plan_store, state_files, utils
 from emhass.command_line import (
+    _format_generated_at,
     _record_optim_snapshot,
     default_csv_filename,
     prepare_forecast_and_weather_data,
@@ -930,6 +931,12 @@ _steppers: dict[pathlib.Path, PlanStepper] = {}
 COMMITTED_PLANS = "participant_plans"  # each commit's plan, for resuming it
 
 
+def _keep_generated_at(res: pd.DataFrame, kept: pathlib.Path) -> None:
+    """Give `res` the write time of its kept plan as generated_at, so a resume
+    after a restart reports the same time as the commit did."""
+    res.attrs["generated_at"] = _format_generated_at(kept.stat().st_mtime)
+
+
 def committed_plan_path(emhass_conf: dict, commit_id: str) -> pathlib.Path:
     """Where commit `commit_id`'s plan is kept: a name made from the id (the
     coordinator's, so never used as a path itself)."""
@@ -1064,10 +1071,10 @@ def _resume_once(
         # its plan read back only now that it is to run: a plan of this
         # EMHASS's own since ends it whether or not this file can be read
         try:
-            res = pd.read_csv(
-                committed_plan_path(emhass_conf, last["commit_id"]), index_col="timestamp"
-            )
+            path = committed_plan_path(emhass_conf, last["commit_id"])
+            res = pd.read_csv(path, index_col="timestamp")
             res.index = _utc_index(res)
+            _keep_generated_at(res, path)
         except Exception as exc:  # noqa: BLE001 - not now: tried again next time
             logger.warning(f"participant_api: the committed plan cannot be read back ({exc})")
             stepper.resumed = None
@@ -1305,6 +1312,7 @@ def make_service(
             path = committed_plan_path(emhass_conf, commit_id)
             path.parent.mkdir(parents=True, exist_ok=True)
             asyncio.run(utils.replace_file(path, res.to_csv(index_label="timestamp")))
+            _keep_generated_at(res, path)
         except Exception as exc:  # noqa: BLE001 - refused, nothing published
             logger.warning(f"participant_api: the committed plan cannot be kept ({exc})")
             return (
