@@ -12,6 +12,7 @@ import functools
 import io
 import json
 import logging
+import os
 import pathlib
 import shutil
 import ssl
@@ -30,6 +31,7 @@ import pytest
 import time_machine
 
 from emhass import last_run, participant_api, plan_store, state_files, utils, web_server
+from emhass.command_line import _format_generated_at
 from emhass.coordinator.backend import emhass_description
 from emhass.coordinator.interface import SCHEMA_VERSION, Answer, Query
 from emhass.coordinator.remote import ParticipantService, PlanWindow, WindowRefused
@@ -1317,9 +1319,12 @@ def test_a_commit_through_the_route_publishes_and_records_the_plan_it_names(data
 
     params = _params(_conf(data_path), **GARAGE)
     published: list = []
+    stamps: list = []
 
     async def post(self, data_df, idx, entity_id, *args, **kwargs):
         published.append((entity_id, kwargs.get("publish_prefix")))
+        if "generated_at" in (kwargs.get("extra_attributes") or {}):
+            stamps.append(kwargs["extra_attributes"]["generated_at"])
         return mock.MagicMock(ok=True, status_code=200), {}
 
     horizon = {"step_minutes": 30.0, "slots": 48, "start": _now().isoformat()}
@@ -1390,6 +1395,9 @@ def test_a_commit_through_the_route_publishes_and_records_the_plan_it_names(data
     assert last_run.read(data_path)["action"] == "naive-mpc-optim"
     # saved as made by that commit: known for its own whatever its record says
     assert plan.get("origin") == "commit:q1"
+    # the kept plan's write time, which a resume after a restart reads back
+    kept = participant_api.committed_plan_path(_conf(data_path), "q1")
+    assert set(stamps) == {_format_generated_at(kept.stat().st_mtime)}
 
 
 def test_a_commit_home_assistant_did_not_take_is_partial_and_not_recorded(data_path):
@@ -3249,6 +3257,27 @@ def test_stepping_resumes_at_once_after_a_restart(data_path, monkeypatch):
         pa._resume(ec, params, logger, stepper, None)
         assert published.wait(5)
     stepper.stop()
+
+
+def test_a_resumed_plan_keeps_the_generated_at_of_its_kept_copy(data_path, monkeypatch):
+    """A restart publishes the committed plan with the time it was kept at, not
+    with the time of the restart."""
+    import emhass.participant_api as pa
+
+    plan_store.record(data_path, [], "2026-11-21T10:00:00Z", "1.0")
+    ec, stepper, _, log = _resume_case(data_path, monkeypatch, [("b", "running", {})])
+    log._records["b"]["state"] = "partial"  # as a restart reads a running one back
+    path = pa.committed_plan_path(ec, "b")
+    os.utime(path, (1_700_000_000, 1_700_000_000))
+    resumed: list = []
+
+    def follow(cid, stamp, emhass_conf, params, res, *a, **k):
+        resumed.append(res.attrs.get("generated_at"))
+        return True
+
+    monkeypatch.setattr(stepper, "follow", follow)
+    pa._resume(ec, _params(ec, **GARAGE), logger, stepper, None)
+    assert resumed == ["2023-11-14T22:13:20.000Z"]
 
 
 def test_a_slot_that_is_busy_for_a_moment_is_published_when_it_is_free(data_path):

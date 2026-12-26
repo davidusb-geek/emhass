@@ -5324,7 +5324,8 @@ async def _publish_data(
     # Publish Data Components. The control entities first (battery, grid, the curtailment
     # and hybrid inverter setpoints, deferrable loads and their command states, thermal
     # loads), then costs and prices, then the forecasts, then optim_status last with
-    # generated_at so Home Assistant only triggers once the full plan is published.
+    # generated_at, so an automation it triggers runs after the other posts. A post Home
+    # Assistant did not take does not hold it back.
     # _publish_rank orders saved entities the same way.
     # Kept on the frame, so publishing the same frame again reports the same time.
     generated_at = opt_res_latest.attrs.setdefault(
