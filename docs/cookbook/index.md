@@ -55,6 +55,10 @@ Other topics that would fit: ML vs naive load forecaster selection, dealing with
 
 Additional tariff recipes welcome: dynamic-price (EPEX, Tibber, etc.) injection, multi-tier tariffs, sell-vs-self-consume thresholds.
 
+### Several EMHASS in one home
+
+See the [coordinated walkthrough](../study_cases/coordinated_home.md) to plan a home with two EMHASS, or with a limit behind the main meter.
+
 ### Transport / integration
 
 - [MPC orchestration via Node-RED](transport_nodered_mpc_orchestration.md) — generic Node-RED → EMHASS pattern, transport-agnostic on inputs.

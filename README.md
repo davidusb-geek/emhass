@@ -81,6 +81,7 @@ Here are the guides for:
 - [📦 Installation methods](/docs/installation_methods.md)
 - [📖 Usage](/docs/usage_guide.md)
 - [🤖 Home Assistant Automations](/docs/automations.md)
+- [🏘️ Several EMHASS in one home](/docs/study_cases/coordinated_home.md)
 
 ## Video tutorial
 
