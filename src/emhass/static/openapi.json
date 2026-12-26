@@ -2358,6 +2358,9 @@
                     "null"
                   ]
                 }
+              },
+              {
+                "type": "null"
               }
             ],
             "title": "Intermediate SOC target timestep",
@@ -2399,6 +2402,9 @@
                     }
                   ]
                 }
+              },
+              {
+                "type": "null"
               }
             ],
             "title": "Battery availability (EV / V2G)",
@@ -2418,6 +2424,9 @@
                     "null"
                   ]
                 }
+              },
+              {
+                "type": "null"
               }
             ],
             "title": "Battery discharge energy budget (EV / V2G)",
@@ -2459,6 +2468,9 @@
                     }
                   ]
                 }
+              },
+              {
+                "type": "null"
               }
             ],
             "title": "Battery discharge availability",
@@ -2497,6 +2509,9 @@
                     }
                   ]
                 }
+              },
+              {
+                "type": "null"
               }
             ],
             "title": "Battery state of charge floor per timestep",
@@ -2538,6 +2553,9 @@
                     }
                   ]
                 }
+              },
+              {
+                "type": "null"
               }
             ],
             "title": "Deferrable load availability",
@@ -2557,6 +2575,9 @@
                     "null"
                   ]
                 }
+              },
+              {
+                "type": "null"
               }
             ],
             "title": "Current billing-period peak grid import",
@@ -2586,6 +2607,9 @@
                     }
                   ]
                 }
+              },
+              {
+                "type": "null"
               }
             ],
             "title": "Capacity charge demand-window mask",
@@ -2614,6 +2638,9 @@
                     }
                   ]
                 }
+              },
+              {
+                "type": "null"
               }
             ],
             "title": "Capacity charge MPC consideration weight",
@@ -2642,6 +2669,9 @@
                     }
                   ]
                 }
+              },
+              {
+                "type": "null"
               }
             ],
             "title": "Realised import history for the open tariff interval",
@@ -2684,45 +2714,95 @@
             "description": "If true, only use cached weather/PV forecast data and raise an error if the cache is missing (prevents accidental API calls). Defaults to false. See forecasts.md."
           },
           "def_current_state": {
-            "type": "array",
-            "items": {
-              "type": "boolean"
-            },
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "boolean"
+                }
+              },
+              {
+                "type": "string"
+              }
+            ],
             "title": "Deferrable current state",
             "description": "Per-deferrable-load boolean list indicating whether each load is currently running at t0, so the optimizer does not penalize a startup for a load that is already on. One boolean per deferrable load. See passing_data.md."
           },
           "def_current_on_timesteps": {
-            "type": "array",
-            "items": {
-              "type": "integer"
-            },
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              {
+                "type": "string"
+              }
+            ],
             "title": "Deferrable elapsed ON timesteps",
             "x-unit": "timesteps",
             "description": "Per-load integer list: how many consecutive optimization timesteps each load has already been ON at the start of this horizon. Used together with minimum_on_time_of_each_deferrable_load (def_minimum_on_time) to force the remaining on-time from an in-progress minimum-ON window. Example: if N=3 and the load has already been on for 2 timesteps, remaining=1 step is forced ON from t=0. Only meaningful when def_current_state[k]=true and minimum_on_time_of_each_deferrable_load[k]>0. When absent, no initial-run forcing is applied (NOT assumed zero). Related to issue #605 (rolling-window tracking). One non-negative integer per deferrable load. (unit: timesteps)"
           },
           "def_current_off_timesteps": {
-            "type": "array",
-            "items": {
-              "type": "integer"
-            },
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              {
+                "type": "string"
+              }
+            ],
             "title": "Deferrable elapsed OFF timesteps",
             "x-unit": "timesteps",
             "description": "Per-load integer list: how many consecutive optimization timesteps each load has already been OFF at the start of this horizon. Used together with def_minimum_off_time to enforce the remaining off-time from an in-progress minimum-OFF window. Example: if N=3 and the load has already been off for 1 timestep, remaining=2 steps are forced OFF from t=0. Only meaningful when def_current_state[k]=false and def_minimum_off_time[k]>0. When absent, no initial-run forcing is applied (NOT assumed zero). One non-negative integer per deferrable load. (unit: timesteps)"
           },
           "def_current_power": {
-            "type": "array",
-            "items": {
-              "type": "number"
-            },
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              {
+                "type": "string"
+              }
+            ],
             "title": "Current power of deferrable loads",
             "x-unit": "W",
             "description": "Per-load actual power (watts) each deferrable load is drawing right now, at the start of the optimization horizon. When greater than 0, the optimizer pins P_deferrable[k] at the first timestep to this value, forces the load ON at that timestep, and suppresses the phantom startup penalty for it. One non-negative float per deferrable load, in the same order as nominal_power_of_deferrable_loads; default null (absent key) is an exact no-op so today's behaviour is preserved. This is a separate runtime input rather than an extension of def_current_state, so the binary on/off decision stays strict and fractional watt values cannot weaken it. For treat_deferrable_load_as_semi_cont loads the power is nominal when on, so the supplied wattage acts only as an on/off signal (the load is forced ON at t=0, at nominal power or, when less than one step of energy remains, at the average power of the fractional remainder step; the value pin is omitted). For loads with minimum_power_of_deferrable_loads > 0 the supplied value should be >= the configured minimum, and for all loads it should be <= nominal_power_of_deferrable_loads; values outside those bounds make the solve infeasible (the value is never silently clamped). Single-constant, sequence (list-valued nominal power) and thermal loads ignore this input; use def_current_state for a currently-running single-constant load. Runtime-overridable on every optimization tick without a cache rebuild. Related to issue #605. (unit: W)"
           },
           "def_current_operating_timesteps": {
-            "type": "array",
-            "items": {
-              "type": "integer"
-            },
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              {
+                "type": "string"
+              }
+            ],
             "title": "Completed operating timesteps of deferrable loads",
             "x-unit": "timesteps",
             "description": "Per-load integer list: how many operating timesteps each must-run deferrable load has already completed today at the start of this optimization horizon. The optimizer schedules only the REMAINDER: required_timesteps and target_energy are each decremented by the elapsed amount, clamped at 0. Applies to both standard and single_constant must-run loads. Default null (absent key) is an exact no-op -- today's plan is unchanged. Example: if a load requires 6 timesteps total and has already run for 2, only 4 remain for this solve. One non-negative integer per deferrable load, in the same order as nominal_power_of_deferrable_loads. The counter counts whole steps, not energy: a fractional remainder step of a semi-continuous load counts as one step, so if the requirement can change after it has run, calculate the remaining hours from the actually delivered energy (new total minus delivered energy divided by nominal power) and leave this counter at 0 for that load, otherwise the delivered steps are counted twice. Do not also send operating_timesteps_of_each_deferrable_load in that request: it overrides the hours of every load, so the remaining hours would be ignored and the full step requirement scheduled again. State labels are not a delivered-energy measurement. The daily reset boundary is the caller's responsibility (EMHASS does not track wall-clock day rollover). Runtime-overridable on every optimization tick without a cache rebuild. Related to issue #983. (unit: timesteps)"
@@ -2921,6 +3001,47 @@
             "title": "Outdoor temperature forecast",
             "x-unit": "°C",
             "description": "External outdoor temperature forecast (list per timestep or ISO timestamp mapping). (unit: °C)"
+          }
+        },
+        "dependentSchemas": {
+          "pv_power_forecast_p10": {
+            "properties": {
+              "pv_power_forecast": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "number"
+                    }
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "number"
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "number"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
           }
         }
       },

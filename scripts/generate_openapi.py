@@ -254,6 +254,26 @@ _CAPACITY_SERIES_KEYS = (
 # Declared as "object" for the web UI, sent as a list with one object per load or tank.
 _OBJECT_LIST_KEYS = ("def_load_config", "shared_thermal_tanks")
 _PER_INVERTER_FORECASTS = ("pv_power_forecast", "pv_power_forecast_p10")
+# One value per deferrable load, one value for every load, or a JSON list string.
+_PER_LOAD_STATE_KEYS = (
+    "def_current_state",
+    "def_current_on_timesteps",
+    "def_current_off_timesteps",
+    "def_current_power",
+    "def_current_operating_timesteps",
+)
+# Keys where an explicit null means the same as leaving the key out, on every action.
+# soc_target is not one of them: the day-ahead and perfect runs convert it to a number.
+_NULLABLE_RUNTIME_KEYS = (
+    "soc_target_timestep",
+    "battery_availability",
+    "battery_discharge_availability",
+    "def_availability",
+    "battery_discharge_energy_max",
+    "soc_floor",
+    "current_period_peak",
+    *_CAPACITY_SERIES_KEYS,
+)
 
 
 def _web_actions() -> list[str]:
@@ -287,6 +307,12 @@ def build_runtime_params_component(runtime_params: dict) -> dict:
                 schema = {"anyOf": [series, per_component]} | annotations
             elif key in _OBJECT_LIST_KEYS:
                 schema = {"type": "array", "items": {"type": "object"}} | annotations
+            elif key in _PER_LOAD_STATE_KEYS:
+                item = schema["items"]
+                forms = [item, {"type": "array", "items": item}, {"type": "string"}]
+                schema = {"anyOf": forms} | annotations
+            if key in _NULLABLE_RUNTIME_KEYS:
+                schema["anyOf"] = [*schema["anyOf"], {"type": "null"}]
             props[key] = schema
     for key, title, unit, desc in _FORECAST_INPUT_FIELDS:
         if key in props:
@@ -305,6 +331,7 @@ def build_runtime_params_component(runtime_params: dict) -> dict:
         props[key]["anyOf"] = [*flat, {"type": "array", "items": {"anyOf": list(flat)}}]
     # The parser also reads a string holding a list literal, such as "[1, 2, 3]", except for
     # the P10 pair: pv_power_forecast_p10, and pv_power_forecast when both are sent.
+    pv_without_string = list(props["pv_power_forecast"]["anyOf"])
     for key, *_ in _FORECAST_INPUT_FIELDS:
         if key == "pv_power_forecast_p10":
             continue
@@ -319,6 +346,11 @@ def build_runtime_params_component(runtime_params: dict) -> dict:
             "at runtime, so additionalProperties remains true."
         ),
         "properties": props,
+        "dependentSchemas": {
+            "pv_power_forecast_p10": {
+                "properties": {"pv_power_forecast": {"anyOf": pv_without_string}}
+            }
+        },
     }
 
 
