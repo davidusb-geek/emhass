@@ -10,11 +10,7 @@ For every option, see [Reference: coordinated backend](../coordinated_backend.md
 
 Take a house with an old 30 A feeder to the garage. It can carry 5.76 kW continuously.
 
-| Device | Power | Planned by |
-|---|---|---|
-| Water heater, in the house | 3 kW | Main EMHASS |
-| EV charger, in the garage | 7 kW | Main EMHASS |
-| Heater, in the garage | 1.1 kW | Garage EMHASS |
+![Line diagram: the grid feeds a house panel with a 3 kW water heater, planned by the main EMHASS. An old wire, limited to 5.76 kW, feeds the garage, with a 7 kW EV charger planned by the main EMHASS and a 1.1 kW heater planned by the garage EMHASS](../images/coordinated_home.svg)
 
 Electricity is cheap from 01:00 to 04:00, so every device wants those hours:
 
