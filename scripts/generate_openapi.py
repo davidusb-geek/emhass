@@ -229,8 +229,9 @@ def _scalar_or_lists(type_: str, depth: int, nullable: bool = True, scalar: bool
 
 # Request forms the runtime parser accepts that are wider than the web UI's widget type:
 # key -> (JSON type, list nesting depth). One level covers one value per battery or load,
-# two levels cover one series per battery or load. soc_init and soc_final reject null
-# entries, and soc_floor rejects a bare number.
+# two levels cover one series per battery or load, and the capacity keys take one entry per
+# capacity tariff component. soc_init and soc_final reject null entries. soc_floor and the
+# capacity masks and history reject a bare number.
 _RUNTIME_WIRE_TYPES = {
     "soc_init": ("number", 1, False),
     "soc_final": ("number", 1, False),
@@ -241,7 +242,17 @@ _RUNTIME_WIRE_TYPES = {
     "battery_discharge_availability": ("number", 2),
     "def_availability": ("number", 2),
     "soc_floor": ("number", 2, True, False),
+    "current_period_peak": ("number", 1),
 }
+# One list for a single capacity tariff component, or one list per component where null
+# leaves that component unset.
+_CAPACITY_SERIES_KEYS = (
+    "capacity_charge_window",
+    "capacity_charge_consideration",
+    "capacity_charge_current_interval_history",
+)
+# Declared as "object" for the web UI, sent as a list with one object per load or tank.
+_OBJECT_LIST_KEYS = ("def_load_config", "shared_thermal_tanks")
 _PER_INVERTER_FORECASTS = ("pv_power_forecast", "pv_power_forecast_p10")
 
 
@@ -263,15 +274,23 @@ def build_runtime_params_component(runtime_params: dict) -> dict:
                     f"generate_openapi: duplicate runtime param key {key!r} across sections"
                 )
             schema = _input_to_schema(param["input"], param)
+            annotations = {
+                name: value
+                for name, value in schema.items()
+                if name in ("title", "description", "x-unit", "externalDocs")
+            }
             if key in _RUNTIME_WIRE_TYPES:
-                annotations = {
-                    name: value
-                    for name, value in schema.items()
-                    if name in ("title", "description", "x-unit")
-                }
                 schema = _scalar_or_lists(*_RUNTIME_WIRE_TYPES[key]) | annotations
+            elif key in _CAPACITY_SERIES_KEYS:
+                series = {"type": "array", "items": {"type": "number"}}
+                per_component = {"type": "array", "items": {"anyOf": [series, {"type": "null"}]}}
+                schema = {"anyOf": [series, per_component]} | annotations
+            elif key in _OBJECT_LIST_KEYS:
+                schema = {"type": "array", "items": {"type": "object"}} | annotations
             props[key] = schema
     for key, title, unit, desc in _FORECAST_INPUT_FIELDS:
+        if key in props:
+            raise SystemExit(f"generate_openapi: forecast key {key!r} duplicates a runtime param")
         props[key] = {
             "anyOf": [
                 {"type": "array", "items": {"type": "number"}},

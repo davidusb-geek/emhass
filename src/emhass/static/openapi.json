@@ -2545,44 +2545,105 @@
             "description": "Optional, one entry per deferrable load: null (always available), a number, or a list with one value per timestep. Each value is a fraction in [0,1] (NOT percent) that scales the load's nominal power ceiling for that timestep; 0 = the load must not run, whatever else would force it on (def_current_state, def_current_power, minimum on-time). A semi-continuous load runs at its ON level or not at all, so for it any value below 1 blocks the step. Same shape and validation as battery_availability. Defaults to always available, so behaviour is unchanged when omitted. Only used by naive-mpc-optim. See passing_data.md. (unit: fraction)"
           },
           "current_period_peak": {
-            "type": "array",
-            "items": {
-              "type": "number"
-            },
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            ],
             "title": "Current billing-period peak grid import",
             "x-unit": "W",
             "description": "Optional peak grid import already incurred during the current billing period, in Watts, used to floor the demand/capacity charge so the optimisation does not chase a new peak below one already locked in this period. Only the import above this value is worth shaving. Only effective when capacity_cost_per_kw > 0; ignored otherwise. Defaults to no floor (None -> 0.0) so behaviour is unchanged when omitted. A negative, non-finite (NaN/inf) or non-numeric value is ignored with a warning. Used by naive-mpc-optim and dayahead-optim. With capacity_charge_interval_timesteps=1 use the highest eligible positive-import timestep; with N>1 current_period_peak must be expressed in the same measurement basis as the epigraph - the highest eligible already-completed tariff measurement-interval average. The currently open interval is represented by capacity_charge_current_interval_history (naive-mpc-optim only), not current_period_peak. When capacity_cost_per_kw is a list of K rates (issue #540 Part B) this must be a list of exactly K entries (one incumbent per component, independently validated) rather than a single value; a non-list or wrong-length value is ignored for every component with one warning, never partially applied. See issue #623 and passing_data.md. (unit: W)"
           },
           "capacity_charge_window": {
-            "type": "array",
-            "items": {
-              "type": "array",
-              "items": {
-                "type": "number"
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
               }
-            },
+            ],
             "title": "Capacity charge demand-window mask",
             "description": "Optional per-timestep mask restricting the demand/capacity charge to a tariff's demand window: a list of weights in [0, 1] of length prediction_horizon, aligned like load_cost_forecast. With N=1 the mask applies per native timestep (the peak_import epigraph only prices timesteps where the mask is non-zero); with N>1 the mask value at each completed tariff-interval endpoint determines that completed interval's eligibility/weight, so tariff demand-window boundaries should align with tariff measurement-interval boundaries. The caller owns the business-day / holiday / season calendar - EMHASS stays tariff-agnostic. Only effective when capacity_cost_per_kw > 0; ignored otherwise. Defaults to unset (None -> all timesteps priced), identical to behaviour without this key. An invalid mask (non-numeric, NaN/inf, shorter than the horizon) is ignored with a warning; a longer mask is truncated; values outside [0, 1] are clipped. When capacity_cost_per_kw is a list of K rates (issue #540 Part B) this must be a list of exactly K independent prediction_horizon-length masks (one per component, never shared or reused between components) rather than a single mask; a non-list or wrong-length outer value is ignored for every component with one warning. Only used by naive-mpc-optim. See issues #540 / #623 and passing_data.md."
           },
           "capacity_charge_consideration": {
-            "type": "array",
-            "items": {
-              "type": "array",
-              "items": {
-                "type": "number"
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
               }
-            },
+            ],
             "title": "Capacity charge MPC consideration weight",
             "description": "Optional per-timestep MPC capacity consideration weight, SEPARATE from capacity_charge_window: a list of weights in [0, 1] of length prediction_horizon, aligned like capacity_charge_window. capacity_charge_window says where the tariff allows a billed peak to be set (eligibility); capacity_charge_consideration says whether an otherwise tariff-eligible prospective timestep/interval participates in THIS solve's prospective capacity peak. It can only narrow what capacity_charge_window already allows, never widen it, and never scales or erases current_period_peak (realised billing history). An excluded timestep stays tariff-eligible and is only capacity-unpriced in this solve: removing its capacity contribution also makes it comparatively attractive for import/charging, so the internal capacity-peak term may remain low or 0 while the plan still schedules substantial import there. Ordinary usage is 0/1 (considered or not); this is not a fractional billing discount or a probability. With N=1 the weight applies per native timestep; with N>1 the weight at each completed tariff-interval endpoint determines that interval's consideration, so consideration boundaries should align with tariff measurement-interval boundaries. Only effective when capacity_cost_per_kw > 0; ignored otherwise. Defaults to unset (None -> every tariff-eligible timestep/interval considered), identical to behaviour without this key. An invalid vector (non-numeric, NaN/inf, shorter than the horizon) is ignored with a warning; a longer vector is truncated; values outside [0, 1] are clipped. When capacity_cost_per_kw is a list of K rates (issue #540 Part B) this must be a list of exactly K independent prediction_horizon-length weight vectors (one per component) rather than a single vector; a non-list or wrong-length outer value is ignored for every component with one warning. Only used by naive-mpc-optim. See issue #540 and passing_data.md."
           },
           "capacity_charge_current_interval_history": {
-            "type": "array",
-            "items": {
-              "type": "array",
-              "items": {
-                "type": "number"
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
               }
-            },
+            ],
             "title": "Realised import history for the open tariff interval",
             "x-unit": "W",
             "description": "Optional average positive grid-import power in Watts for native timesteps already elapsed in the currently open tariff interval, oldest to newest. Length 0..capacity_charge_interval_timesteps-1 encodes the interval phase. Only used by naive-mpc-optim when capacity_cost_per_kw > 0 and N>1; invalid history is ignored with a warning and treated as empty. When capacity_cost_per_kw is a list of K rates (issue #540 Part B) this must be a list of exactly K independent histories (one per component, each against that component's own capacity_charge_interval_timesteps) rather than a single history; a non-list or wrong-length outer value is ignored for every component with one warning. (unit: W)"
@@ -2667,12 +2728,18 @@
             "description": "Per-load integer list: how many operating timesteps each must-run deferrable load has already completed today at the start of this optimization horizon. The optimizer schedules only the REMAINDER: required_timesteps and target_energy are each decremented by the elapsed amount, clamped at 0. Applies to both standard and single_constant must-run loads. Default null (absent key) is an exact no-op -- today's plan is unchanged. Example: if a load requires 6 timesteps total and has already run for 2, only 4 remain for this solve. One non-negative integer per deferrable load, in the same order as nominal_power_of_deferrable_loads. The counter counts whole steps, not energy: a fractional remainder step of a semi-continuous load counts as one step, so if the requirement can change after it has run, calculate the remaining hours from the actually delivered energy (new total minus delivered energy divided by nominal power) and leave this counter at 0 for that load, otherwise the delivered steps are counted twice. Do not also send operating_timesteps_of_each_deferrable_load in that request: it overrides the hours of every load, so the remaining hours would be ignored and the full step requirement scheduled again. State labels are not a delivered-energy measurement. The daily reset boundary is the caller's responsibility (EMHASS does not track wall-clock day rollover). Runtime-overridable on every optimization tick without a cache rebuild. Related to issue #983. (unit: timesteps)"
           },
           "def_load_config": {
-            "type": "object",
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
             "title": "Deferrable load special config",
             "description": "Per-deferrable-load special configuration carrying the thermal_config / thermal_battery models. Deep, evolving nested schema; not inlined here. See the linked documentation for the full structure."
           },
           "shared_thermal_tanks": {
-            "type": "object",
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
             "title": "Shared thermal tanks",
             "description": "Runtime list of shared thermal storage tanks (multi-source storage): the manual flat alternative to heat_topology (issue #539). Each tank object carries id, load_ids, volume, start_temperature, min/max_temperatures, and demand fields - the same schema the heat_topology compiler emits; each load in load_ids needs a def_load_config entry with a thermal_source block (efficiency, supply_temperature or heating_curve). Ignored with a warning if not a list of objects. When heat_topology is also set, the compiled topology replaces this list (unless extend_deferrable_loads is true, which keeps it and appends the topology's tanks)."
           },

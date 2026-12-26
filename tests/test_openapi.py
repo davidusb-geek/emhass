@@ -241,6 +241,27 @@ class TestBuildSpec(unittest.TestCase):
         self.assertIn({"type": "string"}, props["load_power_forecast"]["anyOf"])
         self.assertNotIn({"type": "string"}, props["pv_power_forecast_p10"]["anyOf"])
 
+    def test_runtime_params_accepts_object_lists_and_capacity_tariff_forms(self):
+        props = gen.build_spec()["components"]["schemas"]["RuntimeParams"]["properties"]
+        for key in gen._OBJECT_LIST_KEYS:
+            with self.subTest(key=key):
+                self.assertEqual(props[key]["type"], "array")
+                self.assertEqual(props[key]["items"], {"type": "object"})
+        number_list = {"type": "array", "items": {"type": "number"}}
+        self.assertIn({"type": "number"}, props["current_period_peak"]["anyOf"])
+        nullable = {"type": "array", "items": {"type": ["number", "null"]}}
+        self.assertIn(nullable, props["current_period_peak"]["anyOf"])
+        for key in gen._CAPACITY_SERIES_KEYS:
+            with self.subTest(key=key):
+                flat, per_component = props[key]["anyOf"]
+                self.assertEqual(flat, number_list)
+                self.assertEqual(per_component["items"]["anyOf"], [number_list, {"type": "null"}])
+
+    def test_forecast_key_duplicating_a_runtime_param_stops_generation(self):
+        runtime_params = {"section": {"load_power_forecast": {"input": "array.float"}}}
+        with self.assertRaises(SystemExit):
+            gen.build_runtime_params_component(runtime_params)
+
     def test_action_request_refs_runtime_params_component(self):
         spec = gen.build_spec()
         body = spec["paths"]["/action/{action_name}"]["post"]["requestBody"]
