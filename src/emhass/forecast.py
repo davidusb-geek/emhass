@@ -282,7 +282,8 @@ class Forecast:
     The specific methods for the load forecast are a first method (`naive`) that uses
     a naive approach, also called persistance. It simply assumes that the load at each
     time of day will be equal to the load observed at the same time of day on the most
-    recent day where it is known (see `get_naive_load_forecast`). A second method (`mlforecaster`)
+    recent day where it is known (see `get_naive_load_forecast`). The `week_mean` method is the
+    same with the mean of the last 7 days. Another method (`mlforecaster`)
     uses an internal custom forecasting model using machine learning. There is a section
     in the documentation explaining how to use this method.
 
@@ -315,6 +316,10 @@ class Forecast:
     # store each plant clipped at zero and the other methods as computed (a pvlib plant can be
     # a little below zero at night); ``split_pv_plants`` clips again, so the result is the same.
     pv_plant_raw: pd.DataFrame | None = None
+
+    # Days averaged by the ``week_mean`` load forecast method: a whole week, so every day
+    # of the week counts the same in the mean.
+    WEEK_MEAN_DAYS = 7
 
     # Weather covariate columns that ``get_weather_covariates`` can supply to the mlforecaster
     # (via the ``mlforecaster_weather_features`` option). The keys are the Open-Meteo
@@ -3415,9 +3420,16 @@ class Forecast:
         forecast_dates: pd.DatetimeIndex,
         tolerance: pd.Timedelta = pd.Timedelta(0),
         logger: logging.Logger | None = None,
+        n_days: int = 1,
     ) -> pd.Series:
         r"""
         Naive 1-day persistence: forecast each step with the load seen at the same time of day.
+
+        With ``n_days`` above 1 (the ``week_mean`` method uses 7) the forecast is the mean
+        of that time of day over the ``n_days`` most recent days that have it, which evens
+        out what was particular to yesterday. Days are picked with the rules below, so a
+        gap or a DST change takes one day further back, and a history with fewer days gives
+        the mean of the days there are.
 
         The value for a forecast timestamp ``t`` is the observation at the same local
         wall-clock time ``n`` calendar days earlier, ``n >= 1`` being the smallest
@@ -3442,6 +3454,9 @@ class Forecast:
         :type tolerance: pd.Timedelta, optional
         :param logger: Optional logger for the history-too-short warning.
         :type logger: logging.Logger, optional
+        :param n_days: Number of past days to average at each time of day, defaults to 1 \
+            (the load of the most recent day).
+        :type n_days: int, optional
         :return: The forecast values indexed by ``forecast_dates``.
         :rtype: pd.Series
         """
@@ -3454,15 +3469,20 @@ class Forecast:
         first_wall_clock = history.index[0].tz_convert(tz).tz_localize(None)
         # Calendar days covered, not 24 h spans: a spring-forward day lasts 23 h.
         history_days = (last_wall_clock.normalize() - first_wall_clock.normalize()).days + 1
-        yhat = np.full(len(forecast_dates), np.nan)
+        total = np.zeros(len(forecast_dates))
+        found = np.zeros(len(forecast_dates), dtype=int)
         for extra_days in range(history_days + 1):
             source = (wall_clock - pd.to_timedelta(days_back + extra_days, unit="D")).tz_localize(
                 tz, ambiguous="NaT", nonexistent="NaT"
             )
             values = history.reindex(source, method="nearest", tolerance=tolerance).to_numpy()
-            yhat = np.where(np.isnan(yhat), values, yhat)
-            if not np.isnan(yhat).any():
+            take = ~np.isnan(values) & (found < n_days)
+            total[take] += values[take]
+            found[take] += 1
+            if (found == n_days).all():
                 break
+        yhat = np.full(len(forecast_dates), np.nan)
+        yhat[found > 0] = total[found > 0] / found[found > 0]
         missing = np.isnan(yhat)
         if missing.any():
             if logger:
@@ -3627,10 +3647,14 @@ class Forecast:
         forecast_out["load"] = forecast_out["load"] * scaling_factor / 9000
         return forecast_out.rename(columns={"load": "yhat"})
 
-    def _get_load_forecast_naive(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Helper for naive forecast, see ``get_naive_load_forecast``."""
+    def _get_load_forecast_naive(self, df: pd.DataFrame, n_days: int = 1) -> pd.DataFrame:
+        """Helper for naive and week_mean forecast, see ``get_naive_load_forecast``."""
         yhat = Forecast.get_naive_load_forecast(
-            df.iloc[:, 0], self.forecast_dates, tolerance=self.freq / 2, logger=self.logger
+            df.iloc[:, 0],
+            self.forecast_dates,
+            tolerance=self.freq / 2,
+            logger=self.logger,
+            n_days=n_days,
         )
         return yhat.to_frame(name="yhat")
 
@@ -3975,11 +3999,13 @@ class Forecast:
             will be used to generate a naive forecast, defaults to 3. For the \
             'mlforecaster' method this is a lower bound: the retrieval window is \
             automatically enlarged to cover the trained model's last-window \
-            requirement (its lags) when needed.
+            requirement (its lags) when needed. For the 'week_mean' method at least \
+            8 days are retrieved.
         :type days_min_load_forecast: int, optional
         :param method: The method to be used to generate load forecast, the options \
             are 'typical' for a typical household load consumption curve, \
-            are 'naive' for a persistence model, 'mlforecaster' for using a custom \
+            are 'naive' for a persistence model, 'week_mean' for the mean of the last \
+            7 days at the same time of day, 'mlforecaster' for using a custom \
             previously fitted machine learning model, 'csv' to read the forecast from \
             a CSV file and 'list' to use data directly passed at runtime as a list of \
             values. Defaults to 'typical'.
@@ -4022,7 +4048,10 @@ class Forecast:
                 days_min_load_forecast = self._mlf_required_history_days(
                     mlf, days_min_load_forecast
                 )
-        if method in ["naive", "mlforecaster"]:
+        if method == "week_mean":
+            # One day more than the mean uses: the day in progress is not complete.
+            days_min_load_forecast = max(days_min_load_forecast, Forecast.WEEK_MEAN_DAYS + 1)
+        if method in ["naive", "week_mean", "mlforecaster"]:
             df = await self._prepare_hass_load_data(days_min_load_forecast, method)
             if df is False:
                 return False
@@ -4033,6 +4062,8 @@ class Forecast:
                 return False
         elif method == "naive":
             forecast_out = self._get_load_forecast_naive(df)
+        elif method == "week_mean":
+            forecast_out = self._get_load_forecast_naive(df, n_days=Forecast.WEEK_MEAN_DAYS)
         elif method == "mlforecaster":
             forecast_out = await self._get_load_forecast_ml(df, use_last_window, mlf, debug)
             if forecast_out is False:
