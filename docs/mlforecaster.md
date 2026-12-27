@@ -85,7 +85,7 @@ The results of the backtest will be shown in the logs:
 
     2023-02-20 22:05:36,825 - __main__ - INFO - Simple backtesting
     2023-02-20 22:06:32,162 - __main__ - INFO - Backtest R2 score: 0.5851552394233677
-    2023-02-20 22:06:32,163 - __main__ - INFO - Backtest metrics — MAE: 142.3456, RMSE: 198.2345, R2: 0.5852, MAPE: 12.34%
+    2023-02-20 22:06:32,163 - __main__ - INFO - Backtest metrics — MAE: 142.3456, RMSE: 198.2345, MBE: -21.5678, R2: 0.5852, MAPE: 12.34%
 
 So the mean backtest metric of our model is $R^2=0.59$. 
 
@@ -101,11 +101,12 @@ When `perform_backtest=True` the fitted `MLForecaster` object exposes a `backtes
 | --- | --- |
 | `mae` | Mean Absolute Error (same unit as the target sensor, e.g. W) |
 | `rmse` | Root Mean Squared Error (same unit) |
+| `mbe` | Mean Bias Error: the mean of forecast minus actual (same unit). A negative value means that the model forecasts too low on average |
 | `r2` | Coefficient of determination $R^2$ (dimensionless, higher is better) |
 | `mape` | Mean Absolute Percentage Error (%; rows where the actual value is zero are excluded) |
 | `n_samples` | Number of backtest steps used to compute the metrics |
 
-All four metrics are also printed to the log at INFO level after the backtest completes, making it easy to compare model variants or assess the effect of adding weather covariates.
+All five metrics are also printed to the log at INFO level after the backtest completes, making it easy to compare model variants or assess the effect of adding weather covariates.
 
 `backtest_metrics_` is `None` before `fit()` is called and when `perform_backtest=False` (the default).
 

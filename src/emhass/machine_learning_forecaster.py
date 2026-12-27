@@ -310,7 +310,7 @@ class MLForecaster:
         :param perform_backtest: If `True` then a back testing routine is performed to evaluate \
             the performance of the model on the complete train set, defaults to False.
             When True, the ``backtest_metrics_`` attribute is populated with a dict containing
-            MAE, RMSE, R2, and MAPE computed over the out-of-sample backtest folds.
+            MAE, RMSE, MBE, R2, and MAPE computed over the out-of-sample backtest folds.
         :type perform_backtest: Optional[bool], optional
         :return: The DataFrame containing the forecast data results without and with backtest
         :rtype: Tuple[pd.DataFrame, pd.DataFrame]
@@ -456,6 +456,7 @@ class MLForecaster:
                     self.logger.info(
                         f"Backtest metrics - MAE: {self.backtest_metrics_['mae']:.4f}, "
                         f"RMSE: {self.backtest_metrics_['rmse']:.4f}, "
+                        f"MBE: {self.backtest_metrics_['mbe']:.4f}, "
                         f"R2: {self.backtest_metrics_['r2']:.4f}, "
                         f"MAPE: {self.backtest_metrics_['mape']:.2f}%"
                     )
