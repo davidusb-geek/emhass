@@ -1,0 +1,543 @@
+import asyncio
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from emhass import web_server
+
+_NODE = shutil.which("node")
+_JS_PATH = Path("src/emhass/static/setup.js").resolve()
+
+pytestmark = pytest.mark.skipif(_NODE is None, reason="node is not installed")
+
+# Mirrors the shape of /get-config: scalars for one battery, fractions for the SOC limits.
+_CONFIG = {
+    "set_use_pv": False,
+    "set_use_battery": False,
+    "weather_forecast_method": "open-meteo",
+    "sensor_power_photovoltaics": "sensor.power_photovoltaics",
+    "sensor_power_load_no_var_loads": "sensor.power_load_no_var_loads",
+    "battery_nominal_energy_capacity": 5000,
+    "battery_charge_power_max": 1000,
+    "battery_discharge_power_max": 1000,
+    "battery_minimum_state_of_charge": 0.3,
+    "battery_maximum_state_of_charge": 0.9,
+    "load_cost_forecast_method": "hp_hc_periods",
+    "load_peak_hours_cost": 0.19,
+    "load_offpeak_hours_cost": 0.14,
+    "photovoltaic_production_sell_price": 0.14,
+    "optimization_time_step": 30,
+    "number_of_deferrable_loads": 2,
+    "nominal_power_of_deferrable_loads": [3000.0, 750.0],
+    "operating_hours_of_each_deferrable_load": [4, 0],
+    "start_timesteps_of_each_deferrable_load": [0, 0],
+    "end_timesteps_of_each_deferrable_load": [0, 0],
+    "surface_tilt": [30],
+    "surface_azimuth": [205],
+    "modules_per_string": [16],
+}
+
+
+def _run(expression: str):
+    """Evaluate a JS expression with the wizard module loaded; returns its JSON value."""
+    script = (
+        f"const w = require({json.dumps(str(_JS_PATH))});"
+        f"const config = {json.dumps(_CONFIG)};"
+        f"console.log(JSON.stringify({expression}));"
+    )
+    done = subprocess.run([_NODE, "-e", script], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def test_no_equipment_asks_only_the_common_steps():
+    ids = _run("w.visibleSteps(w.initialAnswers(config), config).map(s => s.id)")
+    assert ids == ["welcome", "installation", "consumption", "prices", "device", "review"]
+
+
+def test_equipment_adds_its_steps():
+    ids = _run(
+        "w.visibleSteps({...w.initialAnswers(config), set_use_pv: true, set_use_battery: true},"
+        " config).map(s => s.id)"
+    )
+    assert ids == [
+        "welcome",
+        "installation",
+        "solar",
+        "battery",
+        "consumption",
+        "prices",
+        "device",
+        "review",
+    ]
+
+
+def test_prices_step_is_skipped_for_another_tariff_method():
+    ids = _run(
+        "w.visibleSteps(w.initialAnswers(config), {...config, load_cost_forecast_method: 'csv'})"
+        ".map(s => s.id)"
+    )
+    assert "prices" not in ids
+
+
+def test_percentages_are_shown_and_saved_as_fractions():
+    answers = _run("w.initialAnswers(config)")
+    assert answers["battery_minimum_state_of_charge"] == 30
+    patch = _run(
+        "w.buildConfigPatch({...w.initialAnswers(config), set_use_battery: true,"
+        " battery_minimum_state_of_charge: 15}, config)"
+    )
+    assert patch["battery_minimum_state_of_charge"] == 0.15
+    assert patch["battery_maximum_state_of_charge"] == 0.9
+
+
+def test_patch_leaves_out_the_fields_of_equipment_the_user_does_not_have():
+    patch = _run("w.buildConfigPatch(w.initialAnswers(config), config)")
+    assert patch["set_use_pv"] is False
+    assert patch["set_use_battery"] is False
+    assert "battery_nominal_energy_capacity" not in patch
+    assert "sensor_power_photovoltaics" not in patch
+
+
+def test_review_lists_only_what_changes():
+    rows = _run(
+        "w.changedRows(config, w.buildConfigPatch({...w.initialAnswers(config),"
+        " set_use_pv: true}, config))"
+    )
+    assert [r["label"] for r in rows if r["label"] != "Solar power sensor"] == [
+        "I have solar panels (PV)"
+    ]
+    assert rows[0]["before"] == "No"
+    assert rows[0]["after"] == "Yes"
+
+
+def test_dynamic_contract_asks_for_the_price_sensor_and_sets_the_sensor_method():
+    answers = (
+        "{...w.initialAnswers(config), dynamic_contract: true, feed_in_from_sensor: true,"
+        " load_cost_forecast_sensor: ' sensor.nordpool '}"
+    )
+    ids = _run(f"w.visibleSteps({answers}, config).map(s => s.id)")
+    # the sell price comes from the same sensor, so the prices step is not asked
+    assert ids == ["welcome", "installation", "consumption", "dynamic", "device", "review"]
+    patch = _run(f"w.buildConfigPatch({answers}, config)")
+    assert patch["load_cost_forecast_method"] == "sensor"
+    assert patch["load_cost_forecast_sensor"] == "sensor.nordpool"
+    assert patch["production_price_forecast_method"] == "sensor"
+    assert patch["production_price_forecast_sensor"] == "sensor.nordpool"
+    for key in ("load_peak_hours_cost", "load_offpeak_hours_cost", "dynamic_contract"):
+        assert key not in patch
+    # the sensor is required
+    problems = _run(
+        f"w.validateStep(w.STEPS.find(s => s.id === 'dynamic'),"
+        f" {{...{answers}, load_cost_forecast_sensor: ''}})"
+    )
+    assert len(problems) == 1
+
+
+def test_dynamic_contract_with_a_fixed_sell_price_still_asks_for_it():
+    answers = (
+        "{...w.initialAnswers(config), dynamic_contract: true, feed_in_from_sensor: false,"
+        " load_cost_forecast_sensor: 'sensor.nordpool'}"
+    )
+    ids = _run(f"w.visibleSteps({answers}, config).map(s => s.id)")
+    assert ids == [
+        "welcome",
+        "installation",
+        "consumption",
+        "dynamic",
+        "prices",
+        "device",
+        "review",
+    ]
+    patch = _run(f"w.buildConfigPatch({answers}, config)")
+    assert patch["load_cost_forecast_method"] == "sensor"
+    # the fixed sell price only counts with the constant method, whatever the saved one is
+    assert patch["production_price_forecast_method"] == "constant"
+    csv_config = "{...config, production_price_forecast_method: 'csv'}"
+    csv_patch = _run(f"w.buildConfigPatch({answers}, {csv_config})")
+    assert csv_patch["production_price_forecast_method"] == "constant"
+    assert "photovoltaic_production_sell_price" in patch
+    assert "load_peak_hours_cost" not in patch
+
+
+def test_a_price_sensor_in_the_settings_starts_as_a_dynamic_contract():
+    sensor_config = "{...config, load_cost_forecast_method: 'sensor', production_price_forecast_method: 'sensor'}"
+    assert _run(f"w.initialAnswers({sensor_config}).dynamic_contract") is True
+    # unticking it goes back to the fixed prices
+    patch = _run(
+        f"w.buildConfigPatch({{...w.initialAnswers({sensor_config}), dynamic_contract: false}},"
+        f" {sensor_config})"
+    )
+    assert patch["load_cost_forecast_method"] == "hp_hc_periods"
+    assert patch["production_price_forecast_method"] == "constant"
+    assert "load_peak_hours_cost" in patch
+    # the review names the changed price source
+    rows = _run("w.changedRows(config, {load_cost_forecast_method: 'sensor'})")
+    assert rows[0]["label"] == "Electricity price source"
+
+
+def test_fixed_contract_does_not_show_the_dynamic_step():
+    ids = _run("w.visibleSteps(w.initialAnswers(config), config).map(s => s.id)")
+    assert "dynamic" not in ids
+    patch = _run("w.buildConfigPatch(w.initialAnswers(config), config)")
+    assert "load_peak_hours_cost" in patch
+
+
+def test_every_field_has_a_tip():
+    missing = _run("w.STEPS.flatMap(s => s.fields).filter(f => !f.tip).map(f => f.key)")
+    assert missing == []
+
+
+def test_rest_commands_name_the_token_secret_but_never_a_token():
+    yaml_text = _run("w.restCommandYaml('http://192.168.1.5:5000')")
+    assert yaml_text.startswith("rest_command:\n  emhass_dayahead:\n")
+    assert "url: http://192.168.1.5:5000/action/dayahead-optim" in yaml_text
+    assert "url: http://192.168.1.5:5000/action/publish-data" in yaml_text
+    assert yaml_text.count("authorization: !secret emhass_bearer") == 2
+    assert "Bearer" not in yaml_text
+    assert "emhass_bearer" in _run("w.SECRETS_YAML")
+
+
+def test_home_assistant_is_pointed_at_the_address_the_page_was_opened_on():
+    def base(hostname, host, pathname="/setup"):
+        loc = {"protocol": "http:", "hostname": hostname, "host": host, "pathname": pathname}
+        return _run(f"w.emhassBaseUrl({json.dumps(loc)})")
+
+    assert base("192.168.1.5", "192.168.1.5:5000") == "http://192.168.1.5:5000"
+    assert base("localhost", "localhost:5000") == "http://localhost:5000"
+    assert (
+        base("ha.local", "ha.local:8123", "/api/hassio_ingress/x/setup") == "http://localhost:5000"
+    )
+
+
+def test_consumption_step_warns_against_the_raw_total():
+    callout = _run("w.STEPS.find(s => s.id === 'consumption').callout.join(' ')")
+    assert "raw total" in callout
+    assert "loads that EMHASS controls" in callout
+    assert "counted twice" in callout
+    assert "battery" in callout
+    label = _run("w.STEPS.find(s => s.id === 'consumption').fields[0].label")
+    assert "without the loads EMHASS controls" in label
+
+
+def test_the_template_sensor_example_is_folded_away():
+    assert _run("w.STEPS.find(s => s.id === 'consumption').collapse")
+    # the dynamic price example stays open
+    assert _run("w.STEPS.find(s => s.id === 'dynamic').collapse ?? null") is None
+
+
+def test_connection_banner_messages():
+    ok = _run(
+        "w.haStatusMessage({state:'connected', time_zone:'Europe/Amsterdam', latitude:52.1, longitude:4.5})"
+    )
+    assert ok["kind"] == "ok"
+    assert "Europe/Amsterdam" in ok["text"]
+    assert "52.1, 4.5" in ok["text"]
+    assert _run("w.haStatusMessage({state:'not_configured'})")["kind"] == "warn"
+    # an unreadable answer is shown as unreachable, never as connected
+    assert "could not be reached" in _run("w.haStatusMessage(null)")["text"]
+
+
+def test_power_pickers_list_watts_and_kilowatts_and_say_how_the_sign_works():
+    fields = _run(
+        "w.STEPS.flatMap(s => s.fields).filter(f => f.entity && f.key !== 'load_cost_forecast_sensor').map(f => [f.entity.unit, !!f.signNote])"
+    )
+    assert fields
+    assert all(f == ["W,kW", True] for f in fields)
+
+
+def test_the_starter_device_changes_only_the_first_device():
+    patch = _run(
+        "(() => { const c = config;"
+        "const a = w.initialAnswers(c); Object.assign(a, {starter_load: true, starter_power: 1800,"
+        "starter_hours: 2});"
+        "return w.buildConfigPatch(a, c); })()"
+    )
+    assert patch["nominal_power_of_deferrable_loads"] == [1800, 750.0]
+    assert patch["operating_hours_of_each_deferrable_load"] == [2, 0]
+    # a time window moves with every new plan, so the wizard leaves it alone
+    assert "start_timesteps_of_each_deferrable_load" not in patch
+    assert "end_timesteps_of_each_deferrable_load" not in patch
+    # nothing about devices is saved when the user skips the step
+    skipped = _run(
+        "(() => { const c = config;return w.buildConfigPatch(w.initialAnswers(c), c); })()"
+    )
+    assert "nominal_power_of_deferrable_loads" not in skipped
+
+
+def test_the_starter_automation_calls_the_two_rest_commands():
+    rest = _run("w.restCommandYaml('http://localhost:5000')")
+    for dynamic in ("false", "true"):
+        automation = _run(f"w.automationYaml({dynamic})")
+        for name in ("emhass_dayahead", "emhass_publish"):
+            assert f"rest_command.{name}" in automation
+            assert f"{name}:" in rest
+    assert 'at: "05:30:00"' in _run("w.automationYaml(false)")
+    # with dynamic prices: one plan at 13:30 (tomorrow's prices), shared every quarter of an hour
+    dynamic = _run("w.automationYaml(true)")
+    assert 'at: "13:30:00"' in dynamic
+    assert 'minutes: "/15"' in dynamic
+    # the plan itself is never made more than once a day
+    assert dynamic.count("rest_command.emhass_dayahead") == 1
+
+
+def test_prices_may_be_negative():
+    answers = "{...w.initialAnswers(config), load_peak_hours_cost: -0.05, photovoltaic_production_sell_price: -0.01}"
+    step = "w.STEPS.find(s => s.id === 'prices')"
+    assert _run(f"w.validateStep({step}, {answers})") == []
+
+
+def test_values_kept_per_battery_are_not_asked_nor_replaced():
+    config = "{...config, set_use_battery: true, battery_charge_power_max: [1000, 2000]}"
+    answers = f"{{...w.initialAnswers({config}), set_use_battery: true}}"
+    step = "w.STEPS.find(s => s.id === 'battery')"
+    keys = _run(f"w.visibleFields({step}, {answers}).map(f => f.key)")
+    assert "battery_charge_power_max" not in keys
+    assert "battery_nominal_energy_capacity" in keys
+    assert _run(f"w.validateStep({step}, {answers})") == []
+    assert "battery_charge_power_max" not in _run(f"w.buildConfigPatch({answers}, {config})")
+
+
+def test_save_refuses_when_a_setting_it_writes_was_changed_elsewhere():
+    answers = "{...w.initialAnswers(config), photovoltaic_production_sell_price: 0.3}"
+    patch = f"w.buildConfigPatch({answers}, config)"
+    clash = _run(
+        f"w.changedKeys({patch}, config, {{...config, photovoltaic_production_sell_price: 0.5}})"
+    )
+    assert clash == ["photovoltaic_production_sell_price"]
+
+
+def test_save_goes_ahead_when_only_other_settings_changed_elsewhere():
+    patch = "w.buildConfigPatch(w.initialAnswers(config), config)"
+    assert _run(f"w.changedKeys({patch}, config, {{...config, some_other_setting: 1}})") == []
+
+
+def test_open_meteo_asks_for_the_panel_angle_direction_and_number_of_panels():
+    step = "w.STEPS.find(s => s.id === 'solar')"
+    answers = (
+        "{...w.initialAnswers(config), set_use_pv: true, weather_forecast_method: 'open-meteo'}"
+    )
+    keys = _run(f"w.visibleFields({step}, {answers}).map(f => f.key)")
+    assert {"surface_tilt", "surface_azimuth", "modules_per_string"} <= set(keys)
+    # the settings hold a list of one roof: the page shows its value and saves a list again
+    assert _run(f"({answers}).surface_tilt") == _run("config.surface_tilt[0]")
+    patch = _run(f"w.buildConfigPatch({{...{answers}, surface_tilt: 40}}, config)")
+    assert patch["surface_tilt"] == [40]
+
+
+def test_other_weather_methods_leave_the_panel_settings_alone():
+    step = "w.STEPS.find(s => s.id === 'solar')"
+    answers = "{...w.initialAnswers(config), set_use_pv: true, weather_forecast_method: 'solcast'}"
+    assert "surface_tilt" not in _run(f"w.visibleFields({step}, {answers}).map(f => f.key)")
+    assert "surface_tilt" not in _run(f"w.buildConfigPatch({answers}, config)")
+
+
+def test_several_roofs_are_kept_as_they_are():
+    config = "{...config, surface_tilt: [30, 20], surface_azimuth: [180, 90], modules_per_string: [8, 8]}"
+    answers = f"{{...w.initialAnswers({config}), set_use_pv: true, weather_forecast_method: 'open-meteo'}}"
+    step = "w.STEPS.find(s => s.id === 'solar')"
+    keys = _run(f"w.visibleFields({step}, {answers}).map(f => f.key)")
+    assert not {"surface_tilt", "surface_azimuth", "modules_per_string"} & set(keys)
+    assert "surface_tilt" not in _run(f"w.buildConfigPatch({answers}, {config})")
+
+
+def test_choosing_the_weather_method_redraws_the_step():
+    # the panel fields depend on the method, so the page must redraw when it changes
+    step = "w.STEPS.find(s => s.id === 'solar')"
+    assert _run(f"{step}.fields.find(f => f.key === 'weather_forecast_method').rerender") is True
+
+
+def test_solcast_and_forecast_solar_explain_what_goes_in_the_secrets():
+    solcast = _run("w.secretsHelp({weather_forecast_method: 'solcast'})")
+    assert "solcast_api_key:" in solcast["example"]
+    assert "solcast_rooftop_id:" in solcast["example"]
+    solar = _run("w.secretsHelp({weather_forecast_method: 'solar.forecast'})")
+    assert "solar_forecast_kwp:" in solar["example"]
+    assert _run("w.secretsHelp({weather_forecast_method: 'open-meteo'})") is None
+
+
+def test_forecast_solar_asks_for_the_panel_angle_but_not_the_number_of_panels():
+    step = "w.STEPS.find(s => s.id === 'solar')"
+    answers = (
+        "{...w.initialAnswers(config), set_use_pv: true, weather_forecast_method: 'solar.forecast'}"
+    )
+    keys = _run(f"w.visibleFields({step}, {answers}).map(f => f.key)")
+    assert {"surface_tilt", "surface_azimuth"} <= set(keys)
+    assert "modules_per_string" not in keys
+
+
+def test_open_meteo_is_suggested_while_no_weather_method_is_set():
+    assert (
+        _run("w.initialAnswers({...config, weather_forecast_method: ''}).weather_forecast_method")
+        == "open-meteo"
+    )
+    assert (
+        _run(
+            "w.initialAnswers({...config, weather_forecast_method: 'solcast'}).weather_forecast_method"
+        )
+        == "solcast"
+    )
+
+
+def test_a_fractional_number_of_panels_is_refused():
+    step = "w.STEPS.find(s => s.id === 'solar')"
+    answers = "{...w.initialAnswers(config), set_use_pv: true, weather_forecast_method: 'open-meteo', modules_per_string: 16.5}"
+    assert any("whole number" in p for p in _run(f"w.validateStep({step}, {answers})"))
+
+
+def test_two_different_price_sensors_in_the_settings_are_left_alone():
+    config = (
+        "{...config, load_cost_forecast_method: 'sensor', load_cost_forecast_sensor: 'sensor.in',"
+        " production_price_forecast_method: 'sensor', production_price_forecast_sensor: 'sensor.out'}"
+    )
+    answers = f"w.initialAnswers({config})"
+    assert _run(f"{answers}.separate_feed_in") is True
+    patch = _run(f"w.buildConfigPatch({answers}, {config})")
+    assert patch["load_cost_forecast_method"] == "sensor"
+    assert "production_price_forecast_sensor" not in patch
+    assert "production_price_forecast_method" not in patch
+
+
+def test_the_same_price_sensor_for_both_is_still_the_same_sensor():
+    config = (
+        "{...config, load_cost_forecast_method: 'sensor', load_cost_forecast_sensor: 'sensor.in',"
+        " production_price_forecast_method: 'sensor', production_price_forecast_sensor: 'sensor.in'}"
+    )
+    answers = f"w.initialAnswers({config})"
+    assert _run(f"{answers}.separate_feed_in") is False
+
+
+def test_csv_weather_method_has_an_option():
+    step = "w.STEPS.find(s => s.id === 'solar')"
+    assert "csv" in _run(
+        f"{step}.fields.find(f => f.key === 'weather_forecast_method').options.map(o => o.value)"
+    )
+
+
+def test_device_hours_must_fit_the_time_step():
+    step = "w.STEPS.find(s => s.id === 'device')"
+    base = "{...w.initialAnswers(config), starter_load: true, time_step_minutes: 30, starter_hours: %s}"
+    assert _run(f"w.validateStep({step}, {base % 1.5})") == []
+    problems = _run(f"w.validateStep({step}, {base % 0.25})")
+    assert len(problems) == 1
+    assert "30 minutes" in problems[0]
+
+
+def test_skipped_device_step_shows_the_devices_already_planned():
+    note = _run(
+        "w.deviceNote({number_of_deferrable_loads: 2, nominal_power_of_deferrable_loads: [3000, 750],"
+        " operating_hours_of_each_deferrable_load: [4, 0]})"
+    )
+    assert "device 0 (3000 W for 4 h)" in note
+    assert "device 1" not in note
+    assert "no devices" in _run("w.deviceNote({number_of_deferrable_loads: 0})")
+
+
+def test_a_device_with_a_power_profile_is_an_existing_device():
+    config = (
+        "{number_of_deferrable_loads: 1, nominal_power_of_deferrable_loads: [[1000, 1000]],"
+        " operating_hours_of_each_deferrable_load: [0]}"
+    )
+    assert "device 0 (a power profile)" in _run(f"w.deviceNote({config})")
+    assert _run(f"w.starterSummary({config})") == "a power profile"
+
+
+def test_enabling_the_first_device_when_none_are_active_is_a_change():
+    config = (
+        "{number_of_deferrable_loads: 0, nominal_power_of_deferrable_loads: [3000],"
+        " operating_hours_of_each_deferrable_load: [4]}"
+    )
+    assert _run(f"w.starterSummary({config})") == "none"
+    rows = _run(
+        f"w.changedRows({config}, w.starterPatch({{starter_power: 3000, starter_hours: 4}}, {config}))"
+    )
+    assert rows == [{"label": "Device to schedule", "before": "none", "after": "3000 W for 4 h"}]
+
+
+def _hints(*lines):
+    return _run(f"w.optimizationHints({json.dumps(list(lines))})")
+
+
+def test_failed_first_run_hints_name_the_likely_cause():
+    unreachable = _hints(
+        "ERROR - web_server - Unable to obtain configuration from Home Assistant at: http://x/api/config",
+        "ERROR - web_server - Error details: ClientConnectorDNSError",
+    )
+    assert len(unreachable) == 1
+    assert "cannot reach Home Assistant" in unreachable[0]
+    # a refused token is not reported as an unreachable Home Assistant
+    refused = _hints(
+        "ERROR - web_server - Unable to obtain configuration from Home Assistant at: http://x",
+        "ERROR - web_server - Error details: ClientResponseError, HTTP 401",
+    )
+    assert len(refused) == 1
+    assert "token" in refused[0]
+    history = _hints("WARNING - web_server - Skipped 2 of 2 days due to missing history data")
+    assert len(history) == 1
+    assert "history" in history[0]
+    gaps = _hints(
+        "WARNING - x - 5 of 9 recorded states of sensor.a are not numbers; read as missing values"
+    )
+    assert "gaps" in gaps[0]
+    number = _hints(
+        "ERROR - x - None of the recorded states of sensor.a in the requested days is a number"
+    )
+    assert len(number) == 1
+    assert "plain number" in number[0]
+    assert "Solcast" in _hints("ERROR - x - Solcast error: Issue with request, check API key")[0]
+    assert (
+        "weather forecast"
+        in _hints("ERROR - x - Failed to fetch weather forecast from Open-Meteo")[0]
+    )
+    assert _hints("ERROR - x - something nobody has seen before") == []
+
+
+def test_the_reply_of_a_failed_run_is_read_as_log_lines():
+    assert _run('w.logLines(\'["a", "b", 3]\')') == ["a", "b"]
+    assert _run("w.logLines('plain\\ntext')") == ["plain", "text"]
+
+
+def test_the_device_step_explains_the_switching_automation():
+    details = _run("w.STEPS.find(s => s.id === 'device').details")
+    assert "sensor.p_deferrable0" in details["example"]
+    assert "automation" in details["summary"]
+    assert (
+        _run("w.STEPS.find(s => s.id === 'device').details.visible({starter_load: false})") is False
+    )
+
+
+def test_battery_limits_are_validated():
+    problems = _run(
+        "w.validateStep(w.STEPS.find(s => s.id === 'battery'),"
+        " {...w.initialAnswers(config), battery_minimum_state_of_charge: 95})"
+    )
+    assert problems == ["The lowest battery level must be below the highest one."]
+
+
+def test_empty_sensor_name_and_non_numbers_are_refused():
+    sensor = _run(
+        "w.validateStep(w.STEPS.find(s => s.id === 'consumption'),"
+        " {...w.initialAnswers(config), sensor_power_load_no_var_loads: '  '})"
+    )
+    assert sensor == [
+        "Home power sensor (without the loads EMHASS controls): this cannot be empty."
+    ]
+    capacity = _run(
+        "w.validateStep(w.STEPS.find(s => s.id === 'battery'),"
+        " {...w.initialAnswers(config), battery_nominal_energy_capacity: NaN})"
+    )
+    assert capacity == ["Capacity: enter a number."]
+
+
+def test_setup_page_is_served():
+    async def fetch():
+        response = await web_server.app.test_client().get("/setup")
+        return response.status_code, await response.get_data(as_text=True)
+
+    status, html = asyncio.run(fetch())
+    assert status == 200
+    assert 'id="wizard-step"' in html
+    assert "static/setup.js" in html

@@ -211,7 +211,12 @@ class TestBearerToken(AuthTestBase):
         self.assertEqual(response.status_code, 401)
 
     async def test_browser_page_load_redirects_to_login(self):
-        for path, location in (("/", "login"), ("/index", "login"), ("/configuration", "login")):
+        for path, location in (
+            ("/", "login"),
+            ("/index", "login"),
+            ("/configuration", "login"),
+            ("/setup", "login"),
+        ):
             with self.subTest(path=path):
                 response = await self.client.get(path, headers={"Accept": "text/html"})
                 self.assertEqual(response.status_code, 303)

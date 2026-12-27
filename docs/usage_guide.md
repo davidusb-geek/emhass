@@ -15,6 +15,8 @@ With this web server, you can perform RESTful POST commands on multiple ENDPOINT
 - A POST call to `action/forecast-model-tune` to optimize the machine learning forecaster models hyperparameters using Bayesian optimization (see the [ML Forecaster](mlforecaster) section for more help).
 - A POST call to `action/forecast-calibration` to compare the accuracy of the load forecast methods on your own history and help you pick the best one (see the [Load forecast calibration](forecasts.md) section for more help).
 - A POST call to `action/pv-bias-calibration` to run the side-effect-free PV P10/P50 bias recommendation engine on caller-supplied history (see the [Conservative PV bias](forecasts.md#conservative-pv-bias-p10-blend) section).
+- A POST call to `action/thermal-model-calibration` to validate predicted vs. measured indoor temperatures and auto-tune `heating_rate`, `cooling_constant`, and `thermal_inertia`.
+- A POST call to `action/battery-techno-economic` to run a chained historical battery sizing and techno-economic ROI study across candidate battery packs (see [Battery Sizing & Techno-Economic ROI Analysis](battery_techno_economic.md)).
 
 A `curl` command can then be used to launch an optimization task like this: `curl -H "Authorization: Bearer $EMHASS_API_TOKEN" -i -H 'Content-Type:application/json' -X POST -d '{}' http://localhost:5000/action/dayahead-optim`.
 

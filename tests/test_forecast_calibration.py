@@ -44,12 +44,12 @@ def run(coro):
 
 def test_calibration_capability_red_proof():
     """RED contract proof: on base master the module is absent, so this fails on a
-    behavioural assertion; on this branch the report has all three method rows."""
+    behavioural assertion; on this branch the report has all four method rows."""
     assert fc is not None, "forecast_calibration capability is missing"
     load = build_load(days=80)
     res = run(fc.compute_forecast_calibration(load, FREQ, EMHASS_CONF, logger))
     assert "error" not in res
-    assert set(res["table"]["method"]) == {"naive", "typical", "mlforecaster"}
+    assert set(res["table"]["method"]) == {"naive", "week_mean", "typical", "mlforecaster"}
 
 
 class TestComputeForecastMetrics(unittest.TestCase):
@@ -63,6 +63,7 @@ class TestComputeForecastMetrics(unittest.TestCase):
         m = utils.compute_forecast_metrics(actual, pred)
         self.assertAlmostEqual(m["mae"], mean_absolute_error(actual, pred))
         self.assertAlmostEqual(m["rmse"], float(np.sqrt(mean_squared_error(actual, pred))))
+        self.assertAlmostEqual(m["mbe"], 0.8)
         self.assertAlmostEqual(m["r2"], r2_score(actual, pred))
         self.assertEqual(m["n_samples"], 5)
 
@@ -71,6 +72,7 @@ class TestComputeForecastMetrics(unittest.TestCase):
         m = utils.compute_forecast_metrics(pd.Series([1.0, 2.0]), pd.Series([np.nan, np.nan]))
         self.assertEqual(m["n_samples"], 0)
         self.assertTrue(np.isnan(m["mae"]))
+        self.assertTrue(np.isnan(m["mbe"]))
         # single valid sample -> r2 NaN (variance undefined), mae defined
         m = utils.compute_forecast_metrics(pd.Series([1.0, np.nan]), pd.Series([1.5, 2.0]))
         self.assertEqual(m["n_samples"], 1)
@@ -81,20 +83,34 @@ class TestComputeForecastMetrics(unittest.TestCase):
         self.assertTrue(np.isnan(m["mape"]))
         self.assertEqual(m["n_samples"], 2)
 
+    def test_mbe_keeps_the_sign_of_the_error(self):
+        actual = pd.Series([100.0, 200.0, 300.0, 400.0])
+        # A forecast that is always 50 W too low: MBE = forecast - actual = -50.
+        m = utils.compute_forecast_metrics(actual, actual - 50.0)
+        self.assertAlmostEqual(m["mbe"], -50.0)
+        self.assertAlmostEqual(m["mae"], 50.0)
+        # Errors of both signs cancel out in MBE, not in MAE.
+        m = utils.compute_forecast_metrics(actual, actual + pd.Series([50.0, -50.0, 50.0, -50.0]))
+        self.assertAlmostEqual(m["mbe"], 0.0)
+        self.assertAlmostEqual(m["mae"], 50.0)
+        # Rows without a forecast are left out.
+        m = utils.compute_forecast_metrics(actual, pd.Series([np.nan, 230.0, 330.0, 430.0]))
+        self.assertAlmostEqual(m["mbe"], 30.0)
+
     def test_ml_backtest_uses_shared_helper(self):
         # The ML forecaster's backtest metrics must equal the shared helper on the
         # same arrays (regression-lock the extraction).
         actual = pd.Series([100.0, 110.0, 90.0, 105.0, 95.0, 100.0])
         pred = pd.Series([102.0, 108.0, 92.0, 104.0, 96.0, 99.0])
         expected = utils.compute_forecast_metrics(actual, pred)
-        for k in ("mae", "rmse", "r2", "mape", "n_samples"):
+        for k in ("mae", "rmse", "mbe", "r2", "mape", "n_samples"):
             self.assertIn(k, expected)
 
 
 @unittest.skipIf(fc is None, "forecast_calibration module not present (base branch)")
 class TestForecastCalibration(unittest.TestCase):
     def test_report_has_all_methods_and_val_metrics(self):
-        """RED contract: report has naive+typical+mlforecaster rows with a val MAE."""
+        """RED contract: report has naive+week_mean+typical+mlforecaster rows with a val MAE."""
         load = build_load(days=80)
         res = run(
             fc.compute_forecast_calibration(
@@ -103,16 +119,44 @@ class TestForecastCalibration(unittest.TestCase):
         )
         self.assertNotIn("error", res)
         table = res["table"]
-        self.assertEqual(set(table["method"]), {"naive", "typical", "mlforecaster"})
-        for method in ("naive", "typical", "mlforecaster"):
+        self.assertEqual(set(table["method"]), {"naive", "week_mean", "typical", "mlforecaster"})
+        for method in ("naive", "week_mean", "typical", "mlforecaster"):
             val_mae = table.loc[table["method"] == method, "val_mae"].iloc[0]
             self.assertNotEqual(val_mae, "N/A", f"{method} produced no val MAE")
+
+    def test_mlforecaster_gets_the_window_its_daily_lags_need(self):
+        """With the daily lags the model needs 7 days of history to start a forecast."""
+        load = build_load(days=80)
+        train_load = load.iloc[: 50 * STEPS_PER_DAY]
+        predict_day = run(
+            fc._build_ml_predict_day(
+                train_load, FREQ, "load", "LinearRegression", EMHASS_CONF, logger
+            )
+        )
+        target = load.index[60 * STEPS_PER_DAY : 61 * STEPS_PER_DAY]
+        pred = predict_day(load.iloc[: 60 * STEPS_PER_DAY], target)
+        self.assertFalse(pred.isna().any())
+        self.assertLess((pred - load.loc[target]).abs().mean(), 100)
+        # Less history than the window: no forecast, as before with less than one day
+        short = predict_day(load.iloc[57 * STEPS_PER_DAY : 60 * STEPS_PER_DAY], target)
+        self.assertTrue(short.isna().all())
+        # The limit is the window of the model: 7 days
+        window_size = 7 * STEPS_PER_DAY
+        exact = predict_day(
+            load.iloc[60 * STEPS_PER_DAY - window_size : 60 * STEPS_PER_DAY], target
+        )
+        self.assertFalse(exact.isna().any())
+        one_less = predict_day(
+            load.iloc[60 * STEPS_PER_DAY - window_size + 1 : 60 * STEPS_PER_DAY], target
+        )
+        self.assertTrue(one_less.isna().all())
 
     def test_train_column_na_for_naive_and_typical(self):
         load = build_load(days=80)
         res = run(fc.compute_forecast_calibration(load, FREQ, EMHASS_CONF, logger))
         table = res["table"].set_index("method")
         self.assertEqual(table.loc["naive", "train_mae"], "N/A")
+        self.assertEqual(table.loc["week_mean", "train_mae"], "N/A")
         self.assertEqual(table.loc["typical", "train_mae"], "N/A")
         # mlforecaster has an in-sample train metric
         self.assertNotEqual(table.loc["mlforecaster", "train_mae"], "N/A")
@@ -133,7 +177,11 @@ class TestForecastCalibration(unittest.TestCase):
         day_list = sorted({ts.normalize() for ts in load.index})
         target_day = day_list[-1]
         day_mask = load.index.normalize() == pd.Timestamp(target_day)
-        for predict_day in (fc._naive_predict_day, fc._typical_predict_day):
+        for predict_day in (
+            fc._naive_predict_day,
+            fc._week_mean_predict_day,
+            fc._typical_predict_day,
+        ):
             p1 = fc._walk_forward(load, predict_day, [target_day])["pred"]
             spiked = load.copy()
             spiked.loc[day_mask] = spiked.loc[day_mask] * 5 + 10000
@@ -154,6 +202,46 @@ class TestForecastCalibration(unittest.TestCase):
         expected = history_before.iloc[-len(target_dates) :].to_numpy()
         got = fc._naive_predict_day(history_before, target_dates).to_numpy()
         np.testing.assert_allclose(got, expected)
+
+    def test_week_mean_is_the_mean_of_the_seven_days_before(self):
+        """week_mean walk-forward on a full day == the mean of the seven days before it."""
+        load = build_load(days=80)
+        day_list = sorted({ts.normalize() for ts in load.index})
+        target_dates = load.index[load.index.normalize() == pd.Timestamp(day_list[-1])]
+        history_before = load.loc[load.index < target_dates[0]]
+        expected = history_before.iloc[-7 * STEPS_PER_DAY :].to_numpy().reshape(7, -1).mean(axis=0)
+        got = fc._week_mean_predict_day(history_before, target_dates).to_numpy()
+        np.testing.assert_allclose(got, expected)
+
+    def test_week_mean_does_not_look_further_back_than_production(self):
+        """Production retrieves 8 days: a gap in them is not completed with older days."""
+        load = build_load(days=80)
+        day_list = sorted({ts.normalize() for ts in load.index})
+        target_dates = load.index[load.index.normalize() == pd.Timestamp(day_list[-1])]
+        history_before = load.loc[load.index < target_dates[0]]
+        # The first time of day is missing on the three days before the target.
+        gap = [target_dates[0] - pd.Timedelta(days=k) for k in (1, 2, 3)]
+        history_before = history_before.drop(gap)
+        in_window = [target_dates[0] - pd.Timedelta(days=k) for k in (4, 5, 6, 7, 8)]
+        got = fc._week_mean_predict_day(history_before, target_dates)
+        self.assertAlmostEqual(got.iloc[0], history_before.loc[in_window].mean())
+        # The other times of day are not affected: the mean of the seven days before.
+        expected = load.loc[load.index < target_dates[0]].iloc[-7 * STEPS_PER_DAY :]
+        np.testing.assert_allclose(
+            got.iloc[1:].to_numpy(), expected.to_numpy().reshape(7, -1).mean(axis=0)[1:]
+        )
+
+    def test_week_mean_beats_naive_on_a_noisy_daily_load(self):
+        """Averaging seven days removes most of the day-to-day noise that naive copies."""
+        load = build_load(days=80)
+        res = run(
+            fc.compute_forecast_calibration(
+                load, FREQ, EMHASS_CONF, logger, methods=["naive", "week_mean"]
+            )
+        )
+        table = res["table"].set_index("method")
+        self.assertLess(table.loc["week_mean", "val_mae"], table.loc["naive", "val_mae"])
+        self.assertGreater(table.loc["week_mean", "val_skill"], 0.0)
 
     def test_insufficient_history_returns_error(self):
         load = build_load(days=20)  # below CALIBRATION_MIN_DAYS
@@ -190,16 +278,24 @@ class TestForecastCalibration(unittest.TestCase):
         """A method with no coverage in a split -> every cell for that split is N/A."""
         metrics_rows = {
             "typical": {
-                "test": {"mae": 5.0, "rmse": 6.0, "r2": 0.9, "mape": 3.0, "n_samples": 10},
+                "test": {
+                    "mae": 5.0,
+                    "rmse": 6.0,
+                    "mbe": -2.0,
+                    "r2": 0.9,
+                    "mape": 3.0,
+                    "n_samples": 10,
+                },
                 "val": None,  # no coverage in val
             },
         }
         skills = {"typical": {"test": 0.4, "val": None}}
         table = fc._build_table(metrics_rows, skills, ["typical"]).set_index("method")
-        for col in ("val_mae", "val_rmse", "val_r2", "val_mape", "val_skill", "val_n"):
+        for col in ("val_mae", "val_rmse", "val_mbe", "val_r2", "val_mape", "val_skill", "val_n"):
             self.assertEqual(table.loc["typical", col], "N/A")
         # the covered split still has real numbers
         self.assertEqual(table.loc["typical", "test_mae"], 5.0)
+        self.assertEqual(table.loc["typical", "test_mbe"], -2.0)
 
     def test_plot_frame_shape(self):
         load = build_load(days=80)

@@ -22,6 +22,7 @@ that fits your needs.
 | Hybrid heating: heat pump + gas boiler, DHW tank + buffer feeding the house | [Hybrid heating walkthrough](hybrid_heating_walkthrough.md) |
 | EV charging as a deferrable load | [EV as deferrable](ev.md) |
 | Two EMHASS in one home (federated), or limits behind the meter | [Coordinated walkthrough](coordinated_home.md) |
+| Size a home battery & evaluate 10–15 year ROI on 1 year of real history | [Battery sizing & ROI](../battery_techno_economic.md) |
 
 ## Reference
 

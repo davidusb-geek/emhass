@@ -696,6 +696,30 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("cost_fun_selfcons", self.opt_res_dayahead.columns)
 
+    def test_costfun_selfconsumption_reports_the_net_energy_cost(self):
+        """``cost_fun_selfcons`` is the net energy cost of the grid flows, without the
+        big-M factor.
+
+        It used to be computed from the ``SC`` variable, which the big-M objective does
+        not contain, so the solver could leave it at any feasible value. The objective
+        prices the grid flows also with ``set_total_pv_sell``, and so does the column."""
+        self.optim_conf.update({"set_use_battery": False, "number_of_deferrable_loads": 0})
+        pv = np.array([3000.0, 3000.0, 0.0, 0.0])
+        load = np.full(4, 1000.0)
+        load_cost = np.full(4, 0.2)
+        prod_price = np.full(4, 0.05)
+        # 30 min steps: 2 kW exported at 0.05/kWh, then 1 kW imported at 0.2/kWh.
+        expected = [0.05, 0.05, -0.1, -0.1]
+        for total_pv_sell in (False, True):
+            with self.subTest(set_total_pv_sell=total_pv_sell):
+                self.optim_conf["set_total_pv_sell"] = total_pv_sell
+                self.opt = self.create_optimization(costfun="self-consumption")
+                res = self.opt.perform_optimization(
+                    self.df_input_data_dayahead.iloc[:4].copy(), pv, load, load_cost, prod_price
+                )
+                self.assertEqual(self.opt.optim_status, "Optimal")
+                np.testing.assert_allclose(res["cost_fun_selfcons"], expected, atol=1e-6)
+
     # Check formatting of output from dayahead optimization in cost
     def test_perform_dayahead_forecast_optim_costfun_cost(self):
         costfun = "cost"
@@ -5554,6 +5578,96 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         on = np.round(self.opt.vars["p_def_bin2"][0].value)
         self.assertTrue(np.all(starts <= on), f"starts {starts} while on/off is {on}")
         self.assertEqual(int(starts.sum()), 1)
+
+    def _sequence_startup_charge(self, sequence, prices, *, min_power=0, state=None, completed=0):
+        """Solve one sequence load without and with a startup penalty of 0.5.
+
+        Returns the power with the penalty, and how much the penalty lowers the
+        objective. Both runs must be solved to status "Optimal"."""
+        n = len(prices)
+        zeros = np.zeros(n)
+        self.optim_conf.update(
+            {
+                "set_use_battery": False,
+                "number_of_deferrable_loads": 1,
+                "nominal_power_of_deferrable_loads": [sequence],
+                "minimum_power_of_deferrable_loads": [min_power],
+                "def_current_state": [bool(state)],
+                "def_current_operating_timesteps": [completed],
+            }
+        )
+        objectives = []
+        for penalty in (0.0, 0.5):
+            self.optim_conf["set_deferrable_startup_penalty"] = [penalty]
+            opt = self.create_optimization()
+            res = opt.perform_optimization(
+                self.df_input_data_dayahead.iloc[:n].copy(),
+                zeros,
+                zeros,
+                np.array(prices),
+                zeros,
+                min_power_of_deferrable_loads=[min_power],
+            )
+            self.assertEqual(opt.optim_status, "Optimal")
+            objectives.append(opt.prob.value)
+        return res["P_deferrable0"].to_numpy(), objectives[0] - objectives[1]
+
+    def test_startup_penalty_moves_sequence_load(self):
+        """The penalty is charged on the peak power, at the price where the sequence
+        begins. Before, the list-valued nominal power raised a TypeError."""
+        power, charge = self._sequence_startup_charge(
+            [500, 1500, 500], [0.5, 0.1, 0.1, 0.6, 0.6, 0.6]
+        )
+        # Energy alone costs 0.225 from step 0 and 0.25 from step 1. The penalty adds
+        # 0.5 * 1.5 kW * 0.5 h * price: 0.1875 at step 0 but 0.0375 at step 1.
+        np.testing.assert_allclose(power, [0, 500, 1500, 500, 0, 0], atol=1e-3)
+        self.assertAlmostEqual(charge, 0.25 + 0.0375 - 0.225, places=5)
+
+    def test_startup_penalty_on_sequence_load_uses_price_at_its_start(self):
+        """The on/off state may be on at 0 W before the sequence begins. That must not
+        book the start at a cheaper earlier step."""
+        self.optim_conf["start_timesteps_of_each_deferrable_load"] = [3]
+        self.optim_conf["end_timesteps_of_each_deferrable_load"] = [6]
+        power, charge = self._sequence_startup_charge(
+            [500, 1500, 500], [0.01, 0.5, 0.5, 0.5, 0.5, 0.5]
+        )
+        np.testing.assert_allclose(power, [0, 0, 0, 500, 1500, 500], atol=1e-3)
+        self.assertAlmostEqual(charge, 0.5 * 1.5 * 0.5 * 0.5, places=5)
+
+    def test_startup_penalty_on_sequence_load_with_zero_power_steps(self):
+        """Steps at 0 W are off when the load has a minimum power. The model must stay
+        feasible, and the sequence still counts as one start."""
+        one_start = 0.5 * 0.5 * 0.5 * 0.2
+        for sequence, n, expected in (
+            ([0, 500], 2, [0, 500]),
+            ([500, 0, 500], 3, [500, 0, 500]),
+        ):
+            with self.subTest(sequence=sequence):
+                power, charge = self._sequence_startup_charge(sequence, [0.2] * n, min_power=100)
+                np.testing.assert_allclose(power, expected, atol=1e-3)
+                self.assertAlmostEqual(charge, one_start, places=5)
+        with self.subTest("free placement"):
+            power, charge = self._sequence_startup_charge([0, 500], [0.2] * 4, min_power=100)
+            self.assertAlmostEqual(power.sum(), 500.0, places=3)
+            self.assertAlmostEqual(charge, one_start, places=5)
+
+    def test_startup_penalty_on_sequence_load_without_a_start(self):
+        """A sequence that is running or already complete has no start to charge."""
+        with self.subTest("running"):
+            power, charge = self._sequence_startup_charge(
+                [0, 500], [0.2] * 2, min_power=100, state=True
+            )
+            np.testing.assert_allclose(power, [0, 500], atol=1e-3)
+            self.assertAlmostEqual(charge, 0.0, places=6)
+        with self.subTest("complete"):
+            power, charge = self._sequence_startup_charge([500, 1500, 500], [0.2] * 6, completed=3)
+            np.testing.assert_allclose(power, np.zeros(6), atol=1e-3)
+            self.assertAlmostEqual(charge, 0.0, places=6)
+
+    def test_startup_penalty_on_sequence_load_at_negative_prices(self):
+        """A negative price counts as zero, so a start is never rewarded."""
+        _, charge = self._sequence_startup_charge([500, 1500, 500], [-0.2] * 6)
+        self.assertAlmostEqual(charge, 0.0, places=6)
 
     def test_running_single_const_pinned_from_start(self):
         """A running single-constant load is pinned ON from t=0 regardless of cost."""
@@ -17863,6 +17977,84 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(res["P_deferrable0"].sum(), 0.0)
         self.assertGreaterEqual(res["predicted_temp_heater0"].iloc[-1], 39.0)
 
+    def _fixed_supply_house(self, supply):
+        """A heat_topology heat pump with a fixed supply (a number or a per-step
+        profile) heating a house zone at 0 C outside, peak/off-peak tariff.
+        Returns (optimization, result, off-peak mask)."""
+        from emhass import utils
+
+        topo = {
+            "sources": [
+                {
+                    "id": "hp",
+                    "type": "heatpump",
+                    "nominal_power": 2500,
+                    "treat_as_semi_cont": False,
+                    "carnot_efficiency": 0.45,
+                    "supply_temperature": supply,
+                }
+            ],
+            "storage": [
+                {
+                    "id": "house",
+                    "thermal_mass": 8.0,
+                    "loss_coefficient": 0.18,
+                    "start_temperature": 20.0,
+                    "min_temperature": [19.0] * 48,
+                    "max_temperature": [22.0] * 48,
+                    "desired_temperature": 20.0,
+                    "penalty_factor": 5,
+                }
+            ],
+            "flows": [{"from": "hp", "to": "house"}],
+        }
+        for key, val in utils.compile_heat_topology(topo).items():
+            self.optim_conf[key] = val
+        self.df_input_data_dayahead = self.prepare_forecast_data()
+        self.df_input_data_dayahead["outdoor_temperature_forecast"] = [0.0] * 48
+        hours = np.arange(48) / 2.0
+        off_peak = (hours >= 22) | (hours < 6)
+        opt = self.create_optimization()
+        res = opt.perform_optimization(
+            self.df_input_data_dayahead,
+            self.p_pv_forecast.values.ravel(),
+            self.p_load_forecast.values.ravel(),
+            np.where(off_peak, 0.22, 0.31),
+            np.full(48, 0.046),
+        )
+        return opt, res, off_peak
+
+    def test_topology_fixed_supply_profile_is_priced_per_step(self):
+        """#1503: a per-step supply_temperature on a heat_topology heat pump is priced
+        at each step's COP. The same value at every step plans like the number, and a
+        hotter flow during the off-peak hours makes those hours dearer in heat, so
+        more electricity is bought there for the same comfort."""
+        opt, res_scalar, off_peak = self._fixed_supply_house(30.0)
+        self.assertEqual(opt.optim_status, "Optimal")
+        _, res_flat, _ = self._fixed_supply_house([30.0] * 48)
+        np.testing.assert_allclose(
+            res_flat["P_deferrable0"].to_numpy(dtype=float),
+            res_scalar["P_deferrable0"].to_numpy(dtype=float),
+            atol=1e-3,
+        )
+        profile = np.where(off_peak, 36.0, 30.0)
+        opt, res_profile, _ = self._fixed_supply_house(list(profile))
+        self.assertEqual(opt.optim_status, "Optimal")
+        elec_scalar = res_scalar["P_deferrable0"].to_numpy(dtype=float)[off_peak].sum()
+        elec_profile = res_profile["P_deferrable0"].to_numpy(dtype=float)[off_peak].sum()
+        self.assertGreater(elec_profile, elec_scalar * 1.05)
+        # Each step's own COP (Carnot, 0 C outside) drives that step's temperature change.
+        cops = 0.45 * (profile + 273.15) / profile
+        power_kw = res_profile["P_deferrable0"].to_numpy(dtype=float) / 1000
+        temps = res_profile["predicted_temp_heater0"].to_numpy(dtype=float)
+        expected_change = 0.5 * (cops * power_kw - 0.18 * temps)[:-1] / 8.0
+        # Published temperatures are rounded to 0.01 C.
+        np.testing.assert_allclose(np.diff(temps), expected_change, atol=0.0101)
+
+    def test_topology_fixed_supply_profile_shorter_than_horizon_is_refused(self):
+        with self.assertRaises(ValueError):
+            self._fixed_supply_house([30.0] * 10)
+
     def _buffer_feeds_house(self, cop_solver, load_w=500.0):
         """A heating-curve heat pump charges a small buffer that feeds a house
         zone through a gradient-limited transfer; the house starts below its
@@ -19953,6 +20145,78 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         power = result["P_deferrable0"].to_numpy(dtype=float)
         expected = 0.05 * (abs(power[0] - 1000.0) + np.abs(np.diff(power)).sum()) / 1000.0
         self.assertAlmostEqual(result["deferrable_power_change_cost"].sum(), expected, places=6)
+
+    def test_deferrable_power_change_penalty_smooths_thermal_config(self):
+        """Smooth room heating while respecting comfort, dwell times and price signals (#1497)."""
+        # Heat loss favours heating late even at a flat price. The higher floor at
+        # step 5 can also be met by running more steadily over the first five steps.
+        room = {
+            "sense": "heat",
+            "start_temperature": 20.0,
+            "heating_rate": 2.0,
+            "cooling_constant": 0.1,
+            "min_temperatures": [19.0] * 5 + [21.0, 19.0, 19.0],
+            "max_temperatures": [23.0] * 8,
+        }
+        overrides = {
+            "def_load_config": [{"thermal_config": room}],
+            "operating_hours_of_each_deferrable_load": [0.0],
+            "minimum_power_of_deferrable_loads": [600.0],
+            "def_minimum_on_time": [2],
+            "def_minimum_off_time": [2],
+            "def_current_off_timesteps": [2],
+            "lp_solver_mip_rel_gap": 0.0,
+        }
+        flat = [0.2] * 8
+        weight = 0.05
+
+        def solve(weights, prices):
+            opt, result = self._run_power_change_scenario(
+                weights, prices, n=len(prices), load_overrides=overrides
+            )
+            self.assertEqual(opt.optim_status, "Optimal")
+            temp = result["predicted_temp_heater0"].to_numpy(dtype=float)
+            self.assertTrue(np.all(temp >= room["min_temperatures"]))
+            self.assertTrue(np.all(temp <= room["max_temperatures"]))
+            power = result["P_deferrable0"].to_numpy(dtype=float)
+            running = power > 1e-3
+            self.assertGreaterEqual(self._min_run_length(running), 2)
+            self.assertGreaterEqual(self._min_run_length(~running), 2)
+            self.assertGreaterEqual(power[running].min(), 600.0 - 1e-3)
+            variation = np.abs(np.diff(power)).sum() / 1000.0
+            if weights and weights[0] > 0:
+                self.assertAlmostEqual(
+                    result["deferrable_power_change_cost0"].sum(), weights[0] * variation, places=6
+                )
+            else:
+                self.assertNotIn("deferrable_power_change_cost", result.columns)
+            return power, variation
+
+        absent, _ = solve(None, flat)
+        baseline, baseline_variation = solve([0.0], flat)
+        np.testing.assert_allclose(absent, baseline, atol=1e-6)
+        smooth, smooth_variation = solve([weight], flat)
+        self.assertLess(smooth_variation, baseline_variation - 1e-3)
+        cheap, _ = solve([weight], [0.05] * 3 + [1.0] * 5)
+        self.assertGreater(cheap[:3].sum(), smooth[:3].sum() + 1.0)
+
+    def test_deferrable_power_change_penalty_keeps_thermal_exclusions(self):
+        """Only standalone modulating electric rooms gain eligibility."""
+        with mock.patch.dict(
+            self.opt.optim_conf,
+            {
+                "number_of_deferrable_loads": 6,
+                "deferrable_power_change_cost": [0.1] * 6,
+                "nominal_power_of_deferrable_loads": [3000.0] * 6,
+                "treat_deferrable_load_as_semi_cont": [True] + [False] * 5,
+                "set_deferrable_load_single_constant": [False, True] + [False] * 4,
+                "is_electric_load": [True, True, False] + [True] * 3,
+                "def_load_config": [{"thermal_config": {}}] * 3
+                + [{"thermal_battery": {}}, {"thermal_source": {}}, {}],
+                "shared_thermal_tanks": [{"load_ids": [5]}],
+            },
+        ):
+            self.assertEqual(self.opt._normalize_def_power_change_weights(), (0.0,) * 6)
 
     def test_deferrable_power_change_penalty_excludes_unsupported_loads(self):
         """Semi-continuous loads retain their existing objective even with a weight configured."""

@@ -76,6 +76,8 @@
   "publish_deferrable_load_states": false,
   "delta_forecast_daily": 1,
   "load_cost_forecast_method": "hp_hc_periods",
+  "load_cost_forecast_sensor": "",
+  "load_cost_forecast_sensor_attributes": ["raw_today", "raw_tomorrow"],
   "start_timesteps_of_each_deferrable_load": [0, 0],
   "end_timesteps_of_each_deferrable_load": [0, 0],
   "load_peak_hour_periods": {
@@ -109,6 +111,8 @@
   "load_peak_hours_cost": 0.1907,
   "load_offpeak_hours_cost": 0.1419,
   "production_price_forecast_method": "constant",
+  "production_price_forecast_sensor": "",
+  "production_price_forecast_sensor_attributes": ["raw_today", "raw_tomorrow"],
   "photovoltaic_production_sell_price": 0.1419,
   "maximum_power_from_grid": 9000,
   "maximum_power_to_grid": 9000,
