@@ -9505,20 +9505,21 @@ def _copy_owner_and_mode(path: str, tmp: str) -> None:
         pass
 
 
-async def replace_file(path, content: str | bytes) -> None:
+async def replace_file(path, content: str | bytes, mtime_ns: int | None = None) -> None:
     """Write ``content`` to ``path`` through a temporary file and os.replace, so a
     reader running at the same time sees the old file or the new one, never a
-    partly written one."""
+    partly written one. ``mtime_ns``, when given, is the file's write time, set
+    before the file is put in place."""
     # The private folder of a shared layout (state_files): never through a link
     if state_files.writes_without_following(path):
         data = content if isinstance(content, bytes) else content.encode("utf-8")
-        await asyncio.to_thread(state_files.replace_whole_sync, path, data)
+        await asyncio.to_thread(state_files.replace_whole_sync, path, data, mtime_ns=mtime_ns)
         return
     # Outside the private folder (config.json, say): through the opened folder, never
     # landing in the private folder whatever is swapped meanwhile (state_files)
     if state_files.guards_outside_writes(path):
         data = content if isinstance(content, bytes) else content.encode("utf-8")
-        await asyncio.to_thread(state_files.replace_outside_private, path, data)
+        await asyncio.to_thread(state_files.replace_outside_private, path, data, mtime_ns=mtime_ns)
         return
     # Replace what a symlink points to, not the link itself; never into the private
     # folder from outside it (state_files; on paths where there are no folder descriptors)
@@ -9530,6 +9531,8 @@ async def replace_file(path, content: str | bytes) -> None:
         async with aiofiles.open(tmp, "wb" if isinstance(content, bytes) else "w") as f:
             await f.write(content)
         _copy_owner_and_mode(path, tmp)
+        if mtime_ns is not None:
+            os.utime(tmp, ns=(mtime_ns, mtime_ns))
         # On Windows a file that another handle has open cannot be replaced until it is
         # closed. Readers hold it for milliseconds, so retry briefly there.
         for attempt in range(REPLACE_FILE_RETRIES + 1):

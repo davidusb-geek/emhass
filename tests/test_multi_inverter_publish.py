@@ -361,7 +361,10 @@ def test_n1_full_frame_saves_metadata_with_no_attributes():
         assert "sensor.p_hybrid_inverter" in entities
         assert not [entity for entity in entities if re.search(r"inverter\d+$", entity)]
         for entity in entities:
-            assert "attributes" not in metadata[entity], entity
+            if entity == "sensor.optim_status":
+                assert list(metadata[entity]["attributes"]) == ["generated_at"], entity
+            else:
+                assert "attributes" not in metadata[entity], entity
 
 
 def test_n1_full_frame_posts_exactly_todays_entities_with_no_attributes():
@@ -396,7 +399,10 @@ def test_n1_full_frame_posts_exactly_todays_entities_with_no_attributes():
         ]
     )
     for entity, post in posts.items():
-        assert "extra_attributes" not in post["kwargs"], entity
+        if entity == "sensor.optim_status":
+            assert list(post["kwargs"]["extra_attributes"]) == ["generated_at"], entity
+        else:
+            assert "extra_attributes" not in post["kwargs"], entity
     assert not [c for c in frame.columns if re.search(r"_\d$", c)]
 
 

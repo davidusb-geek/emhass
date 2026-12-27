@@ -2931,12 +2931,12 @@ CONTROL = [
     "sensor.p_deferrable0",
     "sensor.p_deferrable1",
 ]
-STATUS_AND_COSTS = [
-    "sensor.optim_status",
+COSTS = [
     "sensor.total_cost_fun_value",
     "sensor.unit_load_cost",
     "sensor.unit_prod_price",
 ]
+OPTIM_STATUS = ["sensor.optim_status"]
 FORECASTS = ["sensor.p_load_forecast", "sensor.p_pv_forecast"]
 
 
@@ -3034,7 +3034,7 @@ class TestHistoryRequestsAndPublishOrder(unittest.IsolatedAsyncioTestCase):
                 )
             finally:
                 await rh.close()
-        self.assertEqual(ha.posted(), CONTROL + STATUS_AND_COSTS + FORECASTS)
+        self.assertEqual(ha.posted(), CONTROL + COSTS + FORECASTS + OPTIM_STATUS)
         self.assertEqual(res.attrs["entities_not_posted"], 0)
         # The summary's columns, in the order of the groups
         self.assertEqual(
@@ -3076,9 +3076,9 @@ class TestHistoryRequestsAndPublishOrder(unittest.IsolatedAsyncioTestCase):
         # In the publish order, whatever fitted (all the control entities on an idle
         # machine), and never a forecast
         self.assertGreater(len(posted), 0)
-        self.assertEqual(posted, (CONTROL + STATUS_AND_COSTS)[: len(posted)])
-        not_posted = len(CONTROL + STATUS_AND_COSTS + FORECASTS) - len(posted)
-        self.assertGreaterEqual(not_posted, len(FORECASTS))
+        self.assertEqual(posted, (CONTROL + COSTS)[: len(posted)])
+        not_posted = len(CONTROL + COSTS + FORECASTS + OPTIM_STATUS) - len(posted)
+        self.assertGreaterEqual(not_posted, len(FORECASTS + OPTIM_STATUS))
         # One more when the last post that reached the server was cut at the deadline
         self.assertIn(res.attrs["entities_not_posted"], (not_posted, not_posted + 1))
         not_posted = res.attrs["entities_not_posted"]
@@ -3248,7 +3248,7 @@ class TestHistoryRequestsAndPublishOrder(unittest.IsolatedAsyncioTestCase):
                     await rh.close()
         posted = ha.posted()
         self.assertEqual(set(posted[: len(CONTROL)]), set(CONTROL))
-        self.assertEqual(set(posted[len(CONTROL) :]), set(STATUS_AND_COSTS + FORECASTS))
+        self.assertEqual(set(posted[len(CONTROL) :]), set(COSTS + FORECASTS + OPTIM_STATUS))
         # The returned frame keeps the folder's order
         self.assertEqual(list(res.columns), [name.replace(".json", "") for name in folder])
         self.assertNotEqual(list(res.columns), posted)
@@ -3323,7 +3323,7 @@ class TestHistoryRequestsAndPublishOrder(unittest.IsolatedAsyncioTestCase):
                         )
                 finally:
                     await rh.close()
-        total = len(CONTROL + STATUS_AND_COSTS + FORECASTS)
+        total = len(CONTROL + COSTS + FORECASTS + OPTIM_STATUS)
         # Each stopped at its own 1.4 s: neither posted everything (the counts, not the
         # elapsed time, which a loaded machine stretches)
         self.assertGreater(res.attrs["entities_not_posted"], 0)
@@ -3513,9 +3513,12 @@ FULL_CONTROL = [
     ("sensor.heating_demand0", 5),
 ]
 FULL_RANK = dict(
-    FULL_CONTROL + [(name, 6) for name in STATUS_AND_COSTS] + [(name, 7) for name in FORECASTS]
+    FULL_CONTROL
+    + [(name, 6) for name in COSTS]
+    + [(name, 7) for name in FORECASTS]
+    + [(name, 8) for name in OPTIM_STATUS]
 )
-FULL_ORDER = [name for name, _ in FULL_CONTROL] + STATUS_AND_COSTS + FORECASTS
+FULL_ORDER = [name for name, _ in FULL_CONTROL] + COSTS + FORECASTS + OPTIM_STATUS
 BATTERY_AND_GRID = {"sensor.p_batt_forecast", "sensor.soc_batt_forecast", "sensor.p_grid_forecast"}
 
 
@@ -3615,7 +3618,7 @@ class TestSetpointsAndPublishOrder(unittest.IsolatedAsyncioTestCase):
             ("P_deferrable0", "categorical"): 4,
             ("predicted_temp_heater0", "temperature"): 5,
             ("heating_demand_heater1", "energy"): 5,
-            ("optim_status", "optim_status"): 6,
+            ("optim_status", "optim_status"): 8,
             ("cost_fun_profit", "cost_fun"): 6,
             ("unit_load_cost", "unit_load_cost"): 6,
             ("unit_prod_price", "unit_prod_price"): 6,
@@ -3828,7 +3831,7 @@ class TestSetpointsAndPublishOrder(unittest.IsolatedAsyncioTestCase):
 
 def test_per_inverter_setpoints_go_with_the_control_entities():
     """Above one inverter the curtailment and hybrid inverter sensors, site totals and per
-    inverter, are posted after the grid and before status and costs; the PV forecasts per
+    inverter, are posted after the grid and before costs; the PV forecasts per
     inverter (and spill) with the forecasts. The summary keeps its column order."""
     from tests.test_multi_inverter_publish import THREE, THREE_COLUMNS, _run_publish
 
@@ -3842,7 +3845,6 @@ def test_per_inverter_setpoints_go_with_the_control_entities():
         "sensor.p_hybrid_inverter_inverter1",
         "sensor.p_pv_curtailment_inverter2",
         "sensor.p_hybrid_inverter_inverter2",
-        "sensor.optim_status",
         "sensor.total_cost_fun_value",
         "sensor.unit_load_cost",
         "sensor.unit_prod_price",
@@ -3851,6 +3853,7 @@ def test_per_inverter_setpoints_go_with_the_control_entities():
         "sensor.p_pv_forecast_inverter1",
         "sensor.p_pv_spill_inverter1",
         "sensor.p_pv_forecast_inverter2",
+        "sensor.optim_status",
     ]
     assert list(frame.columns) == [
         "P_Load",

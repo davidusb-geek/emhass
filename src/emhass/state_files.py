@@ -611,12 +611,15 @@ def input_file_exists(emhass_conf: dict, path) -> bool:
 SHARED_MODE = 0o666
 
 
-def replace_whole_sync(path, content: bytes, mode: int = 0o600, before_replace=None) -> None:
+def replace_whole_sync(
+    path, content: bytes, mode: int = 0o600, before_replace=None, mtime_ns: int | None = None
+) -> None:
     """Write ``content`` to ``path``, replacing it whole: a new temporary file (a random
     name, created exclusively, never through a link), then ``os.replace``, which
     replaces a link in place of the file rather than following it. The temporary file
     is removed when anything fails. ``before_replace`` runs before every replace attempt;
-    raising from it leaves ``path`` as it was."""
+    raising from it leaves ``path`` as it was. ``mtime_ns``, when given, is set as the
+    file's write time."""
     path = pathlib.Path(path)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
     fd = os.open(
@@ -631,6 +634,8 @@ def replace_whole_sync(path, content: bytes, mode: int = 0o600, before_replace=N
                 os.fchmod(fd, mode)  # owner only, whatever the umask or an inherited ACL
         finally:
             os.close(fd)
+        if mtime_ns is not None:
+            os.utime(tmp, ns=(mtime_ns, mtime_ns))
         _replace_retrying(tmp, path, before_replace)
     except BaseException:
         try:
@@ -697,7 +702,11 @@ def _keep_owner_and_mode(dfd: int, name: str, fd: int, keep_owner: bool) -> None
 
 
 def replace_outside_private(
-    path, content: bytes, keep_owner: bool = True, before_replace=None
+    path,
+    content: bytes,
+    keep_owner: bool = True,
+    before_replace=None,
+    mtime_ns: int | None = None,
 ) -> None:
     """Replace the file ``path``, outside every private folder, with ``content``, whole.
 
@@ -709,7 +718,8 @@ def replace_outside_private(
     link) and renamed over the file there, so a folder or link swapped in meanwhile is
     never written through. ``before_replace``, when given, is called after the temporary
     file is written, immediately before the rename; raising from it leaves the file as
-    it was. POSIX with folder descriptors only (guards_outside_writes)."""
+    it was. ``mtime_ns``, when given, is set as the file's write time. POSIX with folder
+    descriptors only (guards_outside_writes)."""
     target = os.path.realpath(str(path))
     check_link_target(path, target)
     folder, name = os.path.split(target)
@@ -733,6 +743,8 @@ def replace_outside_private(
                 while view:
                     view = view[os.write(fd, view) :]
                 _keep_owner_and_mode(dfd, name, fd, keep_owner)
+                if mtime_ns is not None:
+                    os.utime(fd, ns=(mtime_ns, mtime_ns))
             finally:
                 os.close(fd)
             if before_replace is not None:
