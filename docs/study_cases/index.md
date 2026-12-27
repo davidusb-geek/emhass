@@ -21,6 +21,7 @@ that fits your needs.
 | Domestic hot water with a deadline-driven temperature profile | [DHW walkthrough](dhw_walkthrough.md) |
 | Hybrid heating: heat pump + gas boiler, DHW tank + buffer feeding the house | [Hybrid heating walkthrough](hybrid_heating_walkthrough.md) |
 | EV charging as a deferrable load | [EV as deferrable](ev.md) |
+| Size a home battery & evaluate 10–15 year ROI on 1 year of real history | [Battery sizing & ROI](../battery_techno_economic.md) |
 
 ## Reference
 

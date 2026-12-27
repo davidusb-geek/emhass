@@ -2516,6 +2516,29 @@ class TestCommandLineAsyncUtils(unittest.IsolatedAsyncioTestCase):
             )
             self.assertFalse(res, "Should fail when columns are missing")
 
+    async def test_regressor_fit_without_timestamp(self):
+        """The timestamp parameter is optional for a regressor fit."""
+        params = await TestCommandLineAsyncUtils.get_test_params()
+        runtimeparams = {
+            "csv_file": "heating_prediction.csv",
+            "features": ["degreeday", "solar"],
+            "target": "hour",
+            "regression_model": "LassoRegression",
+            "model_type": "heating_hours_degreeday",
+        }
+        input_data_dict = await set_input_data_dict(
+            emhass_conf,
+            "profit",
+            orjson.dumps(params).decode("utf-8"),
+            orjson.dumps(runtimeparams).decode("utf-8"),
+            "regressor-model-fit",
+            logger,
+            get_data_from_file=True,
+        )
+        mlr = await regressor_model_fit(input_data_dict, logger, debug=True)
+        prediction = await mlr.predict([12.79, 4.766])
+        self.assertEqual(prediction.shape, (1,))
+
     async def test_prepare_forecast_and_weather_data(self):
         """
         Test the standalone prepare_forecast_and_weather_data helper method.
