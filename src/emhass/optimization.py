@@ -594,7 +594,7 @@ class Optimization:
             self.num_timesteps = int(self.time_delta / self.freq)
         self.logger.debug(f"CVXPY: Initialization with {self.num_timesteps} time steps.")
 
-        # Structural soft cost for changing an ordinary modulating electric
+        # Structural soft cost for changing a modulating electric
         # load's setpoint. Eligibility is captured before the relaxed rescue
         # can temporarily change load flags, and the weight is structural (it
         # is covered by the generic optim_conf cache hash).
@@ -2420,15 +2420,14 @@ class Optimization:
         for k, weight in enumerate(configured):
             is_sequence = k < len(nominal) and isinstance(nominal[k], list)
             load_config = load_configs[k] if k < len(load_configs) else {}
-            is_thermal = k in shared_members or any(
-                key in (load_config or {})
-                for key in ("thermal_config", "thermal_battery", "thermal_source")
+            is_excluded_thermal = k in shared_members or any(
+                key in (load_config or {}) for key in ("thermal_battery", "thermal_source")
             )
             is_electric = k >= len(electric) or bool(electric[k])
             is_semi_cont = k < len(semi_cont) and bool(semi_cont[k])
             is_single_constant = k < len(single_constant) and bool(single_constant[k])
             if is_electric and not (
-                is_semi_cont or is_single_constant or is_sequence or is_thermal
+                is_semi_cont or is_single_constant or is_sequence or is_excluded_thermal
             ):
                 eligible.append(weight)
             else:
