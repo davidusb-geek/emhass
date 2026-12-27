@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 650" font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d"><title id="t">Two buildings, two EMHASS, one old wire</title><desc id="d">Line diagram. The grid feeds a meter and the main panel in the house, with a 3 kW water heater and the house circuits. An old wire, limited to 5.76 kW, feeds the garage panel, with a 7 kW EV charger and a 1.1 kW heater. The main EMHASS plans the water heater and the EV charger; the garage EMHASS plans the heater. The two exchange prices and plans.</desc>
+<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#141a2c"/><stop offset="1" stop-color="#252a3a"/></linearGradient><clipPath id="c"><rect width="780" height="650" rx="14"/></clipPath></defs><g clip-path="url(#c)"><rect width="780" height="650" fill="url(#sky)"/>
+<circle cx="251" cy="85" r="0.8" fill="#fff" opacity="0.6"/>
+<circle cx="415" cy="130" r="0.8" fill="#fff" opacity="0.25"/>
+<circle cx="78" cy="13" r="1" fill="#fff" opacity="0.6"/>
+<circle cx="542" cy="145" r="1" fill="#fff" opacity="0.4"/>
+<circle cx="229" cy="14" r="1.4" fill="#fff" opacity="0.4"/>
+<circle cx="327" cy="82" r="1.4" fill="#fff" opacity="0.6"/>
+<circle cx="407" cy="137" r="0.8" fill="#fff" opacity="0.25"/>
+<circle cx="263" cy="129" r="1" fill="#fff" opacity="0.25"/>
+<circle cx="17" cy="82" r="1.4" fill="#fff" opacity="0.6"/>
+<circle cx="433" cy="116" r="1.4" fill="#fff" opacity="0.4"/>
+<circle cx="451" cy="123" r="0.8" fill="#fff" opacity="0.25"/>
+<circle cx="322" cy="74" r="0.8" fill="#fff" opacity="0.25"/>
+<circle cx="57" cy="126" r="1.4" fill="#fff" opacity="0.4"/>
+<circle cx="541" cy="144" r="1.4" fill="#fff" opacity="0.4"/>
+<circle cx="727" cy="95" r="0.8" fill="#fff" opacity="0.6"/>
+<circle cx="210" cy="25" r="1" fill="#fff" opacity="0.25"/>
+<circle cx="660" cy="169" r="1" fill="#fff" opacity="0.4"/>
+<circle cx="198" cy="99" r="1" fill="#fff" opacity="0.6"/>
+<circle cx="612" cy="90" r="1.4" fill="#fff" opacity="0.6"/>
+<circle cx="213" cy="90" r="0.8" fill="#fff" opacity="0.25"/>
+<circle cx="735" cy="66" r="1" fill="#fff" opacity="0.6"/>
+<circle cx="640" cy="228" r="0.8" fill="#fff" opacity="0.25"/>
+<circle cx="349" cy="53" r="1" fill="#fff" opacity="0.4"/>
+<circle cx="36" cy="18" r="1" fill="#fff" opacity="0.6"/>
+<circle cx="94" cy="81" r="1.4" fill="#fff" opacity="0.6"/>
+<circle cx="344" cy="12" r="1" fill="#fff" opacity="0.4"/>
+<circle cx="339" cy="47" r="1.4" fill="#fff" opacity="0.4"/>
+<circle cx="206" cy="121" r="1" fill="#fff" opacity="0.25"/>
+<circle cx="266" cy="105" r="1.4" fill="#fff" opacity="0.25"/>
+<circle cx="349" cy="154" r="0.8" fill="#fff" opacity="0.4"/>
+<circle cx="55" cy="124" r="0.8" fill="#fff" opacity="0.4"/>
+<circle cx="595" cy="32" r="1" fill="#fff" opacity="0.25"/>
+<circle cx="444" cy="61" r="0.8" fill="#fff" opacity="0.25"/>
+<circle cx="73" cy="22" r="1.4" fill="#fff" opacity="0.25"/>
+<circle cx="619" cy="181" r="0.8" fill="#fff" opacity="0.6"/>
+<circle cx="51" cy="147" r="1" fill="#fff" opacity="0.6"/>
+<path d="M62 38a22 22 0 1 0 24 32a18 18 0 0 1-24-32z" fill="#f1e3b4"/>
+<rect y="530" width="780" height="120" fill="#17181c"/>
+<polyline points="0,530 780,530" fill="none" stroke="#4a4d57" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
+<path d="M150 530V240H130L290 140L450 240H430V530z" fill="#1b1e25" stroke="#565a66" stroke-width="2" stroke-linejoin="round"/>
+<path d="M535 530V300H518L635 235L752 300H735V530z" fill="#1b1e25" stroke="#565a66" stroke-width="2" stroke-linejoin="round"/>
+<text x="290" y="232" font-size="17" fill="#e6e3dd" font-weight="700" text-anchor="middle">House</text>
+<text x="635" y="287" font-size="17" fill="#e6e3dd" font-weight="700" text-anchor="middle">Garage</text>
+<path d="M390 78H545" stroke="#e6e3dd" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-dasharray="2 7"/>
+<text x="467" y="67" font-size="13.5" fill="#e6e3dd" font-weight="500" text-anchor="middle">prices out</text>
+<text x="467" y="99" font-size="13.5" fill="#e6e3dd" font-weight="500" text-anchor="middle">plans back</text>
+<polyline points="290,102 290,138" fill="none" stroke="#86b6da" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="4 5" opacity=".8"/>
+<polyline points="635,102 635,233" fill="none" stroke="#ecb86a" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="4 5" opacity=".8"/>
+<rect x="192.0" y="54" width="196" height="48" rx="24" fill="#86b6da"/>
+<text x="290" y="75" font-size="15" fill="#15161a" font-weight="700" text-anchor="middle">Main EMHASS</text>
+<text x="290" y="92" font-size="12.5" fill="#15161a" font-weight="500" text-anchor="middle">coordinates the plan</text>
+<rect x="547.0" y="54" width="176" height="48" rx="24" fill="#ecb86a"/>
+<text x="635" y="75" font-size="15" fill="#15161a" font-weight="700" text-anchor="middle">Garage EMHASS</text>
+<text x="635" y="92" font-size="12.5" fill="#15161a" font-weight="500" text-anchor="middle">plans its heater</text>
+<polyline points="45,530 45,232" fill="none" stroke="#7b7466" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" />
+<polyline points="24,250 66,250" fill="none" stroke="#7b7466" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+<polyline points="45,250 45,300 78,300" fill="none" stroke="#c9c5bc" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />
+<circle cx="95" cy="300" r="17" fill="#23262d" stroke="#c9c5bc" stroke-width="2.200"/>
+<text x="95" y="304.5" font-size="11.5" fill="#c9c5bc" font-weight="600" text-anchor="middle">kWh</text>
+<polyline points="112,300 178,300" fill="none" stroke="#c9c5bc" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />
+<text x="95" y="335" font-size="13" fill="#a8a49c" font-weight="400" text-anchor="middle">Meter</text>
+<text x="45" y="222" font-size="14" fill="#a8a49c" font-weight="400" text-anchor="middle">Grid</text>
+<polyline points="178,300 178,506" fill="none" stroke="#e6e3dd" stroke-width="6" stroke-linejoin="round" stroke-linecap="round" />
+<rect x="155" y="293" width="14" height="14" rx="2.5" fill="#23262d" stroke="#c9c5bc" stroke-width="2"/>
+<polyline points="178,300 222,300" fill="none" stroke="#c9c5bc" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />
+<rect x="193" y="293" width="14" height="14" rx="2.5" fill="#23262d" stroke="#c9c5bc" stroke-width="2"/>
+<polyline points="178,362 222,362" fill="none" stroke="#c9c5bc" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />
+<rect x="193" y="355" width="14" height="14" rx="2.5" fill="#23262d" stroke="#c9c5bc" stroke-width="2"/>
+<rect x="222" y="277" width="192" height="46" rx="9" fill="#23262d" stroke="#86b6da" stroke-opacity=".75" stroke-width="1.5"/>
+<g transform="translate(232,288)" fill="none" stroke="#86b6da" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.500c4 5 6.500 8 6.500 11.500a6.500 6.500 0 0 1-13 0c0-3.500 2.500-6.500 6.500-11.500z"/></g>
+<text x="266" y="298" font-size="15" fill="#e6e3dd" font-weight="600" text-anchor="start">Water heater</text>
+<text x="266" y="315" font-size="13" fill="#a8a49c" font-weight="400" text-anchor="start">3 kW</text>
+<rect x="222" y="339" width="192" height="46" rx="9" fill="#23262d" stroke="#8a867d" stroke-opacity=".75" stroke-width="1.5"/>
+<g transform="translate(232,350)" fill="none" stroke="#8a867d" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8.500 17c0-3-3-4-3-8a6.500 6.500 0 0 1 13 0c0 4-3 5-3 8z"/><path d="M9.500 21h5"/></g>
+<text x="266" y="360" font-size="15" fill="#e6e3dd" font-weight="600" text-anchor="start">House circuits</text>
+<text x="266" y="377" font-size="13" fill="#a8a49c" font-weight="400" text-anchor="start">lights, fridge, the rest</text>
+<path d="M178 492H562" stroke="#f08a62" stroke-width="14" opacity=".22" stroke-linecap="round"/>
+<polyline points="178,492 562,492" fill="none" stroke="#f08a62" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round" />
+<rect x="193" y="485" width="14" height="14" rx="2.5" fill="#23262d" stroke="#f08a62" stroke-width="2"/>
+<polyline points="562,322 562,510" fill="none" stroke="#e6e3dd" stroke-width="6" stroke-linejoin="round" stroke-linecap="round" />
+<polyline points="562,328 592,328" fill="none" stroke="#c9c5bc" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />
+<rect x="571" y="321" width="14" height="14" rx="2.5" fill="#23262d" stroke="#c9c5bc" stroke-width="2"/>
+<polyline points="562,383 592,383" fill="none" stroke="#c9c5bc" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />
+<rect x="571" y="376" width="14" height="14" rx="2.5" fill="#23262d" stroke="#c9c5bc" stroke-width="2"/>
+<rect x="592" y="305" width="136" height="46" rx="9" fill="#23262d" stroke="#86b6da" stroke-opacity=".75" stroke-width="1.5"/>
+<g transform="translate(602,316)" fill="none" stroke="#86b6da" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 16v-4l3-1 2.500-5h9l3 5 2.500 1v4z"/><circle cx="7" cy="17" r="2.200" fill="#23262d"/><circle cx="17" cy="17" r="2.200" fill="#23262d"/></g>
+<text x="636" y="326" font-size="15" fill="#e6e3dd" font-weight="600" text-anchor="start">EV charger</text>
+<text x="636" y="343" font-size="13" fill="#a8a49c" font-weight="400" text-anchor="start">7 kW</text>
+<rect x="592" y="360" width="136" height="46" rx="9" fill="#23262d" stroke="#ecb86a" stroke-opacity=".75" stroke-width="1.5"/>
+<g transform="translate(602,371)" fill="none" stroke="#ecb86a" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 20c-3-4 3-6 0-11M12 20c-3-5 3-8 0-14M18 20c-3-4 3-6 0-11"/></g>
+<text x="636" y="381" font-size="15" fill="#e6e3dd" font-weight="600" text-anchor="start">Heater</text>
+<text x="636" y="398" font-size="13" fill="#a8a49c" font-weight="400" text-anchor="start">1.1 kW</text>
+<polyline points="482,500 482,552" fill="none" stroke="#f08a62" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" />
+<text x="400" y="574" font-size="17" fill="#f08a62" font-weight="700" text-anchor="middle">The old garage wire: 5.76 kW at most</text>
+<text x="400" y="595" font-size="14" fill="#e6e3dd" font-weight="400" text-anchor="middle">The EV and the garage heater both want the cheap hours. Together they fill it, never overload it.</text>
+<rect x="225" y="618" width="13" height="13" rx="3" fill="#86b6da"/>
+<text x="245" y="629.5" font-size="13.5" fill="#a8a49c" font-weight="400" text-anchor="start">planned by the main EMHASS</text>
+<rect x="455" y="618" width="13" height="13" rx="3" fill="#ecb86a"/>
+<text x="475" y="629.5" font-size="13.5" fill="#a8a49c" font-weight="400" text-anchor="start">by the garage EMHASS</text>
+</g></svg>

@@ -162,6 +162,13 @@ Manage thermal inertia for water heaters and heat pumps effectively to act as th
 Seamless integration. Retrieve sensor data directly from Home Assistant and publish optimized schedules back.
 :::
 
+:::{grid-item-card} 🏘️ **Several EMHASS, one home**
+:link: study_cases/coordinated_home
+:link-type: doc
+
+Plan the house and a garage with its own EMHASS together, and keep every panel and breaker within its limit.
+:::
+
 :::{grid-item-card} 🐳 **Docker & Add-on**
 :link: installation_methods
 :link-type: doc
