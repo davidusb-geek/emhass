@@ -2670,7 +2670,7 @@ def _prepare_regressor_fit(ctx: SetupContext):
         required_columns.extend(ctx.params["passed_data"]["features"])
     if "target" in ctx.params["passed_data"]:
         required_columns.append(ctx.params["passed_data"]["target"])
-    if ctx.params["passed_data"].get("timestamp") is not None:
+    if "timestamp" in ctx.params["passed_data"]:
         required_columns.append(ctx.params["passed_data"]["timestamp"])
     if not set(required_columns).issubset(df_input_data.columns):
         ctx.logger.error(
