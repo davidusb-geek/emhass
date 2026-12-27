@@ -594,7 +594,7 @@ class Optimization:
             self.num_timesteps = int(self.time_delta / self.freq)
         self.logger.debug(f"CVXPY: Initialization with {self.num_timesteps} time steps.")
 
-        # Structural soft cost for changing an ordinary modulating electric
+        # Structural soft cost for changing a modulating electric
         # load's setpoint. Eligibility is captured before the relaxed rescue
         # can temporarily change load flags, and the weight is structural (it
         # is covered by the generic optim_conf cache hash).
@@ -2420,15 +2420,14 @@ class Optimization:
         for k, weight in enumerate(configured):
             is_sequence = k < len(nominal) and isinstance(nominal[k], list)
             load_config = load_configs[k] if k < len(load_configs) else {}
-            is_thermal = k in shared_members or any(
-                key in (load_config or {})
-                for key in ("thermal_config", "thermal_battery", "thermal_source")
+            is_excluded_thermal = k in shared_members or any(
+                key in (load_config or {}) for key in ("thermal_battery", "thermal_source")
             )
             is_electric = k >= len(electric) or bool(electric[k])
             is_semi_cont = k < len(semi_cont) and bool(semi_cont[k])
             is_single_constant = k < len(single_constant) and bool(single_constant[k])
             if is_electric and not (
-                is_semi_cont or is_single_constant or is_sequence or is_thermal
+                is_semi_cont or is_single_constant or is_sequence or is_excluded_thermal
             ):
                 eligible.append(weight)
             else:
@@ -5846,12 +5845,22 @@ class Optimization:
                 penalty = self.optim_conf["set_deferrable_startup_penalty"][k]
                 if penalty > 0:
                     nominal_power = self.optim_conf["nominal_power_of_deferrable_loads"][k]
+                    starts, start_prices = p_def_start[k], self.param_load_cost_pos
+                    if isinstance(nominal_power, list):
+                        # A sequence starts once, where its chosen placement begins.
+                        # p_def_start follows the on/off state, which may switch on
+                        # earlier or off at 0 W steps, so it cannot price that start.
+                        starts = self._sequence_starts.get(k)
+                        if starts is None:  # already running or complete
+                            continue
+                        nominal_power = max(nominal_power)
+                        start_prices = start_prices[: starts.size]
                     # Vectorized cost calculation for this load's startups. The
                     # price is clipped to non-negative (param_load_cost_pos, as
                     # for battery_first): at a negative price the penalty would
                     # otherwise reward every start and split a run into
                     # one-step pieces.
-                    startup_cost_vector = cp.multiply(p_def_start[k], self.param_load_cost_pos)
+                    startup_cost_vector = cp.multiply(starts, start_prices)
                     total_startup_cost = cp.sum(startup_cost_vector)
 
                     term = -scale * penalty * nominal_power * total_startup_cost
@@ -10145,6 +10154,9 @@ class Optimization:
             "deferrable_load_max_cost", [0.0] * self.optim_conf["number_of_deferrable_loads"]
         )
         self.deferrable_with_max_cost = {}
+        # Placement binaries of the sequence loads that still have to start, for the
+        # startup penalty in the objective.
+        self._sequence_starts: dict[int, cp.Variable] = {}
 
         for k in range(self.optim_conf["number_of_deferrable_loads"]):
             self.logger.debug(f"Processing deferrable load {k}")
@@ -10200,6 +10212,8 @@ class Optimization:
                     y_len = 1
 
                 y = cp.Variable(y_len, boolean=True, name=f"y_seq_{k}")
+                if sequence_length > 0 and not self.param_def_current_state[k].value:
+                    self._sequence_starts[k] = y
 
                 if has_max_cost and self.param_def_current_state[k].value == 0:
                     # Choose *at most* one start time if max cost exists and the
@@ -11229,10 +11243,11 @@ class Optimization:
                 opt_tp["cost_fun_cost"] = scale * unit_load_cost * opt_tp["P_grid_pos"]
 
         elif self.costfun == "self-consumption":
-            if "SC" in self.vars:
-                opt_tp["cost_fun_selfcons"] = scale * unit_load_cost * get_val(self.vars["SC"])
-            else:
-                opt_tp["cost_fun_selfcons"] = cost_profit
+            # The objective's grid flows without the big-M factor, which only drives the
+            # optimizer. Unlike cost_profit, independent of set_total_pv_sell.
+            opt_tp["cost_fun_selfcons"] = scale * (
+                unit_load_cost * opt_tp["P_grid_pos"] + unit_prod_price * opt_tp["P_grid_neg"]
+            )
 
         if self._shortened_hours is not None:
             opt_tp["step_duration_seconds"] = self._step_hours() * 3600

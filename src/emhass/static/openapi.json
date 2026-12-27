@@ -1226,12 +1226,13 @@
             "enum": [
               "typical",
               "naive",
+              "week_mean",
               "mlforecaster",
               "csv"
             ],
             "default": "typical",
             "title": "Load forecast method",
-            "description": "The load forecast method that will be used. The options are ‘csv’ to load a CSV file or ‘naive’ for a simple 1-day persistence model."
+            "description": "The load forecast method that will be used. The options are ‘csv’ to load a CSV file, ‘naive’ for a simple 1-day persistence model or ‘week_mean’ for the mean of the last 7 days at the same time of day."
           },
           "mlforecaster_weather_features": {
             "type": "array",
@@ -1475,11 +1476,27 @@
             "type": "string",
             "enum": [
               "hp_hc_periods",
-              "csv"
+              "csv",
+              "sensor"
             ],
             "default": "hp_hc_periods",
             "title": "Load cost method",
-            "description": "Define the method that will be used for load cost forecast. The options are ‘hp_hc_periods’ for peak and non-peak hours contracts, and ‘csv’ to load custom cost from CSV file."
+            "description": "Define the method that will be used for load cost forecast. The options are ‘hp_hc_periods’ for peak and non-peak hours contracts, ‘csv’ to load custom cost from CSV file, and ‘sensor’ to read dynamic prices from a Home Assistant sensor. Prices passed with a request (load_cost_forecast) always take priority."
+          },
+          "load_cost_forecast_sensor": {
+            "type": "string",
+            "default": "",
+            "title": "Load cost price sensor",
+            "description": "Entity id of the Home Assistant sensor that holds the dynamic consumption prices. The prices are read from attributes that are lists of objects with a start time and a price."
+          },
+          "load_cost_forecast_sensor_attributes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "default": "raw_today"
+            },
+            "title": "Load cost price attributes",
+            "description": "Names of the sensor attributes that hold the prices of today and tomorrow. When the configured names hold no prices, EMHASS looks for any attribute with a list of prices. Where tomorrow's prices are not published yet, the last known price is held."
           },
           "load_peak_hour_periods": {
             "type": "array",
@@ -1523,11 +1540,27 @@
             "type": "string",
             "enum": [
               "constant",
-              "csv"
+              "csv",
+              "sensor"
             ],
             "default": "constant",
             "title": "PV power production price forecast method",
-            "description": "Define the method that will be used for PV power production price forecast. This is the price that is paid by the utility for energy injected into the grid. The options are ‘constant’ for a constant fixed value or ‘csv’ to load custom price forecasts from a CSV file."
+            "description": "Define the method that will be used for PV power production price forecast. This is the price that is paid by the utility for energy injected into the grid. The options are ‘constant’ for a constant fixed value ‘csv’ to load custom price forecasts from a CSV file, or ‘sensor’ to read dynamic prices from a Home Assistant sensor. Prices passed with a request (prod_price_forecast) always take priority."
+          },
+          "production_price_forecast_sensor": {
+            "type": "string",
+            "default": "",
+            "title": "PV production price sensor",
+            "description": "Entity id of the Home Assistant sensor that holds the dynamic injection prices. Same attribute format as the load cost sensor."
+          },
+          "production_price_forecast_sensor_attributes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "default": "raw_today"
+            },
+            "title": "PV production price attributes",
+            "description": "Names of the sensor attributes that hold the injection prices of today and tomorrow."
           },
           "photovoltaic_production_sell_price": {
             "type": "number",
@@ -1806,7 +1839,7 @@
             },
             "title": "Deferrable power-change cost",
             "x-unit": "¤/kW",
-            "description": "Optional soft preference for smoother power setpoints on ordinary modulating electric loads. Each kW of absolute setpoint change costs this many currency units, including changes between adjacent optimization steps; zero disables it. Semi-continuous, single-constant, sequence, thermal and non-electric loads are unaffected. This does not limit ramps or change required energy, and it does not assume a change to zero after the forecast horizon. (unit: ¤/kW)"
+            "description": "Optional soft preference for smoother power setpoints on modulating electric loads, including standalone thermal_config rooms. Each kW of absolute setpoint change costs this many currency units, including changes between adjacent optimization steps; zero disables it. Semi-continuous, single-constant, sequence and non-electric loads, thermal_battery, thermal_source, shared tanks and compiled heat_topology loads are unaffected. This does not limit ramps or change required energy, and it does not assume a change to zero after the forecast horizon. (unit: ¤/kW)"
           },
           "deferrable_load_max_cost": {
             "type": "array",
