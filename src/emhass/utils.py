@@ -1155,7 +1155,15 @@ def compile_heat_topology(topology: dict) -> dict:
                     "max_supply": float(cc_block.get("max_supply", 18.0)),
                 }
             elif "supply_temperature" in src:
-                source_block["supply_temperature"] = float(src["supply_temperature"])
+                raw_supply = src["supply_temperature"]
+                if isinstance(raw_supply, list | tuple):
+                    # A per-timestep profile (#1327), priced by resolve_thermal_battery_cop.
+                    supply_path = f"heat_topology.sources[{src['id']}].supply_temperature"
+                    source_block["supply_temperature"] = _numeric_series(raw_supply, supply_path)
+                    if not source_block["supply_temperature"]:
+                        raise ValueError(f"{supply_path} must not be an empty list")
+                else:
+                    source_block["supply_temperature"] = float(raw_supply)
             else:
                 raise ValueError(
                     f"heat_topology.sources[{src['id']}] (type=heatpump) requires "
@@ -1226,9 +1234,8 @@ def compile_heat_topology(topology: dict) -> dict:
                 for v in (storage_max if isinstance(storage_max, list) else [storage_max])
                 if isinstance(v, int | float)
             ]
-            already_capped = bool(storage_max_values) and max(storage_max_values) <= float(
-                source_block.get("supply_temperature", float("inf"))
-            )
+            supply_peak = float(np.max(source_block.get("supply_temperature", float("inf"))))
+            already_capped = bool(storage_max_values) and max(storage_max_values) <= supply_peak
             if (
                 "supply_temperature" in source_block
                 and source_block.get("sense", "heat") != "cool"
@@ -1242,7 +1249,7 @@ def compile_heat_topology(topology: dict) -> dict:
                     "Set max_supply_temperature to cap the tank at the supply "
                     "temperature.",
                     src["id"],
-                    float(source_block["supply_temperature"]),
+                    supply_peak,
                 )
         # Optional per-source thermal-output ceiling (W): caps cop * p_deferrable
         # so a high COP (e.g. a small mild-weather Carnot lift) cannot make the
