@@ -492,6 +492,7 @@ class OptimizationCache:
             "load_cost_forecast_method",
             "production_price_forecast_method",
             "load_forecast_method",
+            "mlforecaster_cutoff_hours",
             # Already handled by explicit fields or separate hash
             "def_load_config",
             "delta_forecast_daily",

@@ -1219,6 +1219,15 @@
             "title": "Load forecast method",
             "description": "The load forecast method that will be used. The options are ‘csv’ to load a CSV file, ‘naive’ for a simple 1-day persistence model or ‘week_mean’ for the mean of the last 7 days at the same time of day."
           },
+          "mlforecaster_cutoff_hours": {
+            "type": "integer",
+            "default": 0,
+            "minimum": 0,
+            "maximum": 138240,
+            "title": "ML load forecast cutoff",
+            "x-unit": "h",
+            "description": "Use the naive load forecast from this many elapsed hours after the first forecast step. Set to 0 to use ML for the entire horizon. (unit: h)"
+          },
           "mlforecaster_weather_features": {
             "type": "array",
             "items": {
