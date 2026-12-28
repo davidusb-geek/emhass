@@ -12,7 +12,7 @@ import cvxpy as cp
 import numpy as np
 import pandas as pd
 
-from emhass import utils
+from emhass import energy_tax, utils
 from emhass.coordinator.site import site_inverter, site_kind, site_problem
 
 # Most segments accepted for battery_stress_segments / inverter_stress_segments
@@ -11646,6 +11646,9 @@ class Optimization:
         # participants. None means it cannot plan this configuration, so cvxpy runs below.
         backend = self.optim_conf.get("optimization_backend", "cvxpy")
         fallback_reason = None
+        tax_config = self.optim_conf.get("energy_tax_correction")
+        if tax_config is not None and backend not in (None, "cvxpy"):
+            raise utils.RuntimeParamError("energy_tax_correction requires the cvxpy backend")
         # The house's own load, for what heats it (thermal internal gains):
         # what remote solvers draw or supply is not heat in this house
         p_load_gains = p_load
@@ -13070,6 +13073,32 @@ class Optimization:
         if overhead_rebuild:
             self.prob = None
 
+        tax_settlement = None
+        if tax_config is not None:
+            if (
+                self.costfun != "profit"
+                or not self.optim_conf["set_use_battery"]
+                or self.n_batt != 1
+                or self.n_inv != 1
+                or self.optim_conf["set_total_pv_sell"]
+                or self._shortened_hours is not None
+            ):
+                raise utils.RuntimeParamError(
+                    "energy_tax_correction requires profit, one battery and inverter, "
+                    "set_total_pv_sell off and full quarter-hour steps"
+                )
+            tax_settlement = energy_tax.windows(
+                tax_config, data_opt.index, self.time_zone, self.time_step
+            )
+            # Window slices and measured opening balances are specific to this run.
+            self.prob = None
+            tax_flows = (
+                self.vars["p_grid_pos"],
+                -self.vars["p_grid_neg"],
+                -self.vars["p_sto_neg"][0],
+                self.vars["p_sto_pos"][0],
+            )
+
         # Build Problem (Lazy Construction)
         if self.prob is None:
             self.logger.info("Building CVXPY problem structure...")
@@ -13177,6 +13206,11 @@ class Optimization:
             # Add penalty term if it exists (not 0)
             if not isinstance(penalty_terms_total, int) or penalty_terms_total != 0:
                 objective_expr.args[0] += penalty_terms_total
+
+            if tax_settlement is not None:
+                objective_expr.args[0] += energy_tax.objective(
+                    tax_settlement, *tax_flows, constraints
+                )
 
             self.prob = cp.Problem(objective_expr, constraints)
             # Keep the stress configs paired with the problem they were built
@@ -13695,6 +13729,11 @@ class Optimization:
                 if not isinstance(penalty_terms_total, int) or penalty_terms_total != 0:
                     objective_expr.args[0] += penalty_terms_total
 
+                if tax_settlement is not None:
+                    objective_expr.args[0] += energy_tax.objective(
+                        tax_settlement, *tax_flows, constraints_relaxed
+                    )
+
                 # Solve Relaxed Problem
                 prob_relaxed = cp.Problem(objective_expr, constraints_relaxed)
                 try:
@@ -13837,6 +13876,10 @@ class Optimization:
             p_pv_plants=p_pv_plants,
             self_discharge_unserved_vars=solved_self_discharge_vars,
         )
+        if tax_settlement is not None:
+            columns = energy_tax.results(tax_settlement, *(flow.value for flow in tax_flows))
+            results_df = results_df.assign(**columns)
+            results_df["cost_fun_profit"] += results_df["energy_tax_refund_eur"]
         if fallback_reason:
             _with_backend(results_df, backend, fallback_reason, _remote_columns(self))
         if stage_times is not None:

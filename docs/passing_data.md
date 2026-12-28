@@ -934,3 +934,46 @@ shortened step does not alter it.
 See [plan output](plan_output_schema.md) for the optional metadata and
 [publishing](publish_data.md) for timing. The web UI energy totals weight each row by
 its `step_duration_seconds` when that column is present.
+
+## Battery energy tax pilot
+
+The optional request object `energy_tax_correction` enables the pilot for
+`naive-mpc-optim` and `dayahead-optim` with the `profit` objective, the CVXPY
+backend, one battery and one inverter, and `set_total_pv_sell: false`.
+Omit the object or pass `null` to disable it.
+
+```json
+{
+  "energy_tax_correction": {
+    "period": "day",
+    "rate_eur_per_kwh": 0.1065,
+    "loss_factor": 1.10,
+    "window_start": "2027-01-05T00:00:00+01:00",
+    "measured_through": "2027-01-05T08:00:00+01:00",
+    "measured_charge_kwh": 2.5,
+    "measured_export_kwh": 0.5,
+    "quality": "complete"
+  }
+}
+```
+
+Supply completed-quarter totals from the start of the settlement window to the
+first forecast timestamp, exclusive. Use the EMHASS time zone for calendar
+windows (`day` or `month`) and include offsets on both timestamps. Later windows
+in the forecast start at zero. The charge total sums the per-quarter minimum
+of grid import and battery charge. The export total sums the per-quarter
+minimum of grid export and battery discharge, before the loss factor.
+
+Use complete, contiguous 15-minute steps. Battery flows are measured at the
+model's battery connection, on the DC bus for a hybrid inverter and on the
+AC bus for an AC-coupled battery. Match the opening balances to that boundary.
+The fixed rate must be positive and the loss factor at least one. Supply
+unadjusted import and export tariffs separately.
+
+The results add `energy_tax_linked_charge_kwh`,
+`energy_tax_linked_export_kwh`, and `energy_tax_refund_eur`. The latter is the
+forecast incremental correction per step and is included in `cost_fun_profit`.
+The original tariff-based `cost_profit` remains available for comparison.
+Forecasts value the correction through the last forecast step. Keep the
+measured ledger outside EMHASS and use measurements to refresh it before each
+MPC request. The forecast correction is a scenario output for analysis.
