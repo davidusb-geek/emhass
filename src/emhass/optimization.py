@@ -770,6 +770,7 @@ class Optimization:
 
         # Note: The self.prob object will be constructed in a subsequent step
         self.prob = None
+        self._energy_tax_built = False
         # Per-step deferrable_load_groups budgets (#1366): one Parameter per group
         # whose runtime max_power is a list of 2 or more entries, keyed by group
         # index and refreshed on every run (_update_deferrable_group_params).
@@ -13073,6 +13074,10 @@ class Optimization:
         if overhead_rebuild:
             self.prob = None
 
+        # Rebuild if a previous solve added a credit or this run needs a fresh settlement.
+        if self._energy_tax_built or tax_config is not None:
+            self.prob = None
+
         tax_settlement = None
         if tax_config is not None:
             if (
@@ -13090,8 +13095,6 @@ class Optimization:
             tax_settlement = energy_tax.windows(
                 tax_config, data_opt.index, self.time_zone, self.freq
             )
-            # Window slices and measured opening balances are specific to this run.
-            self.prob = None
             tax_flows = (
                 self.vars["p_grid_pos"],
                 -self.vars["p_grid_neg"],
@@ -13213,6 +13216,7 @@ class Optimization:
                 )
 
             self.prob = cp.Problem(objective_expr, constraints)
+            self._energy_tax_built = tax_settlement is not None
             # Keep the stress configs paired with the problem they were built
             # for, so cached-retry rebuilds see them (issue #1048).
             self._batt_stress_conf = batt_stress_conf

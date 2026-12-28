@@ -947,6 +947,8 @@ Supported actions are `naive-mpc-optim` and `dayahead-optim` with the CVXPY
 backend, one battery and one inverter, and `set_total_pv_sell: false`. Omit
 the object or pass `null` to disable the correction.
 
+This example assumes `time_zone: UTC`.
+
 ```json
 {
   "energy_tax_correction": {
