@@ -270,6 +270,7 @@
             "schema": {
               "type": "string",
               "enum": [
+                "battery-techno-economic",
                 "dayahead-optim",
                 "export-influxdb-to-csv",
                 "forecast-calibration",
@@ -2888,6 +2889,195 @@
             "title": "Shared tank prior heat",
             "x-unit": "kWh",
             "description": "Per-tank heat already produced but not yet arrived because of thermal_inertia, keyed by tank id: thermal kWh for each of the last L steps, oldest first, e.g. {\"house\": [0.8, 1.4]}. The initial condition for the lag under rolling MPC. Absent keeps the cold-start behaviour. A malformed entry is ignored with a warning. (unit: kWh)"
+          },
+          "custom_pv_forecast_id": {
+            "type": "object",
+            "default": {
+              "entity_id": "sensor.p_pv_forecast",
+              "device_class": "power",
+              "unit_of_measurement": "W",
+              "friendly_name": "PV Power Forecast"
+            },
+            "title": "Custom PV forecast entity",
+            "description": "Overrides the published PV power forecast entity. Object with entity_id, device_class, unit_of_measurement and friendly_name. Replaces the entire default object (no field merging). See docs/publish_data.md."
+          },
+          "custom_load_forecast_id": {
+            "type": "object",
+            "default": {
+              "entity_id": "sensor.p_load_forecast",
+              "device_class": "power",
+              "unit_of_measurement": "W",
+              "friendly_name": "Load Power Forecast"
+            },
+            "title": "Custom load forecast entity",
+            "description": "Overrides the published load power forecast entity. Object with entity_id, device_class, unit_of_measurement and friendly_name. Replaces the entire default object (no field merging). See docs/publish_data.md."
+          },
+          "custom_pv_curtailment_id": {
+            "type": "object",
+            "default": {
+              "entity_id": "sensor.p_pv_curtailment",
+              "device_class": "power",
+              "unit_of_measurement": "W",
+              "friendly_name": "PV Power Curtailment"
+            },
+            "title": "Custom PV curtailment entity",
+            "description": "Overrides the published PV curtailment entity. Object with entity_id, device_class, unit_of_measurement and friendly_name. Replaces the entire default object (no field merging). See docs/plan_output_schema.md."
+          },
+          "custom_hybrid_inverter_id": {
+            "type": "object",
+            "default": {
+              "entity_id": "sensor.p_hybrid_inverter",
+              "device_class": "power",
+              "unit_of_measurement": "W",
+              "friendly_name": "PV Hybrid Inverter"
+            },
+            "title": "Custom hybrid inverter entity",
+            "description": "Overrides the published hybrid inverter power entity. Object with entity_id, device_class, unit_of_measurement and friendly_name. Replaces the entire default object (no field merging). See docs/plan_output_schema.md."
+          },
+          "custom_batt_forecast_id": {
+            "type": "object",
+            "default": {
+              "entity_id": "sensor.p_batt_forecast",
+              "device_class": "power",
+              "unit_of_measurement": "W",
+              "friendly_name": "Battery Power Forecast"
+            },
+            "title": "Custom battery power entity",
+            "description": "Overrides the published battery power forecast entity. Object with entity_id, device_class, unit_of_measurement and friendly_name. Replaces the entire default object (no field merging). See docs/publish_data.md."
+          },
+          "custom_batt_soc_forecast_id": {
+            "type": "object",
+            "default": {
+              "entity_id": "sensor.soc_batt_forecast",
+              "device_class": "battery",
+              "unit_of_measurement": "%",
+              "friendly_name": "Battery SOC Forecast"
+            },
+            "title": "Custom battery SOC entity",
+            "description": "Overrides the published battery state-of-charge forecast entity. Object with entity_id, device_class, unit_of_measurement and friendly_name. Replaces the entire default object (no field merging). See docs/publish_data.md."
+          },
+          "custom_grid_forecast_id": {
+            "type": "object",
+            "default": {
+              "entity_id": "sensor.p_grid_forecast",
+              "device_class": "power",
+              "unit_of_measurement": "W",
+              "friendly_name": "Grid Power Forecast"
+            },
+            "title": "Custom grid power entity",
+            "description": "Overrides the published grid power forecast entity. Object with entity_id, device_class, unit_of_measurement and friendly_name. Replaces the entire default object (no field merging). See docs/publish_data.md."
+          },
+          "custom_cost_fun_id": {
+            "type": "object",
+            "default": {
+              "entity_id": "sensor.total_cost_fun_value",
+              "device_class": "monetary",
+              "unit_of_measurement": "€",
+              "friendly_name": "Total cost function value"
+            },
+            "title": "Custom total cost entity",
+            "description": "Overrides the published total cost function entity. Object with entity_id, device_class, unit_of_measurement and friendly_name. Replaces the entire default object (no field merging). Default unit_of_measurement is overwritten from the Home Assistant currency at runtime. See docs/publish_data.md."
+          },
+          "custom_optim_status_id": {
+            "type": "object",
+            "default": {
+              "entity_id": "sensor.optim_status",
+              "device_class": "",
+              "unit_of_measurement": "",
+              "friendly_name": "EMHASS optimization status"
+            },
+            "title": "Custom optimization status entity",
+            "description": "Overrides the published optimization status entity. Object with entity_id, device_class, unit_of_measurement and friendly_name. Replaces the entire default object (no field merging). See docs/publish_data.md."
+          },
+          "custom_unit_load_cost_id": {
+            "type": "object",
+            "default": {
+              "entity_id": "sensor.unit_load_cost",
+              "device_class": "monetary",
+              "unit_of_measurement": "€/kWh",
+              "friendly_name": "Unit Load Cost"
+            },
+            "title": "Custom unit load cost entity",
+            "description": "Overrides the published unit load cost entity. Object with entity_id, device_class, unit_of_measurement and friendly_name. Replaces the entire default object (no field merging). Default unit_of_measurement is overwritten from the Home Assistant currency at runtime. See docs/publish_data.md."
+          },
+          "custom_unit_prod_price_id": {
+            "type": "object",
+            "default": {
+              "entity_id": "sensor.unit_prod_price",
+              "device_class": "monetary",
+              "unit_of_measurement": "€/kWh",
+              "friendly_name": "Unit Prod Price"
+            },
+            "title": "Custom unit production price entity",
+            "description": "Overrides the published unit production price entity. Object with entity_id, device_class, unit_of_measurement and friendly_name. Replaces the entire default object (no field merging). Default unit_of_measurement is overwritten from the Home Assistant currency at runtime. See docs/publish_data.md."
+          },
+          "custom_deferrable_forecast_id": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "default": {
+                "entity_id": "sensor.p_deferrable0",
+                "device_class": "power",
+                "unit_of_measurement": "W",
+                "friendly_name": "Deferrable Load 0"
+              }
+            },
+            "title": "Custom deferrable forecast entities",
+            "description": "Overrides the published deferrable load power forecast entities. List with one object per deferrable load, each having entity_id, device_class, unit_of_measurement and friendly_name (default_value shows index 0). Replaces the entire default list (no merging). See docs/publish_data.md."
+          },
+          "custom_deferrable_state_id": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "default": {
+                "entity_id": "sensor.p_deferrable0_state",
+                "device_class": "enum",
+                "unit_of_measurement": "",
+                "friendly_name": "Deferrable Load 0 Command"
+              }
+            },
+            "title": "Custom deferrable state entities",
+            "description": "Overrides the published deferrable load command state entities. List with one object per deferrable load, each having entity_id, device_class, unit_of_measurement and friendly_name (default_value shows index 0). Replaces the entire default list (no merging). See docs/publish_data.md."
+          },
+          "custom_predicted_temperature_id": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "default": {
+                "entity_id": "sensor.temp_predicted0",
+                "device_class": "temperature",
+                "unit_of_measurement": "°C",
+                "friendly_name": "Predicted temperature 0"
+              }
+            },
+            "title": "Custom predicted temperature entities",
+            "description": "Overrides the published thermal predicted temperature entities. List with one object per deferrable load, each having entity_id, device_class, unit_of_measurement and friendly_name (default_value shows index 0; unit_of_measurement defaults to the temperature unit). Replaces the entire default list (no merging). See docs/plan_output_schema.md."
+          },
+          "custom_heating_demand_id": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "default": {
+                "entity_id": "sensor.heating_demand0",
+                "device_class": "energy",
+                "unit_of_measurement": "kWh",
+                "friendly_name": "Heating demand 0"
+              }
+            },
+            "title": "Custom heating demand entities",
+            "description": "Overrides the published thermal heating demand entities. List with one object per deferrable load, each having entity_id, device_class, unit_of_measurement and friendly_name (default_value shows index 0). Replaces the entire default list (no merging). See docs/plan_output_schema.md."
+          },
+          "publish_prefix": {
+            "type": "string",
+            "default": "",
+            "title": "Publish prefix",
+            "description": "Optional prefix applied to published entity names, or used to select saved entities when publishing from data_path/entities (at most 64 letters, digits or underscores; \"all\" selects all saved entities). Defaults to \"\". See docs/publish_data.md."
+          },
+          "entity_save": {
+            "type": "boolean",
+            "default": false,
+            "title": "Save published entities",
+            "description": "If true, saves built entity JSON files and metadata to data_path/entities after optimization. treat_runtimeparams stores \"\" when omitted and callers test it by truthiness, so this boolean schema is deliberately narrower than current runtime handling."
           },
           "pv_power_forecast": {
             "anyOf": [
