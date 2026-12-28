@@ -1,4 +1,4 @@
-"""Quarter-hour battery tax correction for the experimental replay."""
+"""Optional battery energy tax correction for forecast optimization."""
 
 import math
 
@@ -8,11 +8,8 @@ import pandas as pd
 
 from emhass.utils import RuntimeParamError
 
-QUARTER_HOURS = 0.25
-W_TO_QUARTER_KWH = QUARTER_HOURS / 1000
 
-
-def windows(config, index, time_zone, step_hours):
+def windows(config, index, time_zone, step):
     """Return slices with measured opening balances for each settlement window."""
     if not isinstance(config, dict):
         raise RuntimeParamError("energy_tax_correction must be an object or null")
@@ -35,18 +32,20 @@ def windows(config, index, time_zone, step_hours):
     if rate == 0:
         raise RuntimeParamError("energy_tax_correction requires a positive rate")
 
-    quarter = pd.Timedelta(minutes=15)
     if (
-        step_hours != QUARTER_HOURS
+        step <= pd.Timedelta(0)
         or index.tz is None
         or not len(index)
-        or not (index == index.tz_convert("UTC").floor("15min")).all()
-        or not ((index[1:] - index[:-1]) == quarter).all()
+        or not ((index[1:] - index[:-1]) == step).all()
     ):
-        raise RuntimeParamError("energy_tax_correction requires contiguous, complete quarters")
+        raise RuntimeParamError("energy_tax_correction requires contiguous, complete steps")
 
-    local = index.tz_convert(time_zone).tz_localize(None)
-    periods = local.to_period("D" if period == "day" else "M")
+    frequency = "D" if period == "day" else "M"
+    periods = index.tz_convert(time_zone).tz_localize(None).to_period(frequency)
+    last_instants = index + step - pd.Timedelta(nanoseconds=1)
+    end_periods = last_instants.tz_convert(time_zone).tz_localize(None).to_period(frequency)
+    if not (periods == end_periods).all():
+        raise RuntimeParamError("energy_tax_correction steps cannot cross settlement boundaries")
     try:
         as_of = pd.Timestamp(config.get("measured_through"))
         window_start = pd.Timestamp(config.get("window_start"))
@@ -60,6 +59,8 @@ def windows(config, index, time_zone, step_hours):
         raise RuntimeParamError(
             "energy_tax_correction opening balance must match the forecast start"
         )
+    if (as_of - window_start) % step:
+        raise RuntimeParamError("energy_tax_correction requires complete opening balance steps")
     if window_start == as_of and (opening_charge or opening_export):
         raise RuntimeParamError("energy_tax_correction requires zero balances at a new window")
 
@@ -72,20 +73,20 @@ def windows(config, index, time_zone, step_hours):
         )
         for start, end in zip(edges[:-1], edges[1:], strict=True)
     ]
-    return rate, factor, groups
+    return rate, factor, step.total_seconds() / 3_600_000, groups
 
 
 def objective(settlement, grid_import, grid_export, charge, discharge, constraints):
     """Add the hypograph of the nested minima using only continuous variables."""
-    rate, factor, groups = settlement
+    rate, factor, watts_to_kwh, groups = settlement
     linked_charge = cp.Variable(grid_import.shape, nonneg=True, name="tax_linked_charge")
     linked_export = cp.Variable(grid_import.shape, nonneg=True, name="tax_linked_export")
     constraints.extend(
         [
-            linked_charge <= W_TO_QUARTER_KWH * grid_import,
-            linked_charge <= W_TO_QUARTER_KWH * charge,
-            linked_export <= W_TO_QUARTER_KWH * grid_export,
-            linked_export <= W_TO_QUARTER_KWH * discharge,
+            linked_charge <= watts_to_kwh * grid_import,
+            linked_charge <= watts_to_kwh * charge,
+            linked_export <= watts_to_kwh * grid_export,
+            linked_export <= watts_to_kwh * discharge,
         ]
     )
     extra = cp.Variable(len(groups), nonneg=True, name="tax_extra_kwh")
@@ -100,9 +101,9 @@ def objective(settlement, grid_import, grid_export, charge, discharge, constrain
 
 def results(settlement, grid_import, grid_export, charge, discharge):
     """Report forecast increments from physical flows, even if LP auxiliaries tie."""
-    rate, factor, groups = settlement
-    linked_charge = np.maximum(0, np.minimum(grid_import, charge)) * W_TO_QUARTER_KWH
-    linked_export = np.maximum(0, np.minimum(grid_export, discharge)) * W_TO_QUARTER_KWH
+    rate, factor, watts_to_kwh, groups = settlement
+    linked_charge = np.maximum(0, np.minimum(grid_import, charge)) * watts_to_kwh
+    linked_export = np.maximum(0, np.minimum(grid_export, discharge)) * watts_to_kwh
     refund = np.zeros(len(linked_charge))
     for steps, opening_charge, opening_export in groups:
         cumulative = np.minimum(

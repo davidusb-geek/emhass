@@ -13085,10 +13085,10 @@ class Optimization:
             ):
                 raise utils.RuntimeParamError(
                     "energy_tax_correction requires profit, one battery and inverter, "
-                    "set_total_pv_sell off and full quarter-hour steps"
+                    "set_total_pv_sell off and complete optimization steps"
                 )
             tax_settlement = energy_tax.windows(
-                tax_config, data_opt.index, self.time_zone, self.time_step
+                tax_config, data_opt.index, self.time_zone, self.freq
             )
             # Window slices and measured opening balances are specific to this run.
             self.prob = None

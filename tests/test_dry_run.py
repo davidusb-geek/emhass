@@ -1055,7 +1055,8 @@ def test_the_dry_run_url_returns_the_plan_and_writes_nothing(action):
     start.assert_not_called()
 
 
-def test_energy_tax_pilot_dry_run_changes_the_battery_plan():
+@pytest.mark.parametrize("step_minutes", [15, 20, 30, 60])
+def test_energy_tax_dry_run_changes_the_battery_plan(step_minutes):
     def configure(params):
         params["optim_conf"].update(
             set_use_battery=True, set_nodischarge_to_grid=False, number_of_deferrable_loads=0
@@ -1063,7 +1064,7 @@ def test_energy_tax_pilot_dry_run_changes_the_battery_plan():
 
     start = pd.Timestamp("2027-01-05T00:00:00Z")
     body = {
-        "optimization_time_step": 15,
+        "optimization_time_step": step_minutes,
         "time_zone": "UTC",
         "prediction_horizon": 5,
         "soc_init": 0.5,
