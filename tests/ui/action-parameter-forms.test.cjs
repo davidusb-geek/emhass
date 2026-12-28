@@ -1,0 +1,314 @@
+// Run from repository root: node --test tests/ui/action-parameter-forms.test.cjs
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+
+const SCRIPT_SRC = fs.readFileSync("src/emhass/static/script.js", "utf8");
+const ADVANCED_HTML = fs.readFileSync("src/emhass/static/advanced.html", "utf8");
+
+// Extract form controls (<input> and <select>) with their initial HTML values from advanced.html
+function parseAdvancedControls(html) {
+  const controls = {};
+  const inputRe = /<input\b([^>]*?)\/?>/gi;
+  let match;
+  while ((match = inputRe.exec(html)) !== null) {
+    const attrs = match[1];
+    const idMatch = /\bid="([^"]+)"/.exec(attrs);
+    if (!idMatch) continue;
+    const typeMatch = /\btype="([^"]+)"/.exec(attrs);
+    const valMatch = /\bvalue="([^"]*)"/.exec(attrs);
+    const checked = /\bchecked\b/.test(attrs);
+    const id = idMatch[1];
+    controls[id] = makeControl(id, typeMatch ? typeMatch[1] : "text", valMatch ? valMatch[1] : "", checked);
+  }
+  const selectRe = /<select\b([^>]*)>([\s\S]*?)<\/select>/gi;
+  while ((match = selectRe.exec(html)) !== null) {
+    const attrs = match[1];
+    const body = match[2];
+    const idMatch = /\bid="([^"]+)"/.exec(attrs);
+    if (!idMatch) continue;
+    const id = idMatch[1];
+    const optRe = /<option\b([^>]*)>([\s\S]*?)<\/option>/gi;
+    let optMatch;
+    let firstVal = "";
+    let selectedVal = null;
+    while ((optMatch = optRe.exec(body)) !== null) {
+      const oAttrs = optMatch[1];
+      const vMatch = /\bvalue="([^"]*)"/.exec(oAttrs);
+      const val = vMatch ? vMatch[1] : optMatch[2].trim();
+      if (firstVal === "") firstVal = val;
+      if (/\bselected\b/.test(oAttrs)) selectedVal = val;
+    }
+    controls[id] = makeControl(id, "select-one", selectedVal !== null ? selectedVal : firstVal, false);
+  }
+  return controls;
+}
+
+function makeControl(id, type, value, checked) {
+  const listeners = {};
+  return {
+    id,
+    type,
+    value,
+    checked,
+    dataset: {},
+    style: {},
+    textContent: "",
+    innerHTML: "",
+    listeners,
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    addEventListener(evt, fn) {
+      if (!listeners[evt]) listeners[evt] = [];
+      listeners[evt].push(fn);
+    },
+    emit(evt) {
+      for (const fn of listeners[evt] || []) fn();
+    },
+  };
+}
+
+function setupHarness(manualOverride = {}) {
+  const nodes = parseAdvancedControls(ADVANCED_HTML);
+  nodes.loader = makeControl("loader", "div", "", false);
+  nodes.alert = makeControl("alert", "div", "", false);
+  nodes["alert-text"] = makeControl("alert-text", "p", "", false);
+  nodes.template = {
+    innerHTML: "",
+    getElementsByTagName: () => [],
+    appendChild() {},
+  };
+  nodes["export-influxdb-section"] = makeControl("export-influxdb-section", "div", "", false);
+
+  const posted = [];
+  const ctx = {
+    window: {},
+    console,
+    Response,
+    document: {
+      getElementById: (id) => nodes[id] || null,
+      querySelectorAll: () => [],
+    },
+    fetch: async (url, options) => {
+      if (url.startsWith("action/")) {
+        posted.push({
+          action: url.slice("action/".length),
+          body: JSON.parse(options.body),
+        });
+        return new Response("OK", { status: 200 });
+      }
+      if (url === "template") {
+        return new Response("<div>results</div>", { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(SCRIPT_SRC, ctx);
+  ctx.saveStorage = () => {};
+  ctx.inputToJson = () => manualOverride;
+  ctx.initActionParameterForms();
+  return { ctx, nodes, posted };
+}
+
+test("pre-filled defaults produce complete valid payloads for every parametrized action", async () => {
+  const h = setupHarness();
+
+  // 1. Standard dayahead & perfect send clean empty overrides by default
+  assert.equal(await h.ctx.formAction("dayahead-optim", "advanced"), true);
+  assert.deepEqual(h.posted.at(-1), { action: "dayahead-optim", body: {} });
+
+  assert.equal(await h.ctx.formAction("perfect-optim", "advanced"), true);
+  assert.deepEqual(h.posted.at(-1), { action: "perfect-optim", body: {} });
+
+  // 2. MPC sends pre-filled horizon and fractional SoC bounds
+  assert.equal(await h.ctx.formAction("naive-mpc-optim", "advanced"), true);
+  assert.deepEqual(h.posted.at(-1), {
+    action: "naive-mpc-optim",
+    body: {
+      prediction_horizon: 10,
+      soc_init: 0.5,
+      soc_final: 0.5,
+    },
+  });
+
+  // 3. ML Forecaster Fit, Tune, Predict, and Calibration
+  assert.equal(await h.ctx.formAction("forecast-model-fit", "advanced"), true);
+  assert.deepEqual(h.posted.at(-1), {
+    action: "forecast-model-fit",
+    body: {
+      model_type: "long_train_data",
+      var_model: "sensor.power_load_no_var_loads",
+      sklearn_model: "KNeighborsRegressor",
+      num_lags: 48,
+      historic_days_to_retrieve: 20,
+      split_date_delta: "48h",
+      perform_backtest: false,
+    },
+  });
+
+  assert.equal(await h.ctx.formAction("forecast-model-tune", "advanced"), true);
+  assert.deepEqual(h.posted.at(-1), {
+    action: "forecast-model-tune",
+    body: {
+      model_type: "long_train_data",
+      var_model: "sensor.power_load_no_var_loads",
+      split_date_delta: "48h",
+      n_trials: 10,
+    },
+  });
+
+  assert.equal(await h.ctx.formAction("forecast-model-predict", "advanced"), true);
+  assert.deepEqual(h.posted.at(-1), {
+    action: "forecast-model-predict",
+    body: {
+      model_type: "long_train_data",
+      var_model: "sensor.power_load_no_var_loads",
+      model_predict_publish: false,
+      model_predict_entity_id: "sensor.p_load_forecast_custom_model",
+      model_predict_unit_of_measurement: "W",
+      model_predict_friendly_name: "Load Power Forecast custom ML model",
+    },
+  });
+
+  assert.equal(await h.ctx.formAction("forecast-calibration", "advanced"), true);
+  assert.deepEqual(h.posted.at(-1), {
+    action: "forecast-calibration",
+    body: {
+      var_model: "sensor.power_load_no_var_loads",
+      calibration_days_to_retrieve: 90,
+      calibration_test_days: 14,
+      calibration_val_days: 14,
+    },
+  });
+
+  // 4. ML Regressor Fit & Predict include all mandatory CSV/feature parameters
+  assert.equal(await h.ctx.formAction("regressor-model-fit", "advanced"), true);
+  assert.deepEqual(h.posted.at(-1), {
+    action: "regressor-model-fit",
+    body: {
+      csv_file: "heating_prediction.csv",
+      model_type: "heating_hours_degreeday",
+      regression_model: "AdaBoostRegressor",
+      features: ["degreeday", "solar"],
+      target: "hour",
+      timestamp: "timestamp",
+      date_features: ["month", "day_of_week"],
+    },
+  });
+
+  assert.equal(await h.ctx.formAction("regressor-model-predict", "advanced"), true);
+  assert.deepEqual(h.posted.at(-1), {
+    action: "regressor-model-predict",
+    body: {
+      model_type: "heating_hours_degreeday",
+      new_values: [12.79, 4.766, 1, 2],
+      csv_file: "heating_prediction.csv",
+      mlr_predict_entity_id: "sensor.mlr_predict",
+      mlr_predict_unit_of_measurement: "h",
+      mlr_predict_friendly_name: "mlr predictor",
+    },
+  });
+
+  // 5. Export InfluxDB to CSV includes sensor_list, csv_filename, and valid ISO start_time
+  assert.equal(await h.ctx.formAction("export-influxdb-to-csv", "advanced"), true);
+  const exportPost = h.posted.at(-1);
+  assert.equal(exportPost.action, "export-influxdb-to-csv");
+  assert.deepEqual(exportPost.body.sensor_list, [
+    "sensor.power_load_no_var_loads",
+    "sensor.power_photovoltaics",
+  ]);
+  assert.equal(exportPost.body.csv_filename, "influxdb_export.csv");
+  assert.match(exportPost.body.start_time, /^\d{4}-\d{2}-\d{2} 00:00:00$/);
+  assert.equal(exportPost.body.resample_freq, "1h");
+  assert.equal(exportPost.body.handle_nan, "keep");
+  assert.equal(exportPost.body.timestamp_col_name, "timestamp");
+  assert.equal(exportPost.body.decimal_places, 2);
+});
+
+test("populateActionFormsFromConfig syncs user sensors, battery SoC, and respects user edits", async () => {
+  const h = setupHarness();
+
+  // Simulate user editing export-csv-filename and mlf-num-lags before /get-config finishes
+  h.nodes["export-csv-filename"].value = "my_custom_export";
+  h.nodes["export-csv-filename"].emit("input");
+  h.nodes["mlf-num-lags"].value = "24";
+  h.nodes["mlf-num-lags"].emit("change");
+
+  h.ctx.populateActionFormsFromConfig({
+    sensor_power_load_no_var_loads: "sensor.house_load_w",
+    sensor_power_photovoltaics: "sensor.roof_pv_w",
+    set_use_battery: true,
+    sensor_power_battery: "sensor.ecoflow_power",
+    sensor_battery_state_of_charge: "sensor.ecoflow_soc",
+    battery_target_state_of_charge: 0.35,
+    number_of_deferrable_loads: 2,
+    operating_hours_of_each_deferrable_load: [3, 1.5, 4],
+    sklearn_model: "RandomForestRegressor",
+    num_lags: 96,
+    historic_days_to_retrieve: 3, // below 9-day minimum -> clamped to 9
+  });
+
+  // Unedited fields adopt config values
+  assert.equal(h.nodes["mlf-var-model"].value, "sensor.house_load_w");
+  assert.equal(h.nodes["calib-var-model"].value, "sensor.house_load_w");
+  assert.equal(h.nodes["mlf-sklearn-model"].value, "RandomForestRegressor");
+  assert.equal(h.nodes["mlf-historic-days"].value, "9");
+  assert.equal(h.nodes["mpc-soc-init"].value, "0.35");
+  assert.equal(h.nodes["mpc-soc-final"].value, "0.35");
+  assert.equal(h.nodes["mpc-def-operating-hours"].value, "[3,1.5]");
+
+  // User-edited fields are preserved
+  assert.equal(h.nodes["mlf-num-lags"].value, "24");
+
+  // Export normalizes missing .csv extension and includes battery + PV + load sensors
+  assert.equal(await h.ctx.formAction("export-influxdb-to-csv", "advanced"), true);
+  assert.deepEqual(h.posted.at(-1).body.sensor_list, [
+    "sensor.house_load_w",
+    "sensor.roof_pv_w",
+    "sensor.ecoflow_power",
+    "sensor.ecoflow_soc",
+  ]);
+  assert.equal(h.posted.at(-1).body.csv_filename, "my_custom_export.csv");
+});
+
+test("Runtime Parameters Override entries take precedence over pre-filled form values", async () => {
+  const h = setupHarness({
+    prediction_horizon: 24,
+    soc_init: 0.8,
+    pv_power_forecast: [0, 100, 250],
+  });
+  // Even if the form input has an invalid value for an overridden key, manual override wins
+  h.nodes["mpc-soc-init"].value = "80";
+
+  assert.equal(await h.ctx.formAction("naive-mpc-optim", "advanced"), true);
+  assert.deepEqual(h.posted.at(-1).body, {
+    prediction_horizon: 24,
+    soc_init: 0.8,
+    soc_final: 0.5,
+    pv_power_forecast: [0, 100, 250],
+  });
+});
+
+test("client-side validation blocks submission and shows clear alert when required fields are invalid", async () => {
+  const h = setupHarness();
+
+  // Percentage > 1 entered in SoC fraction box
+  h.nodes["mpc-soc-init"].value = "50";
+  assert.equal(await h.ctx.formAction("naive-mpc-optim", "advanced"), false);
+  assert.equal(h.posted.length, 0);
+  assert.equal(h.nodes.alert.style.display, "block");
+  assert.match(h.nodes["alert-text"].textContent, /soc_init must be a fraction between 0 and 1/);
+
+  // Empty sensor_list on InfluxDB export
+  h.nodes["export-sensor-list"].value = "   ";
+  assert.equal(await h.ctx.formAction("export-influxdb-to-csv", "advanced"), false);
+  assert.equal(h.posted.length, 0);
+  assert.match(h.nodes["alert-text"].textContent, /sensor_list/);
+
+  // Date features specified without timestamp column on regressor fit
+  h.nodes["mlr-timestamp"].value = "";
+  assert.equal(await h.ctx.formAction("regressor-model-fit", "advanced"), false);
+  assert.equal(h.posted.length, 0);
+  assert.match(h.nodes["alert-text"].textContent, /Timestamp Column/);
+});
