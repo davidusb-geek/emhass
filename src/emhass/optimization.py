@@ -416,9 +416,6 @@ def _coordinated_plant_problem(plant_conf: dict) -> str | None:
         if curves:
             # The coordinator models a hybrid inverter by its scalar efficiencies.
             return f"{' and '.join(curves)}; the coordinator models efficiencies, not curves"
-    loss = plant_conf.get("battery_active_power_loss")
-    if any(loss if isinstance(loss, list | tuple) else [loss]):
-        return "battery_active_power_loss is set; the coordinator does not model it"
     return None
 
 
@@ -12347,6 +12344,24 @@ class Optimization:
                 self.param_soc_high_gap[k].value = high_gap_wh
                 self.param_soc_low_required[k].value = 1.0 if low_gap_wh > 0 else 0.0
                 self.param_soc_high_required[k].value = 1.0 if high_gap_wh > 0 else 0.0
+                # A battery that cannot move as much as its battery_active_power_loss
+                # never runs in that direction, so it cannot recover either.
+                active_loss = batt_conf["active_power_loss"][k]
+                if low_gap_wh > 0 and batt_conf["charge_power_max"][k] < active_loss:
+                    self.logger.warning(
+                        f"Battery {k}: soc_init={soc_init_list[k]} is below soc_min and "
+                        "battery_charge_power_max is below battery_active_power_loss; the "
+                        "minimum SOC is not enforced for it in this run."
+                    )
+                    self.param_soc_low_required[k].value = 0.0
+                max_discharge = batt_conf["eff_dis"][k] * batt_conf["discharge_power_max"][k]
+                if high_gap_wh > 0 and max_discharge < active_loss:
+                    self.logger.warning(
+                        f"Battery {k}: soc_init={soc_init_list[k]} is above soc_max and "
+                        "battery_discharge_power_max is below battery_active_power_loss; the "
+                        "maximum SOC is not enforced for it in this run."
+                    )
+                    self.param_soc_high_required[k].value = 0.0
                 # A partly available battery (EV) can only recover into its SOC
                 # band while connected, and a discharge budget caps how far it
                 # can come down. When the gap exceeds what the window or the

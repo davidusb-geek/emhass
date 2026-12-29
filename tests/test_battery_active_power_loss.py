@@ -15,7 +15,7 @@ import pandas as pd
 import pytest
 
 from emhass.command_line import OptimizationCache
-from emhass.optimization import _coordinated_plant_problem
+from emhass.coordinator.backend import unsupported
 from tests.test_inverter_power_curves import (
     AC_DC,
     CHEAP_THEN_DEAR,
@@ -201,13 +201,38 @@ def test_unreachable_soc_recovery_is_relaxed(hybrid):
     np.testing.assert_allclose(res["P_batt"].to_numpy(), 0.0, atol=1.0)
 
 
+@pytest.mark.parametrize("hybrid", [True, False])
+@pytest.mark.parametrize("soc_init", [0.1, 0.98])
+def test_recovery_is_relaxed_when_the_power_limits_are_below_the_loss(hybrid, soc_init):
+    """A battery that cannot move as much as its loss stays idle, so it cannot
+    recover into its SOC band. The plan leaves it there instead of being infeasible."""
+    plant = {
+        LOSS: 140,
+        "inverter_is_hybrid": hybrid,
+        "battery_charge_power_max": 100,
+        "battery_discharge_power_max": 100,
+        "battery_nominal_energy_capacity": 1000,
+        "battery_minimum_state_of_charge": 0.2,
+    }
+    _, res = _solve(plant, soc_init=soc_init, soc_final=0.5)
+    np.testing.assert_allclose(res["P_batt"].to_numpy(), 0.0, atol=1.0)
+
+
 @pytest.mark.parametrize(
-    "loss, declined",
-    [(None, False), (0, False), ([0, 0], False), (140, True), ([0, 140], True)],
+    "loss, use_battery, declined",
+    [
+        (None, True, False),
+        (0, True, False),
+        ([0], True, False),
+        (140, True, True),
+        ([140], True, True),
+        (140, False, False),
+    ],
 )
-def test_the_coordinator_declines_a_loss(loss, declined):
-    """The coordinated backend does not model the loss, so the default solver plans."""
-    reason = _coordinated_plant_problem({LOSS: loss})
+def test_the_coordinator_declines_a_loss(loss, use_battery, declined):
+    """The coordinated backend does not model the loss, so the default solver plans.
+    Without a battery the loss has no effect and the coordinator can plan."""
+    reason = unsupported({"set_use_battery": use_battery}, {LOSS: loss}, "profit", {})
     assert (LOSS in reason) if declined else (reason is None)
 
 
