@@ -1055,6 +1055,59 @@ def test_the_dry_run_url_returns_the_plan_and_writes_nothing(action):
     start.assert_not_called()
 
 
+@pytest.mark.parametrize("step_minutes", [15, 20, 30, 60])
+def test_energy_tax_dry_run_changes_the_battery_plan(step_minutes):
+    def configure(params):
+        params["optim_conf"].update(
+            set_use_battery=True, set_nodischarge_to_grid=False, number_of_deferrable_loads=0
+        )
+
+    start = pd.Timestamp("2027-01-05T00:00:00Z")
+    body = {
+        "optimization_time_step": step_minutes,
+        "time_zone": "UTC",
+        "prediction_horizon": 5,
+        "soc_init": 0.5,
+        "soc_final": 0.5,
+        "pv_power_forecast": [0] * 5,
+        "load_power_forecast": [0] * 5,
+        "load_cost_forecast": [0.20, 0.30, 0.30, 0.30, 0.30],
+        "prod_price_forecast": [0.10, 0.15, 0.15, 0.15, 0.15],
+    }
+    tax = {
+        "period": "day",
+        "rate_eur_per_kwh": 0.15,
+        "loss_factor": 1.10,
+        "window_start": start.isoformat(),
+        "measured_through": start.isoformat(),
+        "measured_charge_kwh": 0,
+        "measured_export_kwh": 0,
+        "quality": "complete",
+    }
+    with (
+        _data_copy() as data_path,
+        time_machine.travel(start.to_pydatetime(), tick=False),
+    ):
+        _write_params(data_path, configure)
+        with _web(data_path) as client, _from_file():
+            before = _files(data_path)
+
+            async def post(payload):
+                response = await client.post("/api/v1/dry-run/naive-mpc-optim", json=payload)
+                return response.status_code, await response.get_json()
+
+            off_status, off = asyncio.run(post(body))
+            on_status, on = asyncio.run(post({**body, "energy_tax_correction": tax}))
+        assert _files(data_path) == before
+
+    assert off_status == on_status == 200, (off["errors"], on["errors"])
+    assert off["status"] == on["status"] == "ok"
+    assert "energy_tax_refund_eur" not in off["plan"][0]
+    assert off["plan"][0]["P_grid_pos"] == pytest.approx(0)
+    assert on["plan"][0]["P_grid_pos"] > 0
+    assert sum(row["energy_tax_refund_eur"] for row in on["plan"]) > 0
+
+
 def test_a_group_budget_list_of_the_wrong_length_is_a_400():
     """A per-step deferrable_load_groups max_power list is checked against the
     run's horizon when the optimization starts (#1366). A wrong length is a 400
