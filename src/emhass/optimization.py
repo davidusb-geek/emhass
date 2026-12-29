@@ -7060,11 +7060,16 @@ class Optimization:
                 constraints.append(diff_neg >= ramp_down_limit_neg)
 
             # battery_active_power_loss: battery k only charges or discharges in a
-            # step where batt_active[k] is 1, and pays the loss in those steps.
+            # step where batt_active[k] is 1, and pays the loss in those steps. It
+            # must then move at least the loss itself (less never pays off), or a
+            # negative price would reward paying the loss with an idle battery.
             batt_active_k = self.vars.get("batt_active", [None] * self.n_batt)[k]
             if batt_active_k is not None:
                 constraints.append(p_sto_pos[k] <= cp.multiply(max_dis, batt_active_k))
                 constraints.append(-p_sto_neg[k] <= cp.multiply(max_chg, batt_active_k))
+                constraints.append(
+                    p_sto_pos[k] - p_sto_neg[k] >= batt_conf["active_power_loss"][k] * batt_active_k
+                )
 
             # Power & Binary Constraints
             # Discharge limit based on binary E[k]

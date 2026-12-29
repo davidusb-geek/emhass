@@ -24,6 +24,7 @@ from tests.test_inverter_power_curves import (
     _solve,
     _structure,
     build_optimization,
+    dc_of_ac,
 )
 
 LOSS = "battery_active_power_loss"
@@ -84,12 +85,39 @@ def test_loss_is_paid_on_the_dc_bus_exactly_while_the_battery_moves():
     np.testing.assert_allclose(hybrid, batt - loss * active, atol=1.0)
 
 
-def test_loss_and_inverter_curves_solve_together():
-    """The loss combines with both inverter curves and the battery still moves."""
+def test_curves_apply_to_the_dc_power_after_the_loss():
+    """No PV: the curves convert the battery power less the loss, in both directions."""
+    loss = 140.0
     curve = [[1000, 0.9], [5000, 0.95]]
-    opt, res = _solve({LOSS: 140, AC_DC: curve, DC_AC: curve})
-    assert opt.vars["batt_active"][0].value is not None
-    assert (np.abs(res["P_batt"].to_numpy()) > 1.0).any()
+    _, res = _solve({LOSS: loss, AC_DC: curve, DC_AC: curve})
+    batt = res["P_batt"].to_numpy()
+    hybrid = res["P_hybrid_inverter"].to_numpy()
+    charging, discharging = batt < -1.0, batt > 1.0
+    assert charging.any() and discharging.any()
+    np.testing.assert_allclose(
+        -batt[charging] + loss, dc_of_ac(curve, -hybrid[charging], "ac_dc"), atol=2.0
+    )
+    np.testing.assert_allclose(
+        batt[discharging] - loss, dc_of_ac(curve, hybrid[discharging], "dc_ac"), atol=2.0
+    )
+
+
+@pytest.mark.parametrize("hybrid", [True, False])
+def test_negative_prices_do_not_reward_the_loss_of_an_idle_battery(hybrid):
+    """Paid to consume, with a battery too small to be busy all day: the loss may
+    not be used as a load while the battery idles."""
+    loss = 140.0
+    plant = {
+        LOSS: loss,
+        "inverter_is_hybrid": hybrid,
+        "battery_minimum_state_of_charge": 0.59,
+        "battery_maximum_state_of_charge": 0.61,
+    }
+    opt, res = _solve(plant, frame=_frame([-0.05] * 8, export_price=-0.05))
+    active = np.round(opt.vars["batt_active"][0].value)
+    batt = np.abs(res["P_batt"].to_numpy())
+    assert np.all(batt[active == 1] >= loss - 1.0)
+    np.testing.assert_allclose(batt[active == 0], 0.0, atol=1.0)
 
 
 def test_trickle_use_is_avoided_when_the_loss_outweighs_the_spread():
