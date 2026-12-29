@@ -2793,6 +2793,19 @@ def _align_per_load_cost_maps(optim_conf, forecast_dates, optimization_time_step
         label = f"{key}[{index}]"
         if not entry:
             raise RuntimeParamError(f"{label} must not be an empty timestamp map")
+        # Pandas silently drops NaT and resamples the entire source span
+        # before selecting the requested grid. Bound that work even for a
+        # short MPC horizon, without changing the shared tariff pipeline.
+        try:
+            times = pd.to_datetime(list(entry), format="ISO8601", utc=True)
+            if times.hasnans:
+                raise ValueError
+            span = times.max().value - times.min().value
+        except (TypeError, ValueError, OverflowError):
+            raise RuntimeParamError(f"{label} has an invalid timestamp") from None
+        step = pd.to_timedelta(optimization_time_step, "minutes").value
+        if span >= MAX_SAVED_TIME_STEPS * step:
+            raise RuntimeParamError(f"{label} spans too many time steps")
         try:
             values, fault = _align_runtime_forecast_entry(
                 label, entry, forecast_dates, optimization_time_step, time_zone
