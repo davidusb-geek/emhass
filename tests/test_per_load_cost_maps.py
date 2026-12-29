@@ -38,8 +38,9 @@ class TestPerLoadCostMaps(unittest.TestCase):
     def test_invalid_maps_name_the_load(self):
         stamp = "2026-01-01T00:00:00Z"
         for entry in ({}, {"bad": 1}, {stamp: True}, {stamp: "1"}, {stamp: float("inf")}):
-            with self.subTest(entry=entry), self.assertRaisesRegex(
-                utils.RuntimeParamError, rf"{KEY}\[1\]"
+            with (
+                self.subTest(entry=entry),
+                self.assertRaisesRegex(utils.RuntimeParamError, rf"{KEY}\[1\]"),
             ):
                 utils._align_per_load_cost_maps({KEY: [None, entry]}, [stamp], 15, ZONE)
 
