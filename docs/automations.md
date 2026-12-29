@@ -26,7 +26,7 @@ The EMHASS web server (the add-on and Docker) can start the optimizations itself
 
 A saved change is used within half a minute, without a restart.
 
-The setup wizard asks for the day-ahead time and turns `continual_publish` on for you. With a battery it also offers the MPC runs and asks for the battery level sensor. It suggests them only if no deferrable loads are planned, because of the operating hours described below. Without a battery, set `scheduler_mpc_interval` on the configuration page.
+The setup wizard asks for the day-ahead time and turns `continual_publish` on for you. With a battery it also offers the MPC runs and asks for the battery level sensor. It suggests them only if no deferrable loads are planned, because of the operating hours described below. A new installation has an example load in its settings: tick "I have no devices for EMHASS to schedule" in the wizard to take it out. Without a battery, set `scheduler_mpc_interval` on the configuration page.
 
 What a scheduled run does:
 

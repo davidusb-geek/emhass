@@ -180,8 +180,10 @@ const STEPS = [
       "EMHASS can pick the cheapest or sunniest moments to run a device, for example a dishwasher, a heat pump or an EV charger. " +
       "Add one now and your first optimization gives you a real schedule.",
     fields: [
-      { key: "starter_load", label: "Add a device for EMHASS to schedule", type: "bool", uiOnly: true, rerender: true,
+      { key: "starter_load", label: "Add a device for EMHASS to schedule", type: "bool", uiOnly: true, rerender: true, visible: (a) => a.no_devices !== true,
         tip: "Leave this off to keep the devices already in your settings (they are listed below). You can add or change devices later on the configuration page." },
+      { key: "no_devices", label: "I have no devices for EMHASS to schedule", type: "bool", uiOnly: true, rerender: true, visible: (a) => a.has_devices === true && !starterOn(a),
+        tip: "A new installation has an example device in its settings, and EMHASS counts its power in every plan. Tick this to plan without any devices. You can add one later." },
       { key: "starter_name", label: "Name of the device", type: "text", uiOnly: true, optional: true, visible: starterOn,
         tip: "Only used in this wizard, to remind you which device you mean. EMHASS numbers its devices instead." },
       { key: "starter_power", label: "Power of the device", type: "number", uiOnly: true, unit: "W", min: 1, max: 100000, step: 1, visible: starterOn,
@@ -296,18 +298,18 @@ function mpcOn(answers) {
 function suggestedMpc(answers, config) {
   if (Number(config.scheduler_mpc_interval) > 0) return true;
   if (config.scheduler_enabled === true) return false;
-  return !starterOn(answers) && plannedDevices(config).length === 0;
+  return plannedDevices({ ...config, ...devicePatch(answers, config) }).length === 0;
 }
 
 // The warning about updates during the day for devices EMHASS schedules, or null without devices.
 function mpcWarning(answers, config) {
-  const devices = plannedDevices(starterOn(answers) ? { ...config, ...starterPatch(answers, config) } : config);
+  const devices = plannedDevices({ ...config, ...devicePatch(answers, config) });
   if (!mpcAsked(answers) || !devices.length) return null;
   return {
     title: "Be careful with updates during the day: your plan has a device to schedule",
     lines: [
       `Your settings plan ${devices.join(" and ")}. EMHASS does not know how long a device has already run today, so every update plans its full hours again. The device can then run much longer than you want.`,
-      "Leave the updates off if EMHASS switches this device. If you do not have it, set number_of_deferrable_loads to 0 on the configuration page.",
+      "Leave the updates off if EMHASS switches this device. If you have no such device, go back to the step about devices and tick \"I have no devices for EMHASS to schedule\".",
     ],
   };
 }
@@ -430,6 +432,7 @@ function initialAnswers(config) {
   }
   // The starter device starts from the first device in the settings
   const first = (key, fallback) => (Array.isArray(config[key]) && Number.isFinite(config[key][0]) ? config[key][0] : fallback);
+  answers.has_devices = plannedDevices(config).length > 0;
   answers.starter_name = "";
   answers.starter_power = first("nominal_power_of_deferrable_loads", 3000) || 3000;
   answers.starter_hours = first("operating_hours_of_each_deferrable_load", 2) || 2;
@@ -517,7 +520,7 @@ function buildConfigPatch(answers, config) {
     }
   }
   Object.assign(patch, priceMethodPatch(answers, config));
-  if (answers.starter_load === true) Object.assign(patch, starterPatch(answers, config));
+  Object.assign(patch, devicePatch(answers, config));
   // Keeps the published values up to date between two plans, as nothing else publishes them
   if (schedulerOn(answers)) patch.continual_publish = true;
   if (mpcAsked(answers) && !mpcOn(answers) && Number(config.scheduler_mpc_interval) > 0) patch.scheduler_mpc_interval = 0;
@@ -560,6 +563,12 @@ const DERIVED_LABELS = {
   production_price_forecast_sensor: "Sensor for the price for energy you send back",
 };
 
+// The device settings to change: the starter device, no devices at all, or nothing.
+function devicePatch(answers, config) {
+  if (starterOn(answers)) return starterPatch(answers, config);
+  return answers.no_devices === true ? { number_of_deferrable_loads: 0 } : {};
+}
+
 // The first device of the per-device lists in the settings; the other devices stay as they are
 // (EMHASS pads or trims the lists to number_of_deferrable_loads).
 function starterPatch(answers, config) {
@@ -601,11 +610,13 @@ function plannedDevices(config) {
   return devices;
 }
 
+const NO_DEVICES_NOTE = "EMHASS then plans without any devices. The devices in your settings are left out of the plan.";
+
 // The devices the settings already plan, for the device step when the user adds none.
 function deviceNote(config) {
   const devices = plannedDevices(config);
   return devices.length
-    ? `Your settings already plan ${devices.join(" and ")}. Leaving this off keeps them.`
+    ? `Your settings already plan ${devices.join(" and ")}. Leave both boxes empty to keep this.`
     : "Your settings plan no devices at the moment, so the first optimization only plans the battery and the solar power.";
 }
 
@@ -613,7 +624,8 @@ function deviceNote(config) {
 function changedRows(config, patch) {
   const rows = [];
   if (STARTER_KEYS.some((key) => key in patch)) {
-    const before = starterSummary(config);
+    const none = patch.number_of_deferrable_loads === 0;
+    const before = none ? plannedDevices(config).join(", ") || "none" : starterSummary(config);
     const after = starterSummary({ ...config, ...patch });
     if (before !== after) rows.push({ label: "Device to schedule", before, after });
   }
@@ -1041,8 +1053,13 @@ if (typeof document !== "undefined") {
     if (kept.length) {
       content.push(el("p", { class: "wizard-help", text: `Kept as in your settings (they hold a value per battery or per roof): ${kept.map((field) => field.label).join(", ")}. Change them on the configuration page.` }));
     }
-    if (step.id === "device" && !starterOn(state.answers)) content.push(el("p", { text: deviceNote(state.config) }));
-    const extra = (step.info || []).map((paragraph) => el("p", { text: paragraph }));
+    if (step.id === "device" && !starterOn(state.answers)) {
+      const noDevices = state.answers.no_devices === true;
+      content.push(el("p", { text: noDevices ? NO_DEVICES_NOTE : deviceNote(state.config) }));
+    }
+    // Without devices the advice about their power has nothing to say
+    const info = step.id === "device" && state.answers.no_devices === true ? [] : step.info || [];
+    const extra = info.map((paragraph) => el("p", { text: paragraph }));
     if (step.example) extra.push(copyBlock(step.example, "Example"));
     // collapse: the extra explanation stays folded until the user asks for it
     if (step.collapse && extra.length) {

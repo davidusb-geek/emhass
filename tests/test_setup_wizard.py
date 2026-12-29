@@ -414,7 +414,7 @@ def test_the_sensors_of_several_batteries_are_left_alone():
 def test_updates_are_suggested_only_without_devices_to_schedule():
     def suggested(starter, **config):
         return _run(
-            f"w.suggestedMpc({{starter_load: {starter}}}, {{...config, ...{json.dumps(config)}}})"
+            f"w.suggestedMpc({{starter_load: {starter}, starter_power: 2000, starter_hours: 2}}, {{...config, ...{json.dumps(config)}}})"
         )
 
     assert suggested("false", number_of_deferrable_loads=0) is True
@@ -434,6 +434,37 @@ def test_updates_with_a_device_to_schedule_come_with_a_warning():
 
     assert "3000 W for 4 h" in " ".join(warning()["lines"])
     assert warning(number_of_deferrable_loads=0) is None
+
+
+def test_the_example_device_can_be_taken_out_of_the_plan():
+    answers = "{...w.initialAnswers(config), no_devices: true}"
+    patch = _run(f"w.buildConfigPatch({answers}, config)")
+    assert patch["number_of_deferrable_loads"] == 0
+    # the other device settings stay, for when a device is added later
+    assert "nominal_power_of_deferrable_loads" not in patch
+    rows = _run(f"w.changedRows(config, w.buildConfigPatch({answers}, config))")
+    assert {
+        "label": "Device to schedule",
+        "before": "device 0 (3000 W for 4 h)",
+        "after": "none",
+    } in rows
+    # updates during the day are then suggested, without the warning
+    assert _run(f"w.suggestedMpc({answers}, config)") is True
+    ready = answers[:-1] + ", scheduler_enabled: true, set_use_battery: true}"
+    assert _run(f"w.mpcWarning({ready}, config)") is None
+
+
+def test_no_devices_is_asked_only_when_there_are_devices():
+    def keys(extra="", config="config"):
+        return _run(
+            "w.visibleFields(w.STEPS.find(s => s.id === 'device'), "
+            f"{{...w.initialAnswers({config}){extra}}}).map(f => f.key)"
+        )
+
+    assert keys() == ["starter_load", "no_devices"]
+    assert "no_devices" not in keys(config="{...config, number_of_deferrable_loads: 0}")
+    assert "no_devices" not in keys(", starter_load: true")
+    assert keys(", no_devices: true") == ["no_devices"]
 
 
 def test_prices_may_be_negative():
