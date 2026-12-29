@@ -4056,6 +4056,7 @@ class Forecast:
             if df is False:
                 return False
         # Generate Forecast based on Method
+        ml_steps = None
         if method == "typical":
             forecast_out = await self._get_load_forecast_typical()
             if forecast_out is False:
@@ -4078,6 +4079,7 @@ class Forecast:
                 elapsed = self.forecast_dates - self.forecast_dates[0]
                 tail = elapsed >= pd.Timedelta(hours=cutoff)
                 if tail.any():
+                    ml_steps = int(tail.argmax())
                     naive = self._get_load_forecast_naive(df)
                     forecast_out = forecast_out.where(~tail[:, None], naive)
                     self.logger.info("Load forecast switches from ML to naive after %d h", cutoff)
@@ -4127,6 +4129,8 @@ class Forecast:
                 negative.idxmax(),
             )
             p_load_forecast = p_load_forecast.clip(lower=0)
+        if ml_steps is not None:
+            p_load_forecast.attrs["ml_steps"] = ml_steps
         self.logger.debug("get_load_forecast returning:\n%s", p_load_forecast)
         return p_load_forecast
 

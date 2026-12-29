@@ -5177,6 +5177,11 @@ def _add_pv_quantile_traces(
         )
 
 
+def _load_method_label(conf: dict) -> str:
+    method = conf.get("effective_load_forecast_method") or conf.get("load_forecast_method")
+    return {"naive": "Naive", "mlforecaster": "ML Forecaster"}.get(str(method), str(method or ""))
+
+
 def _build_forecast_method_badges(
     has_pv: bool,
     has_load: bool,
@@ -5207,7 +5212,7 @@ def _build_forecast_method_badges(
     if has_load and conf.get("load_forecast_method"):
         badge_items.append(
             f'<span class="method-badge method-load">Load Forecast Method: '
-            f"<strong>{html.escape(str(conf['load_forecast_method']))}</strong></span>"
+            f"<strong>{html.escape(_load_method_label(conf))}</strong></span>"
         )
     if conf.get("costfun"):
         badge_items.append(
@@ -5664,7 +5669,7 @@ def _build_load_effectiveness_figure(df: pd.DataFrame, ui_meta: dict) -> str | N
         return None
 
     optim_conf = ui_meta.get("optim_conf") or {}
-    method = str(optim_conf.get("load_forecast_method") or "configured")
+    method = _load_method_label(optim_conf) or "configured"
     hist_raw = ui_meta.get("load_history_series")
 
     fig = go.Figure()

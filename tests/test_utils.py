@@ -2109,7 +2109,31 @@ class TestUtils(unittest.IsolatedAsyncioTestCase):
         self.assertIn("PV Forecast Method:", injection_dict["figure_pv_forecast"])
         self.assertIn("solcast", injection_dict["figure_pv_forecast"])
         self.assertIn("Load Forecast Method:", injection_dict["figure_pv_forecast"])
-        self.assertIn("mlforecaster", injection_dict["figure_pv_forecast"])
+        self.assertIn("ML Forecaster", injection_dict["figure_pv_forecast"])
+
+    def test_hybrid_load_result_label(self):
+        from emhass import web_server
+
+        df = self.df.copy()
+        load = pd.Series(500.0, index=df.index)
+        load.attrs["ml_steps"] = 3
+        conf = {"load_forecast_method": "mlforecaster"}
+        inputs = {
+            "optim_conf": conf,
+            "retrieve_hass_conf": {"optimization_time_step": pd.Timedelta(minutes=45)},
+            "p_load_forecast": load,
+        }
+        web_server._attach_ui_metadata(df, inputs)
+        label = f"ML (2.25h) + Naive ({(len(df) - 3) * 0.75:g}h)"
+        figures = utils.get_injection_dict(df)
+        self.assertIn(label, figures["figure_pv_forecast"])
+        self.assertIn(label, figures["figure_load_effectiveness"])
+        self.assertNotIn("effective_load_forecast_method", conf)
+        short = df.iloc[:3].copy()
+        web_server._attach_ui_metadata(short, inputs)
+        self.assertNotIn(
+            "effective_load_forecast_method", short.attrs["emhass_ui_meta"]["optim_conf"]
+        )
 
     def test_get_injection_dict_forecast_calibration_builds_two_figures(self):
         idx = pd.date_range("2026-11-01 00:00", periods=6, freq="30min", tz="UTC")
