@@ -389,7 +389,9 @@ You can mix formats in one request. For example, on a two-step, 15-minute grid s
 }
 ```
 
-Prices are absolute, not additions to the site tariff. Empty maps, invalid timestamps and non-numeric or non-finite prices in maps are rejected.
+Prices are absolute, not additions to the site tariff. Empty maps, invalid timestamps and non-numeric or non-finite prices in maps are rejected. The time between the earliest and latest timestamps in a map must be less than 23,040 optimization steps, even for a short MPC horizon.
+
+With `heat_topology` in replacement mode, the compiled topology replaces `cost_forecast_per_deferrable_load`, including both lists and timestamped maps. Set `cost_track` on the source to override its price; otherwise it uses the shared tariff.
 
 Example: heat pump on `deferrable0` keeps the electricity tariff; gas boiler on `deferrable1` is priced against a flat gas rate of `0.085 €/kWh`:
 
