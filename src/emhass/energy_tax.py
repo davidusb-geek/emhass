@@ -46,23 +46,9 @@ def windows(config, index, time_zone, step):
     end_periods = last_instants.tz_convert(time_zone).tz_localize(None).to_period(frequency)
     if not (periods == end_periods).all():
         raise RuntimeParamError("energy_tax_correction steps cannot cross settlement boundaries")
-    try:
-        as_of = pd.Timestamp(config.get("measured_through"))
-        window_start = pd.Timestamp(config.get("window_start"))
-    except (TypeError, ValueError):
-        raise RuntimeParamError("energy_tax_correction requires valid timestamps") from None
-    if (
-        as_of != index[0]
-        or window_start.tzinfo is None
-        or window_start.tz_convert(time_zone).tz_localize(None) != periods[0].start_time
-    ):
-        raise RuntimeParamError(
-            "energy_tax_correction opening balance must match the forecast start"
-        )
-    if (as_of - window_start) % step:
-        raise RuntimeParamError("energy_tax_correction requires complete opening balance steps")
-    if window_start == as_of and (opening_charge or opening_export):
-        raise RuntimeParamError("energy_tax_correction requires zero balances at a new window")
+    _validate_opening_balance(
+        config, index[0], periods[0].start_time, time_zone, step, opening_charge, opening_export
+    )
 
     edges = [0, *(np.flatnonzero(periods[1:] != periods[:-1]) + 1), len(index)]
     groups = [
@@ -74,6 +60,29 @@ def windows(config, index, time_zone, step):
         for start, end in zip(edges[:-1], edges[1:], strict=True)
     ]
     return rate, factor, step.total_seconds() / 3_600_000, groups
+
+
+def _validate_opening_balance(
+    config, forecast_start, period_start, time_zone, step, opening_charge, opening_export
+):
+    """Check that the measured balance covers complete steps up to the forecast."""
+    try:
+        as_of = pd.Timestamp(config.get("measured_through"))
+        window_start = pd.Timestamp(config.get("window_start"))
+    except (TypeError, ValueError):
+        raise RuntimeParamError("energy_tax_correction requires valid timestamps") from None
+    if (
+        as_of != forecast_start
+        or window_start.tzinfo is None
+        or window_start.tz_convert(time_zone).tz_localize(None) != period_start
+    ):
+        raise RuntimeParamError(
+            "energy_tax_correction opening balance must match the forecast start"
+        )
+    if (as_of - window_start) % step:
+        raise RuntimeParamError("energy_tax_correction requires complete opening balance steps")
+    if window_start == as_of and (opening_charge or opening_export):
+        raise RuntimeParamError("energy_tax_correction requires zero balances at a new window")
 
 
 def objective(settlement, grid_import, grid_export, charge, discharge, constraints):

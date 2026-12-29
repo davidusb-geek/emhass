@@ -33,10 +33,13 @@ def test_measured_baseline_and_daily_reset():
     results = energy_tax.results(settlement, *flows)
     assert results["energy_tax_linked_export_kwh"] == pytest.approx([1, 0, 1, 0])
     assert results["energy_tax_refund_eur"] == pytest.approx([0.09, 0, 0, 0])
+    step = pd.Timedelta(minutes=15)
+    later_start = index[1:]
     with pytest.raises(RuntimeParamError, match="forecast start"):
-        energy_tax.windows(config, index[1:], "Europe/Amsterdam", pd.Timedelta(minutes=15))
+        energy_tax.windows(config, later_start, "Europe/Amsterdam", step)
+    index_with_gap = index.delete(1)
     with pytest.raises(RuntimeParamError, match="complete steps"):
-        energy_tax.windows(config, index.delete(1), "Europe/Amsterdam", pd.Timedelta(minutes=15))
+        energy_tax.windows(config, index_with_gap, "Europe/Amsterdam", step)
 
 
 @pytest.mark.parametrize(
