@@ -11,6 +11,7 @@ const OPTIMIZATION_TIMEOUT_MS = 300000;
 // When the daily plan is made: early in the morning, or after tomorrow's dynamic prices arrive
 const DEFAULT_PLAN_TIME = "05:30";
 const DYNAMIC_PLAN_TIME = "13:30";
+const DEFAULT_MPC_MINUTES = 30;
 
 const WEATHER_OPTIONS = [
   { value: "open-meteo", label: "Open-Meteo (free, no account needed)" },
@@ -213,6 +214,13 @@ const STEPS = [
       { key: "scheduler_dayahead_time", label: "Time to make the plan", type: "time", visible: schedulerOn,
         help: "With dynamic prices, choose a time after tomorrow's prices have arrived, often around 13:00.",
         tip: "The local time at which EMHASS makes the plan, once a day. A plan is not made up for if EMHASS was not running at that time." },
+      { key: "mpc_on", label: "Also update the plan during the day (MPC)", type: "bool", uiOnly: true, rerender: true, visible: mpcAsked,
+        tip: "The daily plan assumes your battery starts at its target level. With this on, EMHASS also makes a fresh plan several times a day, from the real battery level and the latest forecasts. This is called MPC (model predictive control)." },
+      { key: "scheduler_mpc_interval", label: "Update the plan every", type: "number", integer: true, unit: "minutes", min: 1, max: 1440, step: 1, visible: mpcOn,
+        tip: "30 means at every full and half hour. Every update takes some computing time, so use a longer interval on a small computer." },
+      { key: "sensor_battery_state_of_charge", label: "Battery level sensor", type: "text", list: true, visible: mpcOn, entity: { domain: "sensor", unit: "%" },
+        help: "The sensor with the current level of your battery in percent. Only sensors that measure in % are listed.",
+        tip: "EMHASS starts every update from this level. If it cannot read the sensor, it skips that update and keeps the plan it has." },
     ],
     details: {
       visible: schedulerOn,
@@ -274,6 +282,36 @@ function schedulerOn(answers) {
   return answers.scheduler_enabled === true;
 }
 
+// The wizard offers updates during the day with a battery only: without one they add little.
+function mpcAsked(answers) {
+  return schedulerOn(answers) && answers.set_use_battery === true;
+}
+
+function mpcOn(answers) {
+  return mpcAsked(answers) && answers.mpc_on === true;
+}
+
+// Whether to suggest updates during the day: a choice already in the settings stays. With devices
+// to schedule it is not suggested, as every update plans their full hours again.
+function suggestedMpc(answers, config) {
+  if (Number(config.scheduler_mpc_interval) > 0) return true;
+  if (config.scheduler_enabled === true) return false;
+  return !starterOn(answers) && plannedDevices(config).length === 0;
+}
+
+// The warning about updates during the day for devices EMHASS schedules, or null without devices.
+function mpcWarning(answers, config) {
+  const devices = plannedDevices(starterOn(answers) ? { ...config, ...starterPatch(answers, config) } : config);
+  if (!mpcAsked(answers) || !devices.length) return null;
+  return {
+    title: "Be careful with updates during the day: your plan has a device to schedule",
+    lines: [
+      `Your settings plan ${devices.join(" and ")}. EMHASS does not know how long a device has already run today, so every update plans its full hours again. The device can then run much longer than you want.`,
+      "Leave the updates off if EMHASS switches this device. If you do not have it, set number_of_deferrable_loads to 0 on the configuration page.",
+    ],
+  };
+}
+
 // The time to suggest for the daily plan. A time the user set stays; the default moves to after
 // tomorrow's prices have arrived with a dynamic contract.
 function suggestedPlanTime(answers, config) {
@@ -292,7 +330,7 @@ function visibleFields(step, answers) {
 
 // The fields of a step that hold a value per battery, which the wizard leaves alone.
 function keptFields(step, answers) {
-  return step.fields.filter((field) => (answers.kept || []).includes(field.key));
+  return step.fields.filter((field) => (answers.kept || []).includes(field.key) && (!field.visible || field.visible(answers)));
 }
 
 function fieldByKey(key) {
@@ -397,6 +435,7 @@ function initialAnswers(config) {
   answers.starter_hours = first("operating_hours_of_each_deferrable_load", 2) || 2;
   answers.time_step_minutes = Number(config.optimization_time_step) || 30;
   answers.mpc_scheduled = Number(config.scheduler_mpc_interval) > 0;
+  answers.scheduler_mpc_interval = Number(config.scheduler_mpc_interval) || DEFAULT_MPC_MINUTES;
   // Open-Meteo works without an account: suggest it while the settings hold no known method
   if (!WEATHER_OPTIONS.some((option) => option.value === answers.weather_forecast_method)) {
     answers.weather_forecast_method = "open-meteo";
@@ -412,7 +451,9 @@ function initialAnswers(config) {
   // A number the settings hold per battery (a list) is kept as it is: the wizard asks for one value
   // (several roofs keep the three panel settings together, as their lists must stay the same length)
   const severalRoofs = ROOF_KEYS.some((key) => Array.isArray(config[key]) && config[key].length > 1);
+  const severalBatteries = Number(config.number_of_batteries) > 1;
   answers.kept = ALL_FIELDS.filter((field) => {
+    if (field.key === "sensor_battery_state_of_charge") return severalBatteries || (Array.isArray(config[field.key]) && config[field.key].length > 1);
     if (field.type !== "number" || field.uiOnly || !Array.isArray(config[field.key])) return false;
     return !field.list || severalRoofs;
   }).map((field) => field.key);
@@ -447,7 +488,7 @@ function validateStep(step, answers) {
     }
   }
   // Without a time there is no daily plan; that is fine only when MPC runs are scheduled
-  if (step.id === "schedule" && schedulerOn(answers) && !answers.scheduler_dayahead_time && !answers.mpc_scheduled) {
+  if (step.id === "schedule" && schedulerOn(answers) && !answers.scheduler_dayahead_time && !(mpcAsked(answers) ? mpcOn(answers) : answers.mpc_scheduled)) {
     problems.push("Time to make the plan: enter a time, for example 05:30.");
   }
   if (step.id === "battery" && problems.length === 0) {
@@ -470,6 +511,7 @@ function buildConfigPatch(answers, config) {
         if (field.list && Array.isArray(config[field.key])) value = [value];
       } else if (field.type === "text") {
         value = String(value).trim();
+        if (field.list && Array.isArray(config[field.key])) value = [value];
       }
       patch[field.key] = value;
     }
@@ -478,6 +520,7 @@ function buildConfigPatch(answers, config) {
   if (answers.starter_load === true) Object.assign(patch, starterPatch(answers, config));
   // Keeps the published values up to date between two plans, as nothing else publishes them
   if (schedulerOn(answers)) patch.continual_publish = true;
+  if (mpcAsked(answers) && !mpcOn(answers) && Number(config.scheduler_mpc_interval) > 0) patch.scheduler_mpc_interval = 0;
   return patch;
 }
 
@@ -544,8 +587,8 @@ function starterSummary(config) {
   return power > 0 && hours > 0 ? `${power} W for ${hours} h` : "none";
 }
 
-// The devices the settings already plan, for the device step when the user adds none.
-function deviceNote(config) {
+// The devices the settings plan, in words.
+function plannedDevices(config) {
   const count = Number(config.number_of_deferrable_loads);
   const power = config.nominal_power_of_deferrable_loads || [];
   const hours = config.operating_hours_of_each_deferrable_load || [];
@@ -555,6 +598,12 @@ function deviceNote(config) {
     if (Array.isArray(power[i])) devices.push(`device ${i} (a power profile)`);
     else if (power[i] > 0 && hours[i] > 0) devices.push(`device ${i} (${power[i]} W for ${hours[i]} h)`);
   }
+  return devices;
+}
+
+// The devices the settings already plan, for the device step when the user adds none.
+function deviceNote(config) {
+  const devices = plannedDevices(config);
   return devices.length
     ? `Your settings already plan ${devices.join(" and ")}. Leaving this off keeps them.`
     : "Your settings plan no devices at the moment, so the first optimization only plans the battery and the solar power.";
@@ -588,7 +637,8 @@ function scheduleSummary(config) {
     lines.push(`Every day at ${config.scheduler_dayahead_time} it makes a new plan and shares it with Home Assistant.`);
   }
   if (Number(config.scheduler_mpc_interval) > 0) {
-    lines.push(`It also updates the plan every ${config.scheduler_mpc_interval} minutes, as set on the configuration page.`);
+    const start = config.set_use_battery === true ? ", starting from the real level of your battery" : "";
+    lines.push(`It also updates the plan every ${config.scheduler_mpc_interval} minutes${start}.`);
   }
   lines.push(
     "In between, it keeps the values in Home Assistant up to date. After a restart of EMHASS that starts again with the next plan, or when you run an optimization yourself.",
@@ -881,6 +931,7 @@ if (typeof document !== "undefined") {
       input = el("input", { type: "checkbox", id });
       input.checked = value === true;
       input.addEventListener("change", (event) => {
+        state.typed.add(field.key);
         state.answers[field.key] = event.target.checked;
         if (field.rerender) render();
       });
@@ -959,6 +1010,7 @@ if (typeof document !== "undefined") {
     if (step.id === "schedule" && !state.typed.has("scheduler_dayahead_time")) {
       state.answers.scheduler_dayahead_time = suggestedPlanTime(state.answers, state.opened);
     }
+    if (step.id === "schedule" && !state.typed.has("mpc_on")) state.answers.mpc_on = suggestedMpc(state.answers, state.opened);
 
     const content = [el("h2", { text: step.title })];
     if (step.intro) content.push(el("p", { class: "wizard-intro", text: step.intro }));
@@ -980,6 +1032,10 @@ if (typeof document !== "undefined") {
           copyBlock(secrets.example, "Lines for your secrets file"),
         ])
       );
+    }
+    const warning = step.id === "schedule" ? mpcWarning(state.answers, state.opened) : null;
+    if (warning) {
+      content.push(el("div", { class: "wizard-callout", role: "note" }, [el("strong", { text: warning.title }), ...warning.lines.map((line) => el("p", { text: line }))]));
     }
     const kept = keptFields(step, state.answers);
     if (kept.length) {
@@ -1183,5 +1239,5 @@ if (typeof document !== "undefined") {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { emhassBaseUrl, restCommandYaml, SECRETS_YAML, automationYaml, STEPS, visibleSteps, visibleFields, initialAnswers, validateStep, buildConfigPatch, changedKeys, changedRows, secretsHelp, haStatusMessage, suggestedPlanTime, scheduleSummary, starterPatch, optimizationHints, logLines, deviceNote, starterSummary };
+  module.exports = { emhassBaseUrl, restCommandYaml, SECRETS_YAML, automationYaml, STEPS, visibleSteps, visibleFields, initialAnswers, validateStep, buildConfigPatch, changedKeys, changedRows, secretsHelp, haStatusMessage, suggestedPlanTime, suggestedMpc, mpcWarning, scheduleSummary, starterPatch, optimizationHints, logLines, deviceNote, starterSummary };
 }

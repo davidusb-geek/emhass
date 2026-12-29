@@ -141,7 +141,7 @@
     },
     "sensor_battery_state_of_charge": {
       "friendly_name": "Sensor battery state of charge",
-      "Description": "The name of the measured battery state of charge sensor in percent from Home Assistant, used by battery self-identification. Only retrieved when set_use_battery_identification is true. For example: ‘sensor.battery_state_of_charge’. With number_of_batteries > 1, provide a list of exactly number_of_batteries entity ids, one per battery, index-matched to the battery config lists; a single sensor is never broadcast to more than one battery.",
+      "Description": "The name of the measured battery state of charge sensor in percent from Home Assistant, used by the scheduled MPC runs (scheduler_mpc_interval) and by battery self-identification. Its history is only retrieved when set_use_battery_identification is true. For example: ‘sensor.battery_state_of_charge’. With number_of_batteries > 1, provide a list of exactly number_of_batteries entity ids, one per battery, index-matched to the battery config lists; a single sensor is never broadcast to more than one battery.",
       "input": "array.string",
       "default_value": "sensor.battery_state_of_charge",
       "unit": "none"

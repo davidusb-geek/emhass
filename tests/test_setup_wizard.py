@@ -42,6 +42,7 @@ _CONFIG = {
     "scheduler_enabled": False,
     "scheduler_dayahead_time": "05:30",
     "scheduler_mpc_interval": 0,
+    "sensor_battery_state_of_charge": "sensor.battery_state_of_charge",
 }
 
 
@@ -265,7 +266,7 @@ def test_connection_banner_messages():
 
 def test_power_pickers_list_watts_and_kilowatts_and_say_how_the_sign_works():
     fields = _run(
-        "w.STEPS.flatMap(s => s.fields).filter(f => f.entity && f.key !== 'load_cost_forecast_sensor').map(f => [f.entity.unit, !!f.signNote])"
+        "w.STEPS.flatMap(s => s.fields).filter(f => f.entity && !['load_cost_forecast_sensor', 'sensor_battery_state_of_charge'].includes(f.key)).map(f => [f.entity.unit, !!f.signNote])"
     )
     assert fields
     assert all(f == ["W,kW", True] for f in fields)
@@ -319,7 +320,7 @@ def test_the_scheduler_also_keeps_the_values_up_to_date():
     assert patch["scheduler_enabled"] is True
     assert patch["scheduler_dayahead_time"] == "05:30"
     assert patch["continual_publish"] is True
-    # set on the configuration page only, so the wizard leaves it alone
+    # only asked with a battery, so the wizard leaves it alone here
     assert "scheduler_mpc_interval" not in patch
     rows = _run(f"w.changedRows(config, w.buildConfigPatch({answers}, config))")
     assert {
@@ -359,6 +360,80 @@ def test_the_last_page_says_when_the_scheduler_runs():
     assert "minutes" not in text
     both = " ".join(_run("w.scheduleSummary({...config, scheduler_mpc_interval: 30})"))
     assert "every 30 minutes" in both
+
+
+def _mpc_patch(answers, config=None):
+    """The patch with a battery and the scheduler on, and these answers and settings."""
+    settings = f"{{...config, ...{json.dumps(config or {})}}}"
+    given = {"set_use_battery": True, "scheduler_enabled": True, **answers}
+    return _run(
+        f"w.buildConfigPatch({{...w.initialAnswers({settings}), ...{json.dumps(given)}}}, {settings})"
+    )
+
+
+def test_updates_during_the_day_are_asked_with_a_battery_only():
+    def keys(battery):
+        return _run(
+            "w.visibleFields(w.STEPS.find(s => s.id === 'schedule'), {...w.initialAnswers(config), "
+            f"scheduler_enabled: true, mpc_on: true, set_use_battery: {battery}}}).map(f => f.key)"
+        )
+
+    asked = {"mpc_on", "scheduler_mpc_interval", "sensor_battery_state_of_charge"}
+    assert asked <= set(keys("true"))
+    assert not asked & set(keys("false"))
+
+
+def test_updates_during_the_day_save_the_interval_and_the_battery_sensor():
+    patch = _mpc_patch({"mpc_on": True, "sensor_battery_state_of_charge": "sensor.my_soc"})
+    assert patch["scheduler_mpc_interval"] == 30
+    assert patch["sensor_battery_state_of_charge"] == "sensor.my_soc"
+    assert "mpc_on" not in patch
+    as_list = _mpc_patch(
+        {"mpc_on": True, "sensor_battery_state_of_charge": "sensor.my_soc"},
+        {"sensor_battery_state_of_charge": ["sensor.old"]},
+    )
+    assert as_list["sensor_battery_state_of_charge"] == ["sensor.my_soc"]
+
+
+def test_turning_the_updates_off_clears_the_interval():
+    assert (
+        _mpc_patch({"mpc_on": False}, {"scheduler_mpc_interval": 15})["scheduler_mpc_interval"] == 0
+    )
+    assert "scheduler_mpc_interval" not in _mpc_patch({"mpc_on": False})
+
+
+def test_the_sensors_of_several_batteries_are_left_alone():
+    patch = _mpc_patch(
+        {"mpc_on": True},
+        {"number_of_batteries": 2, "sensor_battery_state_of_charge": ["sensor.a", "sensor.b"]},
+    )
+    assert patch["scheduler_mpc_interval"] == 30
+    assert "sensor_battery_state_of_charge" not in patch
+
+
+def test_updates_are_suggested_only_without_devices_to_schedule():
+    def suggested(starter, **config):
+        return _run(
+            f"w.suggestedMpc({{starter_load: {starter}}}, {{...config, ...{json.dumps(config)}}})"
+        )
+
+    assert suggested("false", number_of_deferrable_loads=0) is True
+    assert suggested("true", number_of_deferrable_loads=0) is False
+    assert suggested("false") is False
+    # a choice already in the settings stays
+    assert suggested("false", scheduler_mpc_interval=15) is True
+    assert suggested("false", number_of_deferrable_loads=0, scheduler_enabled=True) is False
+
+
+def test_updates_with_a_device_to_schedule_come_with_a_warning():
+    def warning(**config):
+        return _run(
+            "w.mpcWarning({scheduler_enabled: true, set_use_battery: true}, "
+            f"{{...config, ...{json.dumps(config)}}})"
+        )
+
+    assert "3000 W for 4 h" in " ".join(warning()["lines"])
+    assert warning(number_of_deferrable_loads=0) is None
 
 
 def test_prices_may_be_negative():
