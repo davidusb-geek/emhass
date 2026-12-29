@@ -38,6 +38,10 @@ _CONFIG = {
     "surface_tilt": [30],
     "surface_azimuth": [205],
     "modules_per_string": [16],
+    "continual_publish": False,
+    "scheduler_enabled": False,
+    "scheduler_dayahead_time": "05:30",
+    "scheduler_mpc_interval": 0,
 }
 
 
@@ -55,7 +59,15 @@ def _run(expression: str):
 
 def test_no_equipment_asks_only_the_common_steps():
     ids = _run("w.visibleSteps(w.initialAnswers(config), config).map(s => s.id)")
-    assert ids == ["welcome", "installation", "consumption", "prices", "device", "review"]
+    assert ids == [
+        "welcome",
+        "installation",
+        "consumption",
+        "prices",
+        "device",
+        "schedule",
+        "review",
+    ]
 
 
 def test_equipment_adds_its_steps():
@@ -71,6 +83,7 @@ def test_equipment_adds_its_steps():
         "consumption",
         "prices",
         "device",
+        "schedule",
         "review",
     ]
 
@@ -121,7 +134,15 @@ def test_dynamic_contract_asks_for_the_price_sensor_and_sets_the_sensor_method()
     )
     ids = _run(f"w.visibleSteps({answers}, config).map(s => s.id)")
     # the sell price comes from the same sensor, so the prices step is not asked
-    assert ids == ["welcome", "installation", "consumption", "dynamic", "device", "review"]
+    assert ids == [
+        "welcome",
+        "installation",
+        "consumption",
+        "dynamic",
+        "device",
+        "schedule",
+        "review",
+    ]
     patch = _run(f"w.buildConfigPatch({answers}, config)")
     assert patch["load_cost_forecast_method"] == "sensor"
     assert patch["load_cost_forecast_sensor"] == "sensor.nordpool"
@@ -150,6 +171,7 @@ def test_dynamic_contract_with_a_fixed_sell_price_still_asks_for_it():
         "dynamic",
         "prices",
         "device",
+        "schedule",
         "review",
     ]
     patch = _run(f"w.buildConfigPatch({answers}, config)")
@@ -282,6 +304,61 @@ def test_the_starter_automation_calls_the_two_rest_commands():
     assert 'minutes: "/15"' in dynamic
     # the plan itself is never made more than once a day
     assert dynamic.count("rest_command.emhass_dayahead") == 1
+
+
+def test_the_scheduler_is_off_until_it_is_chosen():
+    patch = _run("w.buildConfigPatch(w.initialAnswers(config), config)")
+    assert patch["scheduler_enabled"] is False
+    assert "scheduler_dayahead_time" not in patch
+    assert "continual_publish" not in patch
+
+
+def test_the_scheduler_also_keeps_the_values_up_to_date():
+    answers = "{...w.initialAnswers(config), scheduler_enabled: true}"
+    patch = _run(f"w.buildConfigPatch({answers}, config)")
+    assert patch["scheduler_enabled"] is True
+    assert patch["scheduler_dayahead_time"] == "05:30"
+    assert patch["continual_publish"] is True
+    # set on the configuration page only, so the wizard leaves it alone
+    assert "scheduler_mpc_interval" not in patch
+    rows = _run(f"w.changedRows(config, w.buildConfigPatch({answers}, config))")
+    assert {
+        "label": "Keep the values in Home Assistant up to date between plans",
+        "before": "No",
+        "after": "Yes",
+    } in rows
+
+
+def test_the_suggested_plan_time_waits_for_dynamic_prices():
+    def suggested(dynamic, **config):
+        answers = json.dumps({"dynamic_contract": dynamic})
+        return _run(f"w.suggestedPlanTime({answers}, {{...config, ...{json.dumps(config)}}})")
+
+    assert suggested(False) == "05:30"
+    assert suggested(True) == "13:30"
+    # a time that was chosen before stays
+    assert suggested(True, scheduler_dayahead_time="14:15") == "14:15"
+    assert suggested(True, scheduler_enabled=True) == "05:30"
+
+
+def test_the_scheduler_needs_a_time_unless_mpc_runs_are_scheduled():
+    def problems(interval):
+        return _run(
+            "w.validateStep(w.STEPS.find(s => s.id === 'schedule'), "
+            f"{{...w.initialAnswers({{...config, scheduler_mpc_interval: {interval}}}), "
+            "scheduler_enabled: true, scheduler_dayahead_time: ''})"
+        )
+
+    assert len(problems(0)) == 1
+    assert problems(30) == []
+
+
+def test_the_last_page_says_when_the_scheduler_runs():
+    text = " ".join(_run("w.scheduleSummary({...config, scheduler_dayahead_time: '13:30'})"))
+    assert "Every day at 13:30" in text
+    assert "minutes" not in text
+    both = " ".join(_run("w.scheduleSummary({...config, scheduler_mpc_interval: 30})"))
+    assert "every 30 minutes" in both
 
 
 def test_prices_may_be_negative():
