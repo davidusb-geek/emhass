@@ -44,6 +44,23 @@ class TestPerLoadCostMaps(unittest.TestCase):
             ):
                 utils._align_per_load_cost_maps({KEY: [None, entry]}, [stamp], 15, ZONE)
 
+    def test_missing_timestamp_among_valid_prices(self):
+        stamp = "2026-01-01T00:00:00Z"
+        for missing in ("", "NaT"):
+            conf = {KEY: [None, {stamp: 0.1, missing: 0.2}]}
+            with self.assertRaisesRegex(utils.RuntimeParamError, rf"{KEY}\[1\]"):
+                utils._align_per_load_cost_maps(conf, [stamp], 15, ZONE)
+
+    def test_excessive_span_rejected_before_resampling(self):
+        dates = ["2026-01-01T00:00:00Z", "2026-01-01T00:01:00Z"]
+        prices = {"1900-01-01T00:00:00Z": 0.1, "2100-01-01T00:00:00Z": 0.2}
+        with (
+            patch.object(utils, "_align_runtime_forecast_mapping") as align,
+            self.assertRaisesRegex(utils.RuntimeParamError, rf"{KEY}\[0\] spans"),
+        ):
+            utils._align_per_load_cost_maps({KEY: [prices]}, dates, 1, ZONE)
+        align.assert_not_called()
+
     def test_dst_and_substep_ramp(self):
         for day in ("2026-03-29", "2026-10-25"):
             grid = pd.date_range(day, periods=12, freq="30min", tz=ZONE)
