@@ -17,8 +17,8 @@ import traceback
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 
 from emhass import battery_identification, last_run, plan_store, state_files, utils

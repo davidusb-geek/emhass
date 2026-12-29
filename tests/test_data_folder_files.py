@@ -21,7 +21,7 @@ import stat
 import types
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import orjson
+import meteorjson as orjson
 import pandas as pd
 import pytest
 

@@ -13,8 +13,8 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from unittest.mock import patch
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 import pytz
 
@@ -4279,7 +4279,7 @@ class TestUtils(unittest.IsolatedAsyncioTestCase):
         only via an inline .get() default, unreachable from any config file)."""
         import csv as csv_mod
 
-        import orjson as _orjson
+        import meteorjson as _orjson
 
         defaults = _orjson.loads(open(emhass_conf["defaults_path"], "rb").read())
         self.assertIn("cop_hx_approach", defaults)

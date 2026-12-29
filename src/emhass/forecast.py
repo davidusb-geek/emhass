@@ -51,8 +51,8 @@ from urllib.parse import quote
 
 import aiofiles
 import aiohttp
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 import pytz
 from pvlib.irradiance import disc

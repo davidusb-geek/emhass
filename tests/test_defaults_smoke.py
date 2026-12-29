@@ -2,8 +2,8 @@ import copy
 import pathlib
 import unittest
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 
 from emhass import utils

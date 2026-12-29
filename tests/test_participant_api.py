@@ -24,8 +24,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Self
 from unittest import mock
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 import pytest
 import time_machine

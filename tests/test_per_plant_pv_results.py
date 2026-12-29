@@ -13,8 +13,8 @@ import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 from pandas.testing import assert_frame_equal
 

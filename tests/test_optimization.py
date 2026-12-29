@@ -12,8 +12,8 @@ from unittest import mock
 import aiofiles
 import cvxpy as cp
 import highspy
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 from pandas.testing import assert_series_equal
 

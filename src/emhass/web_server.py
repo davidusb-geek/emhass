@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 import aiofiles
 import jinja2
-import orjson
+import meteorjson as orjson
 import pandas as pd
 import uvicorn
 import yaml
@@ -60,11 +60,11 @@ from emhass.command_line import (
     weather_forecast_cache,
 )
 from emhass.connection_manager import close_global_connection, get_websocket_client, is_connected
+from emhass.retrieve_hass import RetrieveHass
 from emhass.techno_economic import (
     compute_battery_techno_economic,
     get_injection_dict_battery_roi,
 )
-from emhass.retrieve_hass import RetrieveHass
 from emhass.utils import (
     DRY_RUN_ACTIONS,
     DRY_RUN_FLAGS,

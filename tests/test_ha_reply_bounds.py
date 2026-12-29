@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
-import orjson
+import meteorjson as orjson
 import pandas as pd
 from aiohttp import web
 from websockets.asyncio.server import serve
