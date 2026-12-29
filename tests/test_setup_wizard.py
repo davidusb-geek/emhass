@@ -502,9 +502,7 @@ def test_separate_export_sensor_can_be_changed_when_user_opts_in():
 
 
 def test_dry_run_outcome_reports_each_case_clearly():
-    ok = _run(
-        "w.dryRunOutcome(200, {status: 'ok', plan: [{}, {}, {}], warnings: [], errors: []})"
-    )
+    ok = _run("w.dryRunOutcome(200, {status: 'ok', plan: [{}, {}, {}], warnings: [], errors: []})")
     assert ok["kind"] == "success"
     assert "3-step plan" in ok["messages"][0]
     assert "No existing live plan was replaced" in ok["messages"][0]
