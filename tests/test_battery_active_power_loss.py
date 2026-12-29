@@ -15,6 +15,7 @@ import pandas as pd
 import pytest
 
 from emhass.command_line import OptimizationCache
+from emhass.optimization import _coordinated_plant_problem
 from tests.test_inverter_power_curves import (
     AC_DC,
     CHEAP_THEN_DEAR,
@@ -180,6 +181,34 @@ def test_loss_invalidates_the_optimization_cache_key():
 def test_cheap_then_dear_still_solves_with_two_batteries():
     opt, res = _solve({LOSS: 140}, n_batt=2, frame=_frame(CHEAP_THEN_DEAR))
     assert len(opt.vars["batt_active"]) == 2
+
+
+@pytest.mark.parametrize("hybrid", [True, False])
+def test_unreachable_soc_recovery_is_relaxed(hybrid):
+    """Below soc_min with PV under the loss and no grid charging, the battery cannot
+    recover. The plan leaves it idle instead of being infeasible."""
+    plant = {
+        LOSS: 140,
+        "inverter_is_hybrid": hybrid,
+        "compute_curtailment": True,
+        "battery_nominal_energy_capacity": 1000,
+        "battery_minimum_state_of_charge": 0.3,
+    }
+    frame = _frame([0.2] * 8, pv=50.0, load=0.0)
+    _, res = _solve(
+        plant, {"set_nocharge_from_grid": True}, frame=frame, soc_init=0.2, soc_final=0.3
+    )
+    np.testing.assert_allclose(res["P_batt"].to_numpy(), 0.0, atol=1.0)
+
+
+@pytest.mark.parametrize(
+    "loss, declined",
+    [(None, False), (0, False), ([0, 0], False), (140, True), ([0, 140], True)],
+)
+def test_the_coordinator_declines_a_loss(loss, declined):
+    """The coordinated backend does not model the loss, so the default solver plans."""
+    reason = _coordinated_plant_problem({LOSS: loss})
+    assert (LOSS in reason) if declined else (reason is None)
 
 
 # ---- several inverters ---------------------------------------------------------- #

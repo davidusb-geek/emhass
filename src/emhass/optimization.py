@@ -416,6 +416,9 @@ def _coordinated_plant_problem(plant_conf: dict) -> str | None:
         if curves:
             # The coordinator models a hybrid inverter by its scalar efficiencies.
             return f"{' and '.join(curves)}; the coordinator models efficiencies, not curves"
+    loss = plant_conf.get("battery_active_power_loss")
+    if any(loss if isinstance(loss, list | tuple) else [loss]):
+        return "battery_active_power_loss is set; the coordinator does not model it"
     return None
 
 
@@ -12456,14 +12459,26 @@ class Optimization:
                     def_avail_list,
                 )
                 # The joint estimate assumes equal steps: leave a shortened plan's floors to
-                # the main solver, which relaxes them only if they prove infeasible.
-                if scalar_load_requirements is None or self._shortened_hours is not None:
+                # the main solver, which relaxes them only if they prove infeasible. The same
+                # goes for battery_active_power_loss, which the estimate does not model.
+                has_active_loss = any(loss > 0 for loss in batt_conf["active_power_loss"])
+                if (
+                    scalar_load_requirements is None
+                    or self._shortened_hours is not None
+                    or has_active_loss
+                ):
                     soc_low_unverified_batteries.extend(individually_reachable)
                     for k in individually_reachable:
                         if self._shortened_hours is not None:
                             self.logger.warning(
                                 f"Battery {k}: the PV recovery estimate assumes equal step "
                                 "durations; the main optimizer will check recovery feasibility."
+                            )
+                        elif has_active_loss:
+                            self.logger.warning(
+                                f"Battery {k}: the PV recovery estimate does not model "
+                                "battery_active_power_loss; the main optimizer will check "
+                                "recovery feasibility."
                             )
                         else:
                             self.logger.warning(
