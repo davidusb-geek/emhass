@@ -2746,14 +2746,14 @@ def _per_inverter_shape_fault(
     return None
 
 
-def _align_one_inverter_pv_series(
+def _align_runtime_forecast_entry(
     label: str,
     entry,
     forecast_dates: list[str],
     optimization_time_step: int,
     time_zone,
 ) -> tuple[list | None, str | None]:
-    """Check one inverter's list or mapping and return it on the forecast grid."""
+    """Check one forecast list or mapping and return it on the forecast grid."""
     horizon = len(forecast_dates)
     if isinstance(entry, dict):
         invalid = describe_invalid_forecast_value(label, entry.items())
@@ -2775,6 +2775,34 @@ def _align_one_inverter_pv_series(
     if invalid is not None:
         return None, invalid
     return entry[:horizon], None
+
+
+def _align_per_load_cost_maps(optim_conf, forecast_dates, optimization_time_step, time_zone):
+    """Resolve timestamped overrides on the shared tariff grid, leaving lists and nulls alone."""
+    key = "cost_forecast_per_deferrable_load"
+    overrides = optim_conf.get(key)
+    if not isinstance(overrides, list) or not any(isinstance(v, dict) for v in overrides):
+        return
+
+    # The association loop can share the outer list with the caller. A later
+    # MPC request must align the original timestamps, not reuse this grid.
+    aligned = overrides.copy()
+    for index, entry in enumerate(overrides):
+        if not isinstance(entry, dict):
+            continue
+        label = f"{key}[{index}]"
+        if not entry:
+            raise RuntimeParamError(f"{label} must not be an empty timestamp map")
+        try:
+            values, fault = _align_runtime_forecast_entry(
+                label, entry, forecast_dates, optimization_time_step, time_zone
+            )
+        except OverflowError:
+            raise RuntimeParamError(f"{label} has an invalid timestamp") from None
+        if fault is not None:
+            raise RuntimeParamError(f"{label} requires ISO timestamps and finite numeric prices")
+        aligned[index] = values
+    optim_conf[key] = aligned
 
 
 def validate_and_align_per_inverter_pv_forecast(
@@ -2812,7 +2840,7 @@ def validate_and_align_per_inverter_pv_forecast(
         if inverter not in pv_set:
             aligned.append([])
             continue
-        values, fault = _align_one_inverter_pv_series(
+        values, fault = _align_runtime_forecast_entry(
             f"{forecast_key}[{inverter}]",
             entry,
             forecast_dates,
@@ -3845,6 +3873,10 @@ async def treat_runtimeparams(
                     type(tanks).__name__,
                 )
                 _restore_configured_shared_tanks(params, configured_shared_tanks)
+
+        _align_per_load_cost_maps(
+            params["optim_conf"], forecast_dates, optimization_time_step, time_zone
+        )
 
         # Treat passed forecast data lists. When an external P10
         # companion is supplied, P50/P10 are validated and aligned together below
