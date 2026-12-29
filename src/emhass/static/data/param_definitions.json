@@ -300,6 +300,35 @@
       "default_value": false,
       "unit": "none"
     },
+    "scheduler_enabled": {
+      "friendly_name": "Enable the built-in scheduler",
+      "Description": "Let EMHASS start its own optimizations and publish each result, so no Home Assistant automation or rest_command is needed. Off by default. Turn on continual_publish as well to keep the published values up to date between runs.",
+      "input": "boolean",
+      "default_value": false,
+      "unit": "none"
+    },
+    "scheduler_dayahead_time": {
+      "friendly_name": "Day-ahead optimization time",
+      "Description": "The local time (HH:MM, in your configured time zone) at which the scheduler runs the day-ahead optimization once a day. Leave it empty for no scheduled day-ahead run. A run missed while EMHASS was not running is not made up for.",
+      "input": "time",
+      "default_value": "05:30",
+      "unit": "none",
+      "requires": {
+        "scheduler_enabled": true
+      }
+    },
+    "scheduler_mpc_interval": {
+      "friendly_name": "MPC optimization interval",
+      "Description": "The scheduler runs the MPC optimization every this many minutes, for example every 30 minutes at :00 and :30. 0 (the default) means no scheduled MPC run. The run covers the whole forecast window. With a battery, sensor_battery_state_of_charge must name its sensor, or the run is skipped.",
+      "input": "int",
+      "default_value": 0,
+      "minimum": 0,
+      "maximum": 1440,
+      "unit": "min",
+      "requires": {
+        "scheduler_enabled": true
+      }
+    },
     "publish_horizon_attributes": {
       "friendly_name": "Publish full-horizon Home Assistant attributes",
       "Description": "Defaults to true (existing behaviour): the published forecast and schedule entities that expose future values (PV/load forecasts, deferrable schedules, battery scheduled power/SOC, predicted temperatures, unit cost/price forecasts) carry the optimization horizon as a list/schedule state attribute (forecasts, deferrables_schedule, battery_scheduled_power, etc.). Set to false to keep those entities compact - current scalar state plus the metadata they already have (friendly_name, device_class, unit_of_measurement, state_class) only - so large horizons stay under Home Assistant's Recorder attribute size limit. Scalar-only entities are unaffected, and the optimization, its horizon and the /api/v1/plan endpoint are unchanged.",

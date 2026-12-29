@@ -1138,6 +1138,27 @@
             "title": "Continually publish optimization results",
             "description": "set to True to save entities to .json after an optimization run. Then automatically republish the saved entities (with updated current state value) every freq minutes. entity data saved to data_path/entities."
           },
+          "scheduler_enabled": {
+            "type": "boolean",
+            "default": false,
+            "title": "Enable the built-in scheduler",
+            "description": "Let EMHASS start its own optimizations and publish each result, so no Home Assistant automation or rest_command is needed. Off by default. Turn on continual_publish as well to keep the published values up to date between runs."
+          },
+          "scheduler_dayahead_time": {
+            "type": "string",
+            "default": "05:30",
+            "title": "Day-ahead optimization time",
+            "description": "The local time (HH:MM, in your configured time zone) at which the scheduler runs the day-ahead optimization once a day. Leave it empty for no scheduled day-ahead run. A run missed while EMHASS was not running is not made up for."
+          },
+          "scheduler_mpc_interval": {
+            "type": "integer",
+            "default": 0,
+            "minimum": 0,
+            "maximum": 1440,
+            "title": "MPC optimization interval",
+            "x-unit": "min",
+            "description": "The scheduler runs the MPC optimization every this many minutes, for example every 30 minutes at :00 and :30. 0 (the default) means no scheduled MPC run. The run covers the whole forecast window. With a battery, sensor_battery_state_of_charge must name its sensor, or the run is skipped. (unit: min)"
+          },
           "publish_horizon_attributes": {
             "type": "boolean",
             "default": true,
