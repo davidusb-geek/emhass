@@ -2057,6 +2057,23 @@
             "x-unit": "W",
             "description": "Constant battery-side DC power lost to self-discharge in Watts. Defaults to 0 (disabled). The optimizer accounts for this drain in the battery state of charge, stops drawing when stored energy reaches 0 Wh, and recharges to respect the minimum state of charge when it can. With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries. (unit: W)"
           },
+          "battery_active_power_loss": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "default": 0
+                }
+              }
+            ],
+            "title": "Battery active power loss",
+            "x-unit": "W",
+            "description": "Fixed power lost in Watts while the battery charges or discharges, whatever the power (the draw of its DC/DC stage and BMS while they run). Paid only in timesteps where the battery moves, so the optimizer avoids long low-power battery use. Defaults to 0 (disabled). Taken from the DC side of the inverter the battery is on, or from the AC balance with a single non-hybrid inverter. Adds one binary variable per timestep per battery. With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries. (unit: W)"
+          },
           "battery_charge_power_derating": {
             "type": "array",
             "items": {

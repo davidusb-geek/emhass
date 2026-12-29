@@ -2729,6 +2729,15 @@ class Optimization:
                     label = f"{label}[{k}]"
                 raise ValueError(f"{label} must be a finite number of Watts >= 0, got {value!r}")
 
+        active_power_loss = self._batt_list(self.plant_conf, "battery_active_power_loss", default=0)
+        active_power_loss = [0 if value is None else value for value in active_power_loss]
+        for k, value in enumerate(active_power_loss):
+            if not utils._is_real_number(value) or value < 0:
+                label = "battery_active_power_loss"
+                if self.n_batt > 1:
+                    label = f"{label}[{k}]"
+                raise ValueError(f"{label} must be a finite number of Watts >= 0, got {value!r}")
+
         return {
             "charge_power_max": self._batt_list(
                 self.plant_conf, "battery_charge_power_max", default=0
@@ -2737,6 +2746,7 @@ class Optimization:
                 self.plant_conf, "battery_discharge_power_max", default=0
             ),
             "self_discharge_power": self_discharge_power,
+            "active_power_loss": active_power_loss,
             "cap": self._batt_list(
                 self.plant_conf, "battery_nominal_energy_capacity", required=True
             ),
@@ -6123,6 +6133,11 @@ class Optimization:
                 p_hybrid_inverter - p_def_sum - p_load + p_grid_neg + p_grid_pos == 0
             )
         else:
+            # A non-hybrid battery's power is AC, so its battery_active_power_loss
+            # is one more draw on the AC bus.
+            loss = self._battery_active_loss()
+            if loss is not None:
+                p_load = p_load + loss
             if self.plant_conf["compute_curtailment"]:
                 constraints.append(
                     p_pv
@@ -6270,6 +6285,21 @@ class Optimization:
 
         return p_nom_inverter_output, p_nom_inverter_input
 
+    def _battery_active_loss(self, batteries=None):
+        """battery_active_power_loss of ``batteries`` (all if None) as one expression.
+
+        None when none of them has a loss, so a balance without the option is
+        built exactly as before.
+        """
+        batt_active = self.vars.get("batt_active")
+        if batt_active is None:
+            return None
+        losses = self._battery_conf_as_lists()["active_power_loss"]
+        if batteries is None:
+            batteries = range(self.n_batt)
+        terms = [losses[k] * batt_active[k] for k in batteries if batt_active[k] is not None]
+        return sum(terms) if terms else None
+
     def _add_hybrid_inverter_constraints(self, constraints, inv_stress_conf):
         """Add the inverter constraints (Vectorized).
 
@@ -6331,6 +6361,13 @@ class Optimization:
             )
         else:
             e_dc_balance = (p_pv + p_sto_pos_total + p_sto_neg_total) - (p_dc_ac - p_ac_dc)
+
+        # battery_active_power_loss comes off the DC bus, outside the inverter
+        # curve: the curve only sees the net DC power, so it cannot tell PV alone
+        # from PV plus a little battery.
+        loss = self._battery_active_loss()
+        if loss is not None:
+            e_dc_balance = e_dc_balance - loss
 
         constraints.append(e_dc_balance == 0)
 
@@ -6428,6 +6465,9 @@ class Optimization:
 
             # DC bus: PV (less curtailment) and the batteries on this inverter
             dc_in = sum(p_sto_pos[k] + p_sto_neg[k] for k in spec["batteries"])
+            loss = self._battery_active_loss(spec["batteries"])
+            if loss is not None:
+                dc_in = dc_in - loss
             if spec["has_pv"]:
                 dc_in = dc_in + self.param_pv_inv[i]
             if curt is not None:
@@ -7018,6 +7058,13 @@ class Optimization:
                 diff_neg = p_sto_neg[k][1:] - p_sto_neg[k][:-1]
                 constraints.append(diff_neg <= ramp_up_limit_neg)
                 constraints.append(diff_neg >= ramp_down_limit_neg)
+
+            # battery_active_power_loss: battery k only charges or discharges in a
+            # step where batt_active[k] is 1, and pays the loss in those steps.
+            batt_active_k = self.vars.get("batt_active", [None] * self.n_batt)[k]
+            if batt_active_k is not None:
+                constraints.append(p_sto_pos[k] <= cp.multiply(max_dis, batt_active_k))
+                constraints.append(-p_sto_neg[k] <= cp.multiply(max_chg, batt_active_k))
 
             # Power & Binary Constraints
             # Discharge limit based on binary E[k]
@@ -13135,6 +13182,23 @@ class Optimization:
                 ]
             else:
                 self.vars.pop("soc_floor_shortfall", None)
+
+            # battery_active_power_loss: one on/off binary per step for each battery
+            # with a loss, none at all without one.
+            active_loss = (
+                self._battery_conf_as_lists()["active_power_loss"]
+                if self.optim_conf["set_use_battery"]
+                else []
+            )
+            if any(loss > 0 for loss in active_loss):
+                self.vars["batt_active"] = [
+                    cp.Variable(self.num_timesteps, boolean=True, name=f"batt_active_{k}")
+                    if loss > 0
+                    else None
+                    for k, loss in enumerate(active_loss)
+                ]
+            else:
+                self.vars.pop("batt_active", None)
 
             # Add Constraints
             self._add_main_power_balance_constraints(constraints)

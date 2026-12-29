@@ -9282,6 +9282,7 @@ BATT_ARRAY_PARAMS_PLANT_CONF: dict[str, bool | int | float] = {
     "battery_discharge_power_max": 1000,
     "battery_charge_power_max": 1000,
     "battery_self_discharge_power": 0,
+    "battery_active_power_loss": 0,
     "battery_discharge_efficiency": 0.95,
     "battery_charge_efficiency": 0.95,
     "battery_nominal_energy_capacity": 5000,

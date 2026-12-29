@@ -1,0 +1,193 @@
+#!/usr/bin/env python
+"""Tests for battery_active_power_loss: a fixed loss while a battery charges or discharges.
+
+A hybrid inverter's battery stage (DC/DC converter, BMS) draws a roughly constant
+power whenever the battery charges or discharges, independent of the power. On a
+net-DC inverter curve that step cannot be told apart from PV-only operation, so it
+is modelled on its own binary per battery and timestep instead. Default 0 = off,
+with the problem graph unchanged.
+
+Reuses the self-contained builder of test_inverter_power_curves.py.
+"""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from emhass.command_line import OptimizationCache
+from tests.test_inverter_power_curves import (
+    AC_DC,
+    CHEAP_THEN_DEAR,
+    DC_AC,
+    _build_params,
+    _frame,
+    _solve,
+    _structure,
+    build_optimization,
+)
+
+LOSS = "battery_active_power_loss"
+COLUMNS = ["P_hybrid_inverter", "P_batt", "P_grid", "SOC_opt"]
+
+
+# ---- default off ------------------------------------------------------------ #
+
+
+def test_default_is_zero_in_build_params():
+    assert _build_params({})["plant_conf"][LOSS] == 0
+
+
+@pytest.mark.parametrize("off", [{}, {LOSS: 0}, {LOSS: 0.0}, {LOSS: None}])
+def test_off_leaves_the_problem_unchanged(off):
+    base_opt, base_res = _solve({})
+    opt, res = _solve(off)
+    assert "batt_active" not in opt.vars
+    assert _structure(opt) == _structure(base_opt)
+    np.testing.assert_array_equal(res[COLUMNS].to_numpy(), base_res[COLUMNS].to_numpy())
+
+
+# ---- structure ---------------------------------------------------------------- #
+
+
+def test_one_binary_per_battery_and_timestep():
+    opt, _ = _solve({LOSS: 140})
+    (active,) = opt.vars["batt_active"]
+    assert active.attributes["boolean"]
+    assert active.size == opt.num_timesteps
+
+
+def test_a_battery_without_loss_gets_no_binary():
+    opt, _ = _solve({LOSS: [140, 0]}, n_batt=2)
+    first, second = opt.vars["batt_active"]
+    assert first is not None and first.name() == "batt_active_0"
+    assert second is None
+
+
+# ---- physics -------------------------------------------------------------------- #
+
+
+def test_loss_is_paid_on_the_dc_bus_exactly_while_the_battery_moves():
+    """No PV and lossless conversion: the inverter's AC power is the battery power
+    minus the loss in every step the battery moves, and exactly the battery power
+    (zero) when it idles."""
+    loss = 140.0
+    opt, res = _solve({LOSS: loss})
+    batt = res["P_batt"].to_numpy()
+    hybrid = res["P_hybrid_inverter"].to_numpy()
+    active = np.round(opt.vars["batt_active"][0].value)
+    moving = np.abs(batt) > 1.0
+    assert moving.any(), "scenario must use the battery"
+    assert (~moving).any(), "scenario must also idle"
+    # moving implies active (big-M); idle never pays (positive prices)
+    assert np.all(active[moving] == 1)
+    assert np.all(active[~moving] == 0)
+    np.testing.assert_allclose(hybrid, batt - loss * active, atol=1.0)
+
+
+def test_loss_and_inverter_curves_solve_together():
+    """The loss combines with both inverter curves and the battery still moves."""
+    curve = [[1000, 0.9], [5000, 0.95]]
+    opt, res = _solve({LOSS: 140, AC_DC: curve, DC_AC: curve})
+    assert opt.vars["batt_active"][0].value is not None
+    assert (np.abs(res["P_batt"].to_numpy()) > 1.0).any()
+
+
+def test_trickle_use_is_avoided_when_the_loss_outweighs_the_spread():
+    """Covering a 300 W load from the battery for one dear step saves less than a
+    large fixed loss costs: the battery stays idle with the loss and moves without."""
+    frame = _frame([0.20] * 4 + [0.22] * 4, export_price=0.0)
+    _, res_off = _solve({}, frame=frame)
+    _, res_on = _solve({LOSS: 2000}, frame=frame)
+    assert (np.abs(res_off["P_batt"].to_numpy()) > 1.0).any()
+    np.testing.assert_allclose(res_on["P_batt"].to_numpy(), 0.0, atol=1.0)
+
+
+def test_power_limit_parameters_still_bound_the_battery():
+    _, res = _solve({LOSS: 140, "battery_charge_power_max": 1200})
+    assert res["P_batt"].min() >= -1200 - 1.0
+
+
+# ---- validation and topology ------------------------------------------------------ #
+
+
+@pytest.mark.parametrize("bad", [-1, float("nan"), "140"])
+def test_invalid_values_are_rejected(bad):
+    opt = build_optimization({LOSS: bad})
+    with pytest.raises(ValueError, match=LOSS):
+        opt._battery_conf_as_lists()
+
+
+def test_wrong_length_list_is_rejected():
+    opt = build_optimization({LOSS: [140, 140, 140]}, n_batt=2)
+    with pytest.raises(ValueError, match=LOSS):
+        opt._battery_conf_as_lists()
+
+
+def test_non_hybrid_inverter_pays_the_loss_on_the_ac_balance():
+    """A non-hybrid battery's power is AC, so its loss comes out of the AC balance."""
+    loss = 140.0
+    opt, res = _solve({LOSS: loss, "inverter_is_hybrid": False})
+    active = np.round(opt.vars["batt_active"][0].value)
+    moving = np.abs(res["P_batt"].to_numpy()) > 1.0
+    assert moving.any() and (~moving).any()
+    assert np.all(active[moving] == 1) and np.all(active[~moving] == 0)
+    supply = res["P_PV"] + res["P_batt"] + res["P_grid"] - res["P_Load"]
+    np.testing.assert_allclose(supply.to_numpy(), loss * active, atol=1.0)
+
+
+def test_loss_invalidates_the_optimization_cache_key():
+    rh = {"optimization_time_step": pd.to_timedelta(5, "minutes")}
+
+    def key(**conf):
+        params = _build_params({"inverter_is_hybrid": True, **conf})
+        return OptimizationCache._compute_cache_key(
+            params["optim_conf"], params["plant_conf"], "profit", rh
+        )
+
+    assert key() == key(**{LOSS: 0})
+    assert key(**{LOSS: 140}) != key()
+    assert key(**{LOSS: 140}) != key(**{LOSS: 150})
+
+
+def test_cheap_then_dear_still_solves_with_two_batteries():
+    opt, res = _solve({LOSS: 140}, n_batt=2, frame=_frame(CHEAP_THEN_DEAR))
+    assert len(opt.vars["batt_active"]) == 2
+
+
+# ---- several inverters ---------------------------------------------------------- #
+
+MULTI_COST = [0.1, 0.1, 0.4, 0.4, 0.1, 0.1, 0.4, 0.4]
+
+
+@pytest.mark.parametrize("losses", [[140, 0], [0, 300], [140, 300]])
+def test_each_loss_hits_the_dc_balance_of_its_own_inverter(losses):
+    """Two hybrid inverters with a battery each, lossless conversion: on inverter i,
+    AC = PV_i + battery_i - loss_i in every step battery i moves."""
+    from tests.test_multi_inverter_optimization import build_multi, col, solve
+
+    opt = build_multi(battery_inverter_index=(0, 1), plant_overrides={LOSS: losses})
+    res = solve(opt, pv=(200.0, 200.0), load=6000.0, cost=MULTI_COST, soc=0.5)
+    binaries = opt.vars["batt_active"]
+    assert [b is not None for b in binaries] == [loss > 0 for loss in losses]
+    for i, loss in enumerate(losses):
+        batt = col(res, f"P_batt_{i}")
+        assert (np.abs(batt) > 1.0).any(), f"battery {i} must move"
+        active = np.zeros_like(batt) if binaries[i] is None else np.round(binaries[i].value)
+        if binaries[i] is not None:
+            assert binaries[i].name() == f"batt_active_{i}"
+            assert np.all(active[np.abs(batt) > 1.0] == 1)
+        expected = col(res, f"P_PV_{i}") - col(res, f"P_PV_spill_{i}") + batt - loss * active
+        np.testing.assert_allclose(col(res, f"P_hybrid_inverter_{i}"), expected, atol=1.0)
+
+
+def test_multi_inverter_off_leaves_the_problem_unchanged():
+    from tests.test_multi_inverter_optimization import build_multi, economic_objective, solve
+
+    base = build_multi(battery_inverter_index=(0, 1))
+    solve(base, pv=(200.0, 200.0), load=6000.0, cost=MULTI_COST, soc=0.5)
+    off = build_multi(battery_inverter_index=(0, 1), plant_overrides={LOSS: [0, 0]})
+    solve(off, pv=(200.0, 200.0), load=6000.0, cost=MULTI_COST, soc=0.5)
+    assert "batt_active" not in off.vars
+    assert len(off.prob.constraints) == len(base.prob.constraints)
+    assert len(off.prob.variables()) == len(base.prob.variables())
+    assert economic_objective(off) == pytest.approx(economic_objective(base), abs=1e-6)
