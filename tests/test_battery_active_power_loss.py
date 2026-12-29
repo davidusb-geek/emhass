@@ -218,6 +218,26 @@ def test_recovery_is_relaxed_when_the_power_limits_are_below_the_loss(hybrid, so
     np.testing.assert_allclose(res["P_batt"].to_numpy(), 0.0, atol=1.0)
 
 
+def test_self_discharge_still_recovers_a_battery_that_cannot_discharge():
+    """Self-discharge brings the battery below its maximum SOC without running it,
+    so the maximum stays enforced: charging may not lift it above again."""
+    plant = {
+        LOSS: 140,
+        "battery_charge_power_max": 1000,
+        "battery_discharge_power_max": 100,
+        "battery_nominal_energy_capacity": 1024,
+        "battery_maximum_state_of_charge": 0.9375,
+        "battery_self_discharge_power": 20,
+        "battery_charge_efficiency": 1.0,
+        "battery_discharge_efficiency": 1.0,
+    }
+    _, res = _solve(plant, soc_init=0.96875, soc_final=0.9375)
+    soc = res["SOC_opt"].to_numpy()
+    recovered = np.argmax(soc <= 0.9375 + 1e-6)
+    assert soc[recovered] <= 0.9375 + 1e-6
+    assert (soc[recovered:] <= 0.9375 + 1e-6).all()
+
+
 @pytest.mark.parametrize(
     "loss, use_battery, declined",
     [

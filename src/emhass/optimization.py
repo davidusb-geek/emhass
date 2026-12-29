@@ -12345,7 +12345,8 @@ class Optimization:
                 self.param_soc_low_required[k].value = 1.0 if low_gap_wh > 0 else 0.0
                 self.param_soc_high_required[k].value = 1.0 if high_gap_wh > 0 else 0.0
                 # A battery that cannot move as much as its battery_active_power_loss
-                # never runs in that direction, so it cannot recover either.
+                # never runs in that direction. Only self-discharge can still bring it
+                # down into its SOC band.
                 active_loss = batt_conf["active_power_loss"][k]
                 if low_gap_wh > 0 and batt_conf["charge_power_max"][k] < active_loss:
                     self.logger.warning(
@@ -12355,7 +12356,10 @@ class Optimization:
                     )
                     self.param_soc_low_required[k].value = 0.0
                 max_discharge = batt_conf["eff_dis"][k] * batt_conf["discharge_power_max"][k]
-                if high_gap_wh > 0 and max_discharge < active_loss:
+                drain_wh = batt_conf["self_discharge_power"][k] * float(
+                    np.sum(np.broadcast_to(self._step_hours(), self.num_timesteps))
+                )
+                if high_gap_wh > drain_wh and max_discharge < active_loss:
                     self.logger.warning(
                         f"Battery {k}: soc_init={soc_init_list[k]} is above soc_max and "
                         "battery_discharge_power_max is below battery_active_power_loss; the "
