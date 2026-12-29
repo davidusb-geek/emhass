@@ -72,6 +72,7 @@
   "num_lags": 48,
   "split_date_delta": "48h",
   "perform_backtest": false,
+  "mlforecaster_cutoff_hours": 0,
   "mlforecaster_weather_features": [],
   "publish_deferrable_load_states": false,
   "delta_forecast_daily": 1,
