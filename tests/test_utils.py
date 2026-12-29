@@ -7498,6 +7498,52 @@ class TestCompileHeatTopology(unittest.TestCase):
         self.assertAlmostEqual(merged[24], 0.05)
         self.assertAlmostEqual(merged[47], 0.05)
 
+    def test_passive_transfer_flow_is_validated_and_passed_through(self):
+        def topo(flow_extra):
+            return {
+                "sources": [
+                    {
+                        "id": "hp",
+                        "type": "heatpump",
+                        "nominal_power": 3000,
+                        "supply_temperature": 35,
+                    }
+                ],
+                "storage": [
+                    {
+                        "id": "slab",
+                        "thermal_mass": 8.0,
+                        "start_temperature": 24,
+                        "min_temperature": [15.0] * 48,
+                        "max_temperature": [29.0] * 48,
+                    },
+                    {
+                        "id": "air",
+                        "thermal_mass": 1.5,
+                        "loss_coefficient": 0.25,
+                        "start_temperature": 20,
+                        "min_temperature": [19.5] * 48,
+                        "max_temperature": [24.0] * 48,
+                    },
+                ],
+                "flows": [
+                    {"from": "hp", "to": "slab"},
+                    {"from": "slab", "to": "air", "transfer_coefficient": 1.0, **flow_extra},
+                ],
+            }
+
+        out = utils.compile_heat_topology(topo({"passive": True}))
+        self.assertTrue(out["tank_transfers"][0]["passive"])
+        out = utils.compile_heat_topology(topo({}))
+        self.assertNotIn("passive", out["tank_transfers"][0])
+        for bad in (
+            {"passive": "yes"},
+            {"passive": 1},
+            {"passive": True, "max_transfer_power": 3000},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                utils.compile_heat_topology(topo(bad))
+
     def test_unknown_source_type_error_includes_id_and_index(self):
         """The error for an unrecognised source type must include both the
         offending source's id AND its index in topology.sources to aid

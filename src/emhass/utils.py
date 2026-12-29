@@ -1608,20 +1608,33 @@ def compile_heat_topology(topology: dict) -> dict:
             raise ValueError(
                 f"heat_topology transfer flow {f.get('from')}->{f.get('to')} must connect two storage ids"
             )
-        tank_transfers.append(
-            {
-                "from": f["from"],
-                "to": f["to"],
-                "transfer_coefficient": _positive(
-                    f.get("transfer_coefficient", 1.0),
-                    f"flows[{f['from']}->{f['to']}].transfer_coefficient",
-                ),
-                "max_transfer_power": _positive(
-                    f.get("max_transfer_power", 1e6),
-                    f"flows[{f['from']}->{f['to']}].max_transfer_power",
-                ),
-            }
-        )
+        flow_path = f"flows[{f['from']}->{f['to']}]"
+        # A passive flow (a slab giving heat to the room air, a wall) always
+        # carries transfer_coefficient * (T_from - T_to), either way, with no
+        # pump to switch off and no power limit of its own.
+        passive = f.get("passive", False)
+        if not isinstance(passive, bool):
+            raise ValueError(f"{flow_path}.passive must be true or false, got {passive!r}")
+        if passive and f.get("max_transfer_power") is not None:
+            raise ValueError(
+                f"{flow_path}: max_transfer_power does not apply to a passive flow, "
+                "which carries transfer_coefficient * (T_from - T_to) at every step"
+            )
+        transfer = {
+            "from": f["from"],
+            "to": f["to"],
+            "transfer_coefficient": _positive(
+                f.get("transfer_coefficient", 1.0),
+                f"{flow_path}.transfer_coefficient",
+            ),
+            "max_transfer_power": _positive(
+                f.get("max_transfer_power", 1e6),
+                f"{flow_path}.max_transfer_power",
+            ),
+        }
+        if passive:
+            transfer["passive"] = True
+        tank_transfers.append(transfer)
 
     return {
         "number_of_deferrable_loads": num_loads,

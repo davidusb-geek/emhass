@@ -3599,6 +3599,22 @@ class TestOptimizationCache(unittest.TestCase):
         # Key should be an OptimizationCacheKey dataclass instance
         self.assertIsInstance(key1, OptimizationCacheKey)
 
+    def test_cache_key_passive_transfer_flag(self):
+        """A passive transfer is an equality instead of a gated bound: a different
+        problem, so the flag must change the cache key."""
+
+        def key(extra):
+            optim_conf = copy.deepcopy(self.optim_conf)
+            optim_conf["tank_transfers"] = [
+                {"from": "slab", "to": "air", "transfer_coefficient": 1.0, **extra}
+            ]
+            return OptimizationCache._compute_cache_key(
+                optim_conf, self.plant_conf, self.costfun, self.retrieve_hass_conf, num_timesteps=48
+            )
+
+        self.assertEqual(key({"passive": True}), key({"passive": True}))
+        self.assertNotEqual(key({}), key({"passive": True}))
+
     def _key_with_groups(self, groups):
         optim_conf = copy.deepcopy(self.optim_conf)
         optim_conf["deferrable_load_groups"] = groups
