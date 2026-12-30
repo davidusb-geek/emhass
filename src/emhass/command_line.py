@@ -92,7 +92,8 @@ def _record_optim_snapshot(
     or None when the structured plan was not saved.
 
     A dry run stores nothing: the snapshot it would have stored goes in
-    ``input_data_dict["run_record"]``, for the dry-run response.
+    ``input_data_dict["run_record"]``, for the dry-run response. Every run says in
+    ``input_data_dict["made_plan"]`` whether it has a plan to publish.
 
     Best-effort: any failure is logged with a traceback but does not
     propagate so the wrapper's return path stays intact.
@@ -103,6 +104,8 @@ def _record_optim_snapshot(
             if isinstance(opt_res, pd.DataFrame) and "optim_status" in opt_res
             else "Unknown"
         )
+        # For this run's own caller: last_run.json is shared with every other action
+        input_data_dict["made_plan"] = optim_status in last_run.OK_OPTIM_STATUSES
         run = {
             "action": action,
             "stage_times": input_data_dict["stage_times"],

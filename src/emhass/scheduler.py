@@ -43,6 +43,17 @@ class Schedule:
         return due
 
 
+def is_on(conf: dict, action: str) -> bool:
+    """Whether the saved ``retrieve_hass_conf`` schedules ``action``."""
+    try:
+        schedule = read_schedule(conf)
+    except ValueError:
+        return False
+    if schedule is None:
+        return False
+    return bool(schedule.mpc_minutes) if action == MPC else schedule.dayahead_at is not None
+
+
 def schedule_faults(config: dict) -> list[str]:
     """Faults in the scheduler settings of ``config``; a key it leaves out is not one."""
     faults = []
@@ -90,7 +101,9 @@ def next_dayahead(now: datetime, at: time, time_zone: tzinfo) -> datetime:
     (02:30 becomes 03:30); a time that comes twice in autumn is taken the second time."""
     day = now.astimezone(time_zone).date()
     while True:
-        due = time_zone.localize(datetime.combine(day, at), is_dst=False).astimezone(UTC)
+        # The later of both readings, not is_dst=False: Dublin's winter time is its "DST"
+        local = datetime.combine(day, at)
+        due = max(time_zone.localize(local, is_dst=dst).astimezone(UTC) for dst in (True, False))
         if due > now:
             return due
         day += timedelta(days=1)
@@ -128,7 +141,8 @@ async def run_scheduler(
             logger.warning("Scheduler: the saved configuration was not read (%s)", error_type(exc))
             conf = None
         if conf is not None:
-            read = [conf.get(key) for key in (*SETTING_KEYS, "time_zone")]
+            # As text: 1 equals True, but only True is a setting that can be used
+            read = [repr(conf.get(key)) for key in (*SETTING_KEYS, "time_zone")]
             if read != settings:
                 settings = read
                 schedule = _changed_schedule(conf, schedule, logger)

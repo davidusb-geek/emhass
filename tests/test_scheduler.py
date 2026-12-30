@@ -6,10 +6,11 @@ from datetime import UTC, datetime, time, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import orjson
+import pandas as pd
 import pytest
 import pytz
 
-from emhass import participant_api, scheduler, utils, web_server
+from emhass import command_line, last_run, participant_api, scheduler, utils, web_server
 from emhass.scheduler import DAYAHEAD, MPC
 
 AMSTERDAM = pytz.timezone("Europe/Amsterdam")
@@ -44,6 +45,14 @@ def _utc(text: str) -> datetime:
 )
 def test_next_dayahead(now, at, due):
     assert scheduler.next_dayahead(_utc(now), at, AMSTERDAM) == _utc(due)
+
+
+def test_next_dayahead_where_winter_time_is_the_daylight_saving_time():
+    dublin = pytz.timezone("Europe/Dublin")
+    autumn = scheduler.next_dayahead(_utc("2026-10-24 12:00"), time(1, 30), dublin)
+    assert autumn == _utc("2026-10-25 01:30")  # the second 01:30
+    spring = scheduler.next_dayahead(_utc("2026-03-28 12:00"), time(1, 30), dublin)
+    assert spring == _utc("2026-03-29 01:30")  # 01:30 is skipped: 02:30
 
 
 @pytest.mark.parametrize("at", [time(0, 0), time(2, 30), time(3, 0), time(23, 59)])
@@ -203,6 +212,15 @@ def test_a_saved_change_is_taken_up_without_a_restart(monkeypatch):
     assert world.go() == [("11:00", MPC), ("11:30", MPC)]
 
 
+def test_a_corrected_setting_that_compares_equal_is_taken_up(monkeypatch):
+    conf = {**ON, "scheduler_dayahead_time": "", "scheduler_mpc_interval": 30}
+    world = _World(
+        monkeypatch, "2026-06-01 10:10", "2026-06-01 11:10", {**conf, "scheduler_enabled": 1}
+    )
+    world.at = {_utc("2026-06-01 10:40"): lambda: setattr(world, "conf", conf)}
+    assert world.go() == [("11:00", MPC)]
+
+
 def test_a_worker_that_takes_over_does_not_repeat_a_run(monkeypatch):
     world = _World(monkeypatch, "2026-06-01 03:00", "2026-06-01 05:00", ON)
     # Another worker schedules until just after it started the 05:30 (03:30 UTC) run
@@ -229,27 +247,28 @@ def server(monkeypatch, tmp_path):
         "retrieve_hass_conf": {
             "optimization_time_step": 30,
             "time_zone": "UTC",
+            "scheduler_enabled": True,
+            "scheduler_dayahead_time": "05:30",
+            "scheduler_mpc_interval": 30,
             "sensor_battery_state_of_charge": "sensor.soc",
         },
         "optim_conf": {"delta_forecast_daily": 1, "set_use_battery": True},
         "plant_conf": {"number_of_batteries": 1},
     }
-    mock = MagicMock(params=params, runs=[], record={"status": "ok", "timestamp": 1})
-    mock.result = {"status": "ok", "timestamp": 2}
+    mock = MagicMock(params=params, runs=[], made_plan=True)
 
     async def load(*_):
         return orjson.dumps(params).decode(), "profit"
 
-    async def run_action(action, _params, _costfun, runtime):
+    async def run_action(action, _params, _costfun, runtime, outcome=None):
         with open(tmp_path / "live-optim.lock", "a+") as probe:
             assert not utils.try_lock_file(probe)  # held while it runs and publishes
         mock.runs.append((action, orjson.loads(runtime)))
         if action != "publish-data":
-            mock.record = mock.result
+            outcome["made_plan"] = mock.made_plan
 
     monkeypatch.setattr(web_server, "_load_params", load)
     monkeypatch.setattr(web_server, "_run_action", run_action)
-    monkeypatch.setattr(web_server.last_run, "read", lambda _: mock.record)
     monkeypatch.setattr(participant_api, "soc_now", lambda conf, _: 0.42)
     return mock
 
@@ -259,11 +278,63 @@ def test_a_scheduled_dayahead_run_is_published(server):
     assert server.runs == [(DAYAHEAD, {}), ("publish-data", {})]
 
 
-@pytest.mark.parametrize("status", ["infeasible", "error", None])
-def test_a_run_without_a_new_plan_is_not_published(server, status):
-    server.result = {"status": status, "timestamp": 2} if status else server.record
+def test_a_run_without_a_new_plan_is_not_published(server):
+    server.made_plan = False
     asyncio.run(web_server._run_scheduled(DAYAHEAD))
     assert [action for action, _ in server.runs] == [DAYAHEAD]
+
+
+@pytest.mark.parametrize(
+    ("status", "made_plan"), [("Optimal", True), ("Infeasible", False), (None, False)]
+)
+def test_a_run_says_itself_whether_it_made_a_plan(monkeypatch, tmp_path, status, made_plan):
+    """Another action that succeeds meanwhile, and writes last_run.json, is not this run."""
+
+    async def input_data(*_):
+        return {
+            "retrieve_hass_conf": {},
+            "stage_times": {},
+            "emhass_conf": {"data_path": tmp_path},
+            "rh": AsyncMock(),
+        }
+
+    async def dispatch(_action, input_data_dict, *_):
+        if status is not None:  # else the run ends before it has a result
+            result = pd.DataFrame({"optim_status": [status]}, index=[pd.Timestamp("2026", tz=UTC)])
+            command_line._record_optim_snapshot(input_data_dict, DAYAHEAD, result, 0.0, LOGGER)
+        last_run.record(tmp_path, "battery-techno-economic", {}, "Optimal", False, 1.0, "1")
+        return "done", 201
+
+    async def main():
+        async with web_server.app.app_context():
+            await web_server._run_action(DAYAHEAD, "{}", "profit", "{}", outcome)
+
+    monkeypatch.setattr(web_server, "set_input_data_dict", input_data)
+    monkeypatch.setattr(web_server, "_handle_action_dispatch", dispatch)
+    outcome = {}
+    asyncio.run(main())
+    assert outcome == {"made_plan": made_plan}
+
+
+@pytest.mark.parametrize(
+    ("action", "change"),
+    [
+        (DAYAHEAD, {"scheduler_enabled": False}),
+        (DAYAHEAD, {"scheduler_dayahead_time": ""}),
+        (MPC, {"scheduler_mpc_interval": 0}),
+    ],
+)
+def test_a_run_turned_off_while_it_waited_is_dropped(server, action, change):
+    server.params["retrieve_hass_conf"].update(change)
+    asyncio.run(web_server._run_scheduled(action))
+    assert server.runs == []
+
+
+def test_mpc_on_a_long_saved_grid_stays_within_the_bound_of_a_horizon(server):
+    server.params["retrieve_hass_conf"]["optimization_time_step"] = 1
+    server.params["optim_conf"]["delta_forecast_daily"] = 5
+    asyncio.run(web_server._run_scheduled(MPC))
+    assert server.runs[0][1]["prediction_horizon"] == utils.MAX_TIME_STEPS
 
 
 def test_mpc_starts_from_the_measured_charge_over_the_whole_window(server):

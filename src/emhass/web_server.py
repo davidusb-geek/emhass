@@ -2933,9 +2933,17 @@ async def _action_call_unlocked(action_name: str):
     return await _run_action(action_name, params, costfun, runtimeparams)
 
 
-async def _run_action(action_name: str, params: str, costfun: str, runtimeparams: str):
+async def _run_action(
+    action_name: str,
+    params: str,
+    costfun: str,
+    runtimeparams: str,
+    outcome: dict | None = None,
+):
     """Run an action with its runtime parameters (JSON) read already: the part a request
-    and a scheduled run share. Needs an app context, not a request."""
+    and a scheduled run share. Needs an app context, not a request.
+
+    ``outcome``, when given, gets ``made_plan``: whether this very run made a plan."""
     global continual_publish_thread
     global injection_dict
 
@@ -3005,6 +3013,8 @@ async def _run_action(action_name: str, params: str, costfun: str, runtimeparams
         msg, status = f"EMHASS >> ERROR: {exc}\n", 400
         return await make_response(msg, status)
     finally:
+        if outcome is not None:
+            outcome["made_plan"] = input_data_dict.get("made_plan") is True
         # Close HTTP session unless this rh was handed to the continual_publish thread.
         # Each call to set_input_data_dict creates a fresh rh, so closing here only
         # affects this request's rh, not any previously started background thread's.
@@ -3102,16 +3112,21 @@ async def _optimize_and_publish(action_name: str) -> None:
     params, costfun = await _load_params(emhass_conf, app.logger)
     if params is None:
         return  # logged
+    saved = orjson.loads(params)
+    if not scheduler.is_on(saved["retrieve_hass_conf"], action_name):
+        # Turned off since it fell due: a day-ahead run can wait for hours for its turn
+        app.logger.info("Scheduled %s dropped: it was turned off", action_name)
+        return
     runtime = {}
     if action_name == scheduler.MPC:
-        runtime = await _scheduled_mpc_params(orjson.loads(params))
+        runtime = await _scheduled_mpc_params(saved)
         if runtime is None:
             return  # logged
-    before = last_run.read(emhass_conf["data_path"])
-    await _run_action(action_name, params, costfun, orjson.dumps(runtime).decode())
-    # Not the response: that is a 400 for any error line, one the run recovered from too
-    result = last_run.read(emhass_conf["data_path"])
-    if result is None or result == before or result.get("status") != "ok":
+    outcome = {}
+    await _run_action(action_name, params, costfun, orjson.dumps(runtime).decode(), outcome)
+    # Not the response: that is a 400 for any error line, one the run recovered from too.
+    # Nor last_run.json: another action or the command line can write it meanwhile
+    if not outcome.get("made_plan"):
         app.logger.error("Scheduled %s made no plan, so nothing was published", action_name)
         return
     await _run_action("publish-data", params, costfun, "{}")
@@ -3121,7 +3136,7 @@ async def _optimize_and_publish(action_name: str) -> None:
 async def _scheduled_mpc_params(params: dict) -> dict | None:
     """The runtime parameters of a scheduled MPC run, or None (logged) when it cannot run.
 
-    The horizon is the configured forecast window. The battery's charge is read from
+    The horizon is the configured forecast window, up to utils.MAX_TIME_STEPS. The battery's charge is read from
     sensor_battery_state_of_charge: without it a run would assume the target charge at
     every run, and plan the battery from a charge it does not have."""
     from emhass import participant_api
@@ -3133,7 +3148,8 @@ async def _scheduled_mpc_params(params: dict) -> dict | None:
         pytz.timezone(conf["time_zone"]),
         method_ts_round=conf.get("method_ts_round", "nearest"),
     )
-    runtime = {"prediction_horizon": max(2, len(dates))}
+    # A saved grid may be longer than a horizon may be: then the horizon is as long as it may
+    runtime = {"prediction_horizon": min(max(2, len(dates)), utils.MAX_TIME_STEPS)}
     if not optim_conf.get("set_use_battery"):
         return runtime
     sensors = conf.get("sensor_battery_state_of_charge")

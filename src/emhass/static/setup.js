@@ -220,7 +220,7 @@ const STEPS = [
         tip: "The daily plan assumes your battery starts at its target level. With this on, EMHASS also makes a fresh plan several times a day, from the real battery level and the latest forecasts. This is called MPC (model predictive control)." },
       { key: "scheduler_mpc_interval", label: "Update the plan every", type: "number", integer: true, unit: "minutes", min: 1, max: 1440, step: 1, visible: mpcOn,
         tip: "30 means at every full and half hour. Every update takes some computing time, so use a longer interval on a small computer." },
-      { key: "sensor_battery_state_of_charge", label: "Battery level sensor", type: "text", list: true, visible: mpcOn, entity: { domain: "sensor", unit: "%" },
+      { key: "sensor_battery_state_of_charge", label: "Battery level sensor", type: "text", list: true, visible: (a) => mpcOn(a) && a.set_use_battery === true, entity: { domain: "sensor", unit: "%" },
         help: "The sensor with the current level of your battery in percent. Only sensors that measure in % are listed.",
         tip: "EMHASS starts every update from this level. If it cannot read the sensor, it skips that update and keeps the plan it has." },
     ],
@@ -284,9 +284,10 @@ function schedulerOn(answers) {
   return answers.scheduler_enabled === true;
 }
 
-// The wizard offers updates during the day with a battery only: without one they add little.
+// The wizard offers updates during the day with a battery, as without one they add little, and
+// while the settings have them on, so they can be turned off.
 function mpcAsked(answers) {
-  return schedulerOn(answers) && answers.set_use_battery === true;
+  return schedulerOn(answers) && (answers.set_use_battery === true || answers.mpc_scheduled === true);
 }
 
 function mpcOn(answers) {
@@ -491,7 +492,7 @@ function validateStep(step, answers) {
     }
   }
   // Without a time there is no daily plan; that is fine only when MPC runs are scheduled
-  if (step.id === "schedule" && schedulerOn(answers) && !answers.scheduler_dayahead_time && !(mpcAsked(answers) ? mpcOn(answers) : answers.mpc_scheduled)) {
+  if (step.id === "schedule" && schedulerOn(answers) && !answers.scheduler_dayahead_time && !mpcOn(answers)) {
     problems.push("Time to make the plan: enter a time, for example 05:30.");
   }
   if (step.id === "battery" && problems.length === 0) {
@@ -557,6 +558,7 @@ function changedKeys(patch, opened, fresh) {
 
 // Settings the wizard writes without asking for them.
 const DERIVED_LABELS = {
+  deferrable_load_groups: "Groups of devices with a shared limit",
   continual_publish: "Keep the values in Home Assistant up to date between plans",
   load_cost_forecast_method: "Electricity price source",
   production_price_forecast_method: "Source of the price for energy you send back",
@@ -566,7 +568,10 @@ const DERIVED_LABELS = {
 // The device settings to change: the starter device, no devices at all, or nothing.
 function devicePatch(answers, config) {
   if (starterOn(answers)) return starterPatch(answers, config);
-  return answers.no_devices === true ? { number_of_deferrable_loads: 0 } : {};
+  if (answers.no_devices !== true) return {};
+  // A group of devices names its members, so without devices it would be refused on save
+  const groups = config.deferrable_load_groups;
+  return { number_of_deferrable_loads: 0, ...(Array.isArray(groups) && groups.length ? { deferrable_load_groups: [] } : {}) };
 }
 
 // The first device of the per-device lists in the settings; the other devices stay as they are
@@ -636,7 +641,7 @@ function changedRows(config, patch) {
       const field = fieldByKey(key) || { label: DERIVED_LABELS[key], type: typeof patch[key] === "boolean" ? "bool" : "text" };
       const unit = field.unit && field.type === "number" ? ` ${field.unit}` : "";
       const yesNo = (value) => (value ? "Yes" : "No");
-      const shown = (value) => (field.type === "bool" ? yesNo(value) : `${toAnswer(field, value)}${unit}`);
+      const shown = (value) => (key === "deferrable_load_groups" ? String((value || []).length || "none") : field.type === "bool" ? yesNo(value) : `${toAnswer(field, value)}${unit}`);
       return { label: field.label, before: shown(config[key]), after: shown(patch[key]) };
     });
   return [...others, ...rows];

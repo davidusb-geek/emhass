@@ -347,7 +347,7 @@ def test_the_scheduler_needs_a_time_unless_mpc_runs_are_scheduled():
         return _run(
             "w.validateStep(w.STEPS.find(s => s.id === 'schedule'), "
             f"{{...w.initialAnswers({{...config, scheduler_mpc_interval: {interval}}}), "
-            "scheduler_enabled: true, scheduler_dayahead_time: ''})"
+            f"scheduler_enabled: true, mpc_on: {str(interval > 0).lower()}, scheduler_dayahead_time: ''}})"
         )
 
     assert len(problems(0)) == 1
@@ -402,6 +402,15 @@ def test_turning_the_updates_off_clears_the_interval():
     assert "scheduler_mpc_interval" not in _mpc_patch({"mpc_on": False})
 
 
+def test_scheduled_updates_can_be_turned_off_without_a_battery():
+    settings = {"scheduler_mpc_interval": 30}
+    patch = _mpc_patch({"mpc_on": False, "set_use_battery": False}, settings)
+    assert patch["scheduler_mpc_interval"] == 0
+    kept = _mpc_patch({"mpc_on": True, "set_use_battery": False}, settings)
+    assert kept["scheduler_mpc_interval"] == 30
+    assert "sensor_battery_state_of_charge" not in kept
+
+
 def test_the_sensors_of_several_batteries_are_left_alone():
     patch = _mpc_patch(
         {"mpc_on": True},
@@ -452,6 +461,17 @@ def test_the_example_device_can_be_taken_out_of_the_plan():
     assert _run(f"w.suggestedMpc({answers}, config)") is True
     ready = answers[:-1] + ", scheduler_enabled: true, set_use_battery: true}"
     assert _run(f"w.mpcWarning({ready}, config)") is None
+
+
+def test_no_devices_also_removes_the_groups_that_name_them():
+    config = "{...config, deferrable_load_groups: [{names: ['deferrable0'], max_power: 3000}]}"
+    patch = f"w.buildConfigPatch({{...w.initialAnswers({config}), no_devices: true}}, {config})"
+    assert _run(patch)["deferrable_load_groups"] == []
+    row = {"label": "Groups of devices with a shared limit", "before": "1", "after": "none"}
+    assert row in _run(f"w.changedRows({config}, {patch})")
+    assert "deferrable_load_groups" not in _run(
+        f"w.buildConfigPatch(w.initialAnswers({config}), {config})"
+    )
 
 
 def test_no_devices_is_asked_only_when_there_are_devices():
