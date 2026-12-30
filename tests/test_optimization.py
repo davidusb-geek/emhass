@@ -18957,6 +18957,71 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         # the buffer supplies through the transfer.
         self.assertGreater(float(np.mean(seen[0])), 0.5)
 
+    def test_dp_receiver_need_counts_its_internal_gains(self):
+        """The DP replaces the flow to a zone by the zone's own need, which must
+        take the zone's internal gains off, down to zero but not below."""
+        from emhass import thermal_dp
+
+        self._setup_single_hp(nominal=6000)
+        self.optim_conf["def_load_config"] = [
+            {
+                "thermal_source": {
+                    "heating_curve": {
+                        "slope": 0.7,
+                        "offset": 30,
+                        "min_supply": 25,
+                        "max_supply": 55,
+                    },
+                    "carnot_efficiency": 0.45,
+                }
+            },
+        ]
+        self.optim_conf["tank_transfers"] = [
+            {
+                "from": "buffer",
+                "to": "house",
+                "transfer_coefficient": 0.5,
+                "max_transfer_power": 8000,
+            }
+        ]
+        self.optim_conf["cop_solver"] = "dp"
+        buffer = self._zone("buffer", 40.0, [0], mass=1.0, ua=0.0, lo=25.0, hi=55.0)
+        house = self._zone("house", 20.0, [], mass=10.0, ua=0.2, lo=18.0, hi=26.0)
+        house["desired_temperatures"] = [20.0] * 48
+        load = np.where(np.arange(48) < 24, 500.0, 8000.0)
+        original = thermal_dp.solve_thermal_dp
+
+        def dp_demand(factor):
+            self.df_input_data_dayahead = self.prepare_forecast_data()
+            self.df_input_data_dayahead["outdoor_temperature_forecast"] = [0.0] * 48
+            self.optim_conf["shared_thermal_tanks"] = [
+                dict(buffer),
+                {**house, "internal_gains_factor": factor},
+            ]
+            seen = []
+
+            def capture(price, outdoor, params, **kwargs):
+                seen.append(np.asarray(params.demand_kw, dtype=float))
+                return original(price, outdoor, params, **kwargs)
+
+            opt = self.create_optimization()
+            with mock.patch.object(thermal_dp, "solve_thermal_dp", capture):
+                opt.perform_optimization(
+                    self.df_input_data_dayahead,
+                    self.p_pv_forecast.values.ravel(),
+                    load,
+                    np.full(48, 0.25),
+                    np.full(48, 0.05),
+                )
+            self.assertTrue(seen, "the DP refinement must run")
+            return seen[0][:-1]  # the last step has no transfer
+
+        # The loss is 0.2 kW/K x 20 K = 4 kW. The gains are 0.35 kW, then 5.6 kW.
+        np.testing.assert_allclose(dp_demand(0.0), 4.0, atol=1e-3)
+        np.testing.assert_allclose(
+            dp_demand(0.7), np.where(np.arange(47) < 24, 3.65, 0.0), atol=1e-3
+        )
+
     def test_dp_end_temperature_follows_the_refined_cop(self):
         """The end-of-horizon temperature that gates the last step prices the heat
         pump with its COP Parameter, so the DP re-solve uses the refined COP there
