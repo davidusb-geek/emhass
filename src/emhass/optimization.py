@@ -9111,11 +9111,19 @@ class Optimization:
         # dominates energy prices, so they hold wherever a plan can hold them. The
         # hard limit moves out by THERMAL_FREE_GAIN_RELIEF to keep big-M terms finite.
         # A storage that passes the heat on through a passive flow of its own (a slab
-        # between the heating water and the room) keeps its hard bounds.
+        # between the heating water and the room) keeps its hard bounds. The DP COP
+        # refinement knows nothing of the priced bounds: it keeps the configured band.
+        dp_min_temperatures, dp_max_temperatures = min_temperatures_list, max_temperatures_list
+        bound_penalty = SHARED_TANK_START_RECOVERY_PENALTY
         passive_flows = [tr for tr in self._get_tank_transfers() if tr.get("passive")]
-        if any(tr["to"] == tank_id for tr in passive_flows) and not any(
+        passive_receiver = any(tr["to"] == tank_id for tr in passive_flows) and not any(
             tr["from"] == tank_id for tr in passive_flows
-        ):
+        )
+        if passive_receiver:
+            # Under self-consumption grid import costs SELF_CONSUMPTION_BIGM times the
+            # tariff: scale the penalty alike, so the bounds still win against it.
+            if self.costfun == "self-consumption":
+                bound_penalty *= SELF_CONSUMPTION_BIGM
             min_temperatures_list = list(min_temperatures_list)
             max_temperatures_list = list(max_temperatures_list)
             for t in range(1, required_len):
@@ -9423,11 +9431,15 @@ class Optimization:
         # degree below it so the tank recovers as fast as its sources allow.
         if recovery_idx:
             shortfall = cp.pos(np.array(recovery_floor) - predicted_temp[recovery_idx])
-            recovery_term = -SHARED_TANK_START_RECOVERY_PENALTY * cp.sum(shortfall)
+            recovery_term = -bound_penalty * cp.sum(shortfall)
+            if passive_receiver:
+                self._passive_bound_misses.append(cp.sum(shortfall))
             penalty_term = recovery_term if penalty_term is None else penalty_term + recovery_term
         if relief_idx:
             excess = cp.pos(predicted_temp[relief_idx] - np.array(relief_limit))
-            relief_term = -SHARED_TANK_START_RECOVERY_PENALTY * cp.sum(excess)
+            relief_term = -bound_penalty * cp.sum(excess)
+            if passive_receiver:
+                self._passive_bound_misses.append(cp.sum(excess))
             penalty_term = relief_term if penalty_term is None else penalty_term + relief_term
 
         # Register a heat-pump tank for the post-solve DP COP refinement. We capture
@@ -9584,10 +9596,10 @@ class Optimization:
                         "outdoor": np.asarray(outdoor_temp_arr, dtype=float),
                         "start_temperature": float(start_temperature),
                         "min_temp": min(
-                            (v for v in min_temperatures_list if v is not None), default=20.0
+                            (v for v in dp_min_temperatures if v is not None), default=20.0
                         ),
                         "max_temp": max(
-                            (v for v in max_temperatures_list if v is not None), default=65.0
+                            (v for v in dp_max_temperatures if v is not None), default=65.0
                         ),
                         "hp": dp_hp_info,
                         "backup": backup,
@@ -9928,6 +9940,8 @@ class Optimization:
         # would then be None: a silently corrupted/empty plan. Snapshot the good static
         # values and restore them whenever the re-solve is rejected.
         saved_values = [(v, v.value) for v in self.prob.variables()]
+        bound_misses = getattr(self, "_passive_bound_misses", [])
+        static_miss = sum(float(m.value) for m in bound_misses)
         try:
             # Half the time budget: the main solve may already have spent the full
             # limit. prob2 is a new cp.Problem, so the solver starts cold; the
@@ -9944,6 +9958,16 @@ class Optimization:
                 prob2.value,
                 prob2.status == "user_limit" and self._has_feasible_incumbent(prob2),
             ):
+                # The temperature cap from the DP can starve a room fed by a passive
+                # flow. Hard bounds would make that re-solve infeasible; the priced
+                # ones let it through, so reject it here.
+                if sum(float(m.value) for m in bound_misses) > static_miss + 0.1:
+                    _restore_static_solve(saved_values)
+                    self.logger.warning(
+                        "DP COP refinement would push a passively fed storage further past "
+                        "its temperature bounds; keeping static solve"
+                    )
+                    return
                 return prob2  # hand it to the caller; never replace the cached self.prob (#1048)
             else:
                 _restore_static_solve(saved_values)
@@ -10773,6 +10797,8 @@ class Optimization:
         tank_temp_by_id = {}
         self._shared_tank_end = {}
         self._shared_tank_reach = {}
+        # Degrees past the priced bounds of passive receivers, summed over the steps.
+        self._passive_bound_misses = []
         # Delivered-heat terms of the capped flows, by source (see the joint cap below).
         self._thermal_cap_flows = {}
         self._dp_tank_entries = []  # reset the DP COP-refinement registry for this build

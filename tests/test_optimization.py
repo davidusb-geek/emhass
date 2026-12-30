@@ -17229,8 +17229,65 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(opt.optim_status, "Optimal")
         t_air = res["predicted_temp_heater2"].to_numpy(dtype=float)
         self.assertGreater(t_air.max(), 26.0 + 0.5)
-        over = t_air > 26.0
-        np.testing.assert_allclose(res["P_deferrable0"].to_numpy(dtype=float)[over], 0.0, atol=1.0)
+        # A step that ends above the maximum had no heating.
+        ends_above = np.where(t_air[1:] > 26.0 + 0.01)[0]
+        self.assertLess(res["P_deferrable0"].to_numpy(dtype=float)[ends_above].max(), 1.0)
+
+    def test_passive_receiver_bounds_hold_under_self_consumption(self):
+        """Self-consumption prices grid import SELF_CONSUMPTION_BIGM times the
+        tariff. The priced bounds scale alike: a minimum the plan can hold is not
+        given up to import less."""
+        self.costfun = "self-consumption"
+        slab = self._zone("slab", 24.0, [0], mass=8.0, ua=0.0, lo=15.0, hi=29.0)
+        air = self._zone("air", 20.0, [], mass=8.0, ua=0.25, lo=19.5, hi=26.0)
+        flow = {"from": "slab", "to": "air", "transfer_coefficient": 1.0, "passive": True}
+        opt, res = self._solve_tanks(
+            [slab, air], transfers=[flow], outdoor=5.0, price=0.25, nominal=6000
+        )
+        self.assertEqual(opt.optim_status, "Optimal")
+        self.assertGreaterEqual(res["predicted_temp_heater2"].min(), 19.5 - 0.01)
+
+    def test_passive_receiver_keeps_its_configured_band_in_the_dp(self):
+        """Pricing the receiver's bounds must not widen the temperature range the DP
+        COP refinement works in: it would then value the COP on a temperature the
+        plan never goes to."""
+        self.optim_conf["cop_solver"] = "auto"
+        slab = self._zone("slab", 24.0, [], mass=8.0, ua=0.0, lo=15.0, hi=29.0)
+        air = self._zone("air", 20.5, [0], mass=1.5, ua=0.25, lo=19.5, hi=26.0)
+        flow = {"from": "slab", "to": "air", "transfer_coefficient": 1.0, "passive": True}
+        curve = {"slope": 0.7, "offset": 30, "min_supply": 25, "max_supply": 40}
+        source = {"efficiency": None, "heating_curve": curve, "carnot_efficiency": 0.45}
+        opt, _ = self._solve_tanks(
+            [slab, air], transfers=[flow], outdoor=5.0, price=0.25, source=source
+        )
+        self.assertEqual(opt.optim_status, "Optimal")
+        entry = next(e for e in opt._dp_tank_entries if e["tank_id"] == "air")
+        self.assertEqual((entry["min_temp"], entry["max_temp"]), (19.5, 26.0))
+
+    def test_dp_refinement_does_not_starve_a_passively_fed_room(self):
+        """The DP caps the heating water near the temperature it planned. When that
+        cap would leave the room cold, the plan of the first solve is kept, as with
+        hard bounds."""
+        self.optim_conf["cop_solver"] = "auto"
+        water = self._zone("water", 24.0, [0], mass=0.3, lo=5.0, hi=45.0)
+        slab = self._zone("slab", 23.5, [], mass=8.0, lo=15.0, hi=29.0)
+        air = self._zone("air", 20.0, [], mass=1.5, ua=0.25, lo=19.5, hi=26.0)
+        flows = [
+            {"from": "water", "to": "slab", "transfer_coefficient": 1.0, "passive": True},
+            {"from": "slab", "to": "air", "transfer_coefficient": 1.0, "passive": True},
+        ]
+        curve = {"slope": 0.7, "offset": 30, "min_supply": 25, "max_supply": 40}
+        source = {"efficiency": None, "heating_curve": curve, "carnot_efficiency": 0.45}
+        opt, res = self._solve_tanks(
+            [water, slab, air],
+            transfers=flows,
+            outdoor=-2.0,
+            price=0.25,
+            nominal=6000,
+            source=source,
+        )
+        self.assertEqual(opt.optim_status, "Optimal")
+        self.assertGreaterEqual(res["predicted_temp_heater3"].min(), 19.5 - 0.05)
 
     def test_passive_chain_lends_slab_heat_to_a_pumped_flow(self):
         """Heating water, slab and room linked by passive flows, and a garage on a

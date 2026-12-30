@@ -487,15 +487,16 @@ buffer feeding a room through its emitters:
 
 | Field | Units | Description |
 | --- | --- | --- |
-| `transfer_coefficient` | kW/K | Emitter conductance, positive; default `1.0`. The transfer is at most `transfer_coefficient * (T_from - T_to)`, both at the start and at the end of the step. |
+| `transfer_coefficient` | kW/K | Emitter conductance, positive; default `1.0`. A pumped transfer is at most `transfer_coefficient * (T_from - T_to)`, both at the start and at the end of the step. |
 | `max_transfer_power` | W | Maximum transferred heat power, positive; default unlimited. Not allowed on a passive flow. |
 | `passive` | true/false | Default `false`. A passive flow has no pump: it always carries `transfer_coefficient * (T_from - T_to)`, taken at the end of the step, in either direction. |
 
-Heat only flows from the hotter storage to the cooler one: when the receiver is
-as warm as the feeder or warmer, the transfer is zero, and a step never ends
-with the receiver warmer than its feeder. A storage that is only fed by a
-transfer (no source flow) still gets a temperature state, but no
-`min_temp_heater` / `max_temp_heater` / `target_temp_heater` columns.
+A transfer is pumped unless it is marked `passive`. A pumped transfer only
+flows from the hotter storage to the cooler one: when the receiver is as warm as
+the feeder or warmer, the transfer is zero, and a step never ends with the
+receiver warmer than its feeder. A storage that is only fed by a transfer (no
+source flow) still gets a temperature state, but no `min_temp_heater` /
+`max_temp_heater` / `target_temp_heater` columns.
 
 A pumped transfer may carry anything between zero and that limit, so the plan
 can hold heat back in the feeder. That fits a buffer behind a circulator, not a
