@@ -13702,6 +13702,7 @@ class Optimization:
             }
             original_transfer_vars = getattr(self, "transfer_vars", {})
             original_dp_tank_entries = self._dp_tank_entries
+            original_passive_bound_misses = self._passive_bound_misses
             original_semi_cont_on_level = self._semi_cont_on_level
             original_semi_cont_remainder = self._semi_cont_remainder
 
@@ -13818,6 +13819,7 @@ class Optimization:
                         self.vars.pop(key, None)
                 self.transfer_vars = original_transfer_vars
                 self._dp_tank_entries = original_dp_tank_entries
+                self._passive_bound_misses = original_passive_bound_misses
                 self._semi_cont_on_level = original_semi_cont_on_level
                 self._semi_cont_remainder = original_semi_cont_remainder
                 for k, params in self.param_thermal.items():

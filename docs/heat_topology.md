@@ -548,11 +548,12 @@ A storage fed only by a transfer has no load of its own; its temperature is in
 `predicted_temp_heater{k}` with `k` equal to the number of deferrable loads plus
 its position in the tank list (its position in `storage`, after any manual
 `shared_thermal_tanks` in extend mode). Each transfer adds a `P_transfer_{from}_{to}` column
-to the result (delivered heat, W): the schedule to drive the circulation pump
-with. Both the transfer-only storage's temperature and the `P_transfer_*`
-columns are in the result CSV and the `/api/v1/plan` output, but they are not
-published as Home Assistant sensors, because neither belongs to a deferrable
-load.
+to the result (delivered heat, W). For a pumped transfer it is the schedule to
+drive the circulation pump with. For a `passive` one it only predicts the heat
+that flows by itself, negative when it flows back. Both the transfer-only
+storage's temperature and the `P_transfer_*` columns are in the result CSV and
+the `/api/v1/plan` output, but they are not published as Home Assistant sensors,
+because neither belongs to a deferrable load.
 
 ### Rolling MPC
 

@@ -17264,6 +17264,24 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         entry = next(e for e in opt._dp_tank_entries if e["tank_id"] == "air")
         self.assertEqual((entry["min_temp"], entry["max_temp"]), (19.5, 26.0))
 
+    def test_relaxed_retry_keeps_the_passive_bound_check_of_the_cached_problem(self):
+        """The relaxed retry builds its own expressions for the priced bounds. The
+        next run solves the cached problem again, so it needs that problem's own."""
+        opt, _ = self._slab_and_air(passive=True)
+        cached, misses = opt.prob, opt._passive_bound_misses
+        self.assertTrue(misses)
+        with mock.patch.object(Optimization, "_needs_relaxed_retry", return_value=True):
+            opt.perform_optimization(
+                self.df_input_data_dayahead,
+                self.p_pv_forecast.values.ravel(),
+                self.p_load_forecast.values.ravel(),
+                np.full(48, 0.25),
+                self.df_input_data_dayahead[opt.var_prod_price].values,
+            )
+        self.assertIn("Relaxed", opt.optim_status)
+        self.assertIs(opt.prob, cached)
+        self.assertIs(opt._passive_bound_misses, misses)
+
     def test_dp_refinement_does_not_starve_a_passively_fed_room(self):
         """The DP caps the heating water near the temperature it planned. When that
         cap would leave the room cold, the plan of the first solve is kept, as with

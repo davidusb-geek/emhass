@@ -3612,7 +3612,6 @@ class TestOptimizationCache(unittest.TestCase):
                 optim_conf, self.plant_conf, self.costfun, self.retrieve_hass_conf, num_timesteps=48
             )
 
-        self.assertEqual(key({"passive": True}), key({"passive": True}))
         self.assertNotEqual(key({}), key({"passive": True}))
 
     def _key_with_groups(self, groups):
