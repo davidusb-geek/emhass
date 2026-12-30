@@ -1417,7 +1417,9 @@ function updateOptimStatusFromDom(templateDiv) {
 function syncLoadMethodBadge() {
   const badge = document.querySelector?.("#system-overview-badges .sys-load");
   if (!badge) return;
-  const method = document.querySelector("#template .method-load strong")?.textContent;
+  const method = document.querySelector(
+    '#template [data-plot-key="figure_pv_forecast"] .method-load strong'
+  )?.textContent;
   badge.textContent = method ? "Load: " + method : badge.dataset.configured;
 }
 
