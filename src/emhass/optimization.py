@@ -8798,8 +8798,21 @@ class Optimization:
         # Internal gains of a building zone (kWh/step): the share of the household
         # load forecast (W) that ends up as heat inside. As for the windows above, a
         # building_demand tank already gets these inside the physics demand call.
-        zone_gains_factor = float(tank.get("internal_gains_factor") or 0.0)
-        if tank.get("loss_coefficient") is not None and zone_gains_factor > 0:
+        # heat_topology already checks the range; a shared_thermal_tanks list sent at
+        # runtime does not go through it, so the factor is checked here too.
+        zone_gains_factor = 0.0
+        raw_factor = tank.get("internal_gains_factor")
+        if tank.get("loss_coefficient") is not None and raw_factor is not None:
+            try:
+                zone_gains_factor = np.nan if isinstance(raw_factor, bool) else float(raw_factor)
+            except (TypeError, ValueError, OverflowError):
+                zone_gains_factor = np.nan
+            if not 0 <= zone_gains_factor <= 1:  # also refuses NaN
+                raise ValueError(
+                    f"Shared tank {tank_id}: internal_gains_factor must be a number "
+                    f"between 0 and 1, got {raw_factor!r}"
+                )
+        if zone_gains_factor > 0:
             load_w = np.asarray(p_load, dtype=float).reshape(-1)[:required_len]
             internal_gain = load_w * zone_gains_factor / 1000.0 * self.time_step
             thermal_balance = thermal_balance - internal_gain

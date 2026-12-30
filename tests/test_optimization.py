@@ -17235,6 +17235,22 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(heat(reused), heat(fresh), places=2)
         self.assertGreater(heat(reused), heat(res1) + 0.25 * gains)
 
+    def test_zone_internal_gains_factor_is_checked_on_manual_tanks(self):
+        """A shared_thermal_tanks list sent at runtime skips the heat_topology
+        checks, so a factor outside 0 to 1 is refused when the tank is built.
+        Leaving it out, null, 0 and 1 stay accepted."""
+        zone = self._zone("house", 20.0, [0], mass=10.0, ua=0.25, lo=19.0, hi=23.0)
+        for bad in (1.5, -0.1, True, "abc", [0.5], float("nan"), float("inf")):
+            with (
+                self.subTest(bad=bad),
+                self.assertRaisesRegex(ValueError, "internal_gains_factor must be a number"),
+            ):
+                self._solve_tanks([{**zone, "internal_gains_factor": bad}], outdoor=10.0)
+        for good in ({}, *({"internal_gains_factor": v} for v in (None, 0, 1))):
+            with self.subTest(good=good):
+                opt, _ = self._solve_tanks([{**zone, **good}], outdoor=10.0)
+                self.assertEqual(opt.optim_status, "Optimal")
+
     def test_negative_profile_on_a_zone_is_a_free_heat_gain(self):
         """Internal gains on a zone (people, appliances, a wood stove) can be
         sent as a profile consumer with negative values: the profile is added
