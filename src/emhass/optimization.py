@@ -8703,9 +8703,10 @@ class Optimization:
                     )[:required_len]
                 )
             )
-        if all(
+        has_building_demand = all(
             key in tank for key in ["u_value", "envelope_area", "ventilation_rate", "heated_volume"]
-        ):
+        )
+        if has_building_demand:
             # Without an explicit target, a building-only store is assumed to be
             # the room itself (its floor is the indoor target). A combi tank with
             # a draw-off profile is a hot-water store, whose floor is far above
@@ -8812,7 +8813,7 @@ class Optimization:
                     f"Shared tank {tank_id}: internal_gains_factor must be a number "
                     f"between 0 and 1, got {raw_factor!r}"
                 )
-        if zone_gains_factor > 0:
+        if zone_gains_factor > 0 and not has_building_demand:
             load_w = np.asarray(p_load, dtype=float).reshape(-1)[:required_len]
             internal_gain = load_w * zone_gains_factor / 1000.0 * self.time_step
             thermal_balance = thermal_balance - internal_gain

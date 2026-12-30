@@ -17251,6 +17251,22 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
                 opt, _ = self._solve_tanks([{**zone, **good}], outdoor=10.0)
                 self.assertEqual(opt.optim_status, "Optimal")
 
+    def test_internal_gains_count_once_with_a_building_demand(self):
+        """A manual tank can carry both loss_coefficient and the building demand
+        fields. That demand already takes the internal gains off, so the zone
+        balance must not take them off a second time."""
+        tank = self._zone("house", 20.0, [0], mass=10.0, ua=0.05, lo=19.0, hi=23.0)
+        tank.update(u_value=0.3, envelope_area=300.0, ventilation_rate=0.4, heated_volume=350.0)
+        opt0, res0 = self._solve_tanks([dict(tank)], outdoor=0.0, price=0.25, nominal=9000)
+        opt1, res1 = self._solve_tanks(
+            [{**tank, "internal_gains_factor": 0.7}], outdoor=0.0, price=0.25, nominal=9000
+        )
+        self.assertEqual(opt0.optim_status, "Optimal")
+        self.assertEqual(opt1.optim_status, "Optimal")
+        saved = (res0["P_deferrable0"] - res1["P_deferrable0"]).iloc[:-1].sum()
+        gains = 0.7 * self.p_load_forecast.to_numpy(dtype=float).ravel()[:-1].sum()
+        self.assertAlmostEqual(saved / gains, 1.0, delta=0.05)
+
     def test_negative_profile_on_a_zone_is_a_free_heat_gain(self):
         """Internal gains on a zone (people, appliances, a wood stove) can be
         sent as a profile consumer with negative values: the profile is added
