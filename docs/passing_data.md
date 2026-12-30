@@ -270,7 +270,7 @@ The floor on epoch seconds is the local step boundary only when the UTC offset i
 It is possible to also pass other data during runtime to automate energy management. For example, it could be useful to dynamically update the total number of hours for each deferrable load (`operating_hours_of_each_deferrable_load`) using for instance a correlation with the outdoor temperature (useful for water heater for example). 
 
 A machine-readable schema of the runtime-only optimization parameters is committed at
-`src/emhass/static/data/runtime_params.json`. The test suite checks it against the configuration surfaces. It is not currently used to generate the OpenAPI spec, whose `/action/{action_name}` request body is a generic JSON object, and it does not describe the forecast keys above.
+`src/emhass/static/data/runtime_params.json`. The test suite checks it against the configuration surfaces, and `scripts/generate_openapi.py` combines it with the forecast keys above into the `RuntimeParams` component referenced by `/action/{action_name}` (`additionalProperties` stays `true` so configuration keys from `Config` can also be overridden at runtime).
 
 Here is the list of the other additional dictionary keys that can be passed at runtime:
 
@@ -934,3 +934,64 @@ shortened step does not alter it.
 See [plan output](plan_output_schema.md) for the optional metadata and
 [publishing](publish_data.md) for timing. The web UI energy totals weight each row by
 its `step_duration_seconds` when that column is present.
+
+## Battery energy tax correction
+
+Use the optional `energy_tax_correction` object when a tariff credits energy
+tax on grid electricity stored in a battery and exported within a settlement
+period. EMHASS models a credit based on overlapping grid and battery flows
+and uses it in the `profit` objective. Check that the calculation matches
+the applicable tariff before using it for scheduling.
+
+Supported actions are `naive-mpc-optim` and `dayahead-optim` with the CVXPY
+backend, one battery and one inverter, and `set_total_pv_sell: false`. Omit
+the object or pass `null` to disable the correction.
+
+This example assumes `time_zone: UTC`.
+
+```json
+{
+  "energy_tax_correction": {
+    "period": "day",
+    "rate_eur_per_kwh": 0.10,
+    "loss_factor": 1.05,
+    "window_start": "2027-01-05T00:00:00Z",
+    "measured_through": "2027-01-05T08:00:00Z",
+    "measured_charge_kwh": 2.5,
+    "measured_export_kwh": 0.5,
+    "quality": "complete"
+  }
+}
+```
+
+Set `period` to `day` or `month`. Settlement windows follow the configured
+EMHASS time zone. Set `window_start` to the start of the active window and
+`measured_through` to the first forecast timestamp, with explicit offsets
+on both timestamps. Later windows in the forecast start at zero.
+
+Use the configured `optimization_time_step` for both the measured opening
+balances and the forecast. Steps must be complete, contiguous, and contained
+in a single settlement window. For example, with 30-minute steps, supply
+opening totals calculated from the completed half-hour intervals between
+`window_start` and `measured_through`. Set `quality` to `complete` when the
+whole opening range is covered.
+
+For each step, the model links the smaller of grid import and battery charge
+and, separately, the smaller of grid export and battery discharge. Express
+both in kWh. Sum these quantities to obtain the measured opening balances
+and report export before applying the loss factor. Battery flows are defined
+at the model's battery connection, on the DC bus for a hybrid inverter and on
+the AC bus for an AC-coupled battery. Use that same boundary for measurements.
+
+Within each settlement window, the credit is the smaller of total linked
+charge and total linked export multiplied by `loss_factor`, then multiplied
+by `rate_eur_per_kwh`. The rate must be positive and the factor at least one.
+Pass the ordinary import and export tariffs separately.
+
+The results add `energy_tax_linked_charge_kwh`,
+`energy_tax_linked_export_kwh`, and `energy_tax_refund_eur`. The refund is the
+incremental forecast credit per step, above any credit already earned from
+measured volumes. It contributes to `cost_fun_profit`. The tariff-based
+`cost_profit` remains available for comparison. EMHASS values the credit
+through the last forecast step. Track measured balances externally and
+refresh them before each MPC request.

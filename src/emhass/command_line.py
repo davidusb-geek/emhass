@@ -492,6 +492,7 @@ class OptimizationCache:
             "load_cost_forecast_method",
             "production_price_forecast_method",
             "load_forecast_method",
+            "mlforecaster_cutoff_hours",
             # Already handled by explicit fields or separate hash
             "def_load_config",
             "delta_forecast_daily",
@@ -2986,6 +2987,12 @@ async def _set_input_data_dict(
         # object, a soc_init that is not a number, a forecast mapping with a key that is
         # not a time...) fails deep in the parsing: a 400 with a fixed text, not a 500.
         raise _settings_refused(exc, logger) from None
+    request = orjson.loads(runtimeparams) if isinstance(runtimeparams, str) else runtimeparams
+    tax_config = (request or {}).get("energy_tax_correction")
+    if tax_config is not None:
+        if set_type not in ("naive-mpc-optim", "dayahead-optim"):
+            raise utils.RuntimeParamError("energy_tax_correction is only available for forecasts")
+        optim_conf = {**optim_conf, "energy_tax_correction": tax_config}
     log_runtime_banner(logger, optim_conf=optim_conf)
     if isinstance(params, str):
         params = dict(orjson.loads(params))
@@ -3088,7 +3095,11 @@ async def _set_input_data_dict(
             # forecast are honored. (A future optimization could parameterize
             # these like thermal_battery to restore warm-starting.)
             shortened_step = params["passed_data"].get("first_time_step_effective_time") is not None
-            use_optim_cache = not optim_conf.get("shared_thermal_tanks") and not shortened_step
+            use_optim_cache = (
+                not optim_conf.get("shared_thermal_tanks")
+                and not shortened_step
+                and tax_config is None
+            )
             opt = (
                 _built(
                     logger,
@@ -3107,6 +3118,8 @@ async def _set_input_data_dict(
                 # Cache miss (or cache bypassed) - create new Optimization object
                 if shortened_step:
                     logger.debug("OptimizationCache bypassed for shortened first timestep")
+                elif tax_config is not None:
+                    logger.debug("OptimizationCache bypassed for energy tax settlement")
                 elif not use_optim_cache:
                     logger.debug(
                         "OptimizationCache bypassed: shared_thermal_tanks present; "

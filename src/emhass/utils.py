@@ -9850,6 +9850,7 @@ OPTIMIZATION_BACKENDS = ("cvxpy", "dantzig_wolfe")
 PARAM_BOUNDS: dict[str, tuple[str, int | float, int | float]] = {
     # Two steps at least: a one-step forecast has no time step to read
     "prediction_horizon": ("int", 2, MAX_TIME_STEPS),
+    "mlforecaster_cutoff_hours": ("int", 0, 138240),
     "optimization_time_step": ("int", 1, 1440),
     "freq": ("int", 1, 1440),
     "delta_forecast_daily": ("int", 1, MAX_TIME_STEPS),

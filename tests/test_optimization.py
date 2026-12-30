@@ -285,6 +285,51 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         )
         return result, opt
 
+    def test_energy_tax_disabled_after_reusing_optimizer(self):
+        index = pd.date_range("2027-01-05", periods=5, freq="15min", tz="UTC")
+        tax = {
+            "period": "day",
+            "rate_eur_per_kwh": 0.15,
+            "loss_factor": 1.10,
+            "window_start": index[0].isoformat(),
+            "measured_through": index[0].isoformat(),
+            "measured_charge_kwh": 0,
+            "measured_export_kwh": 0,
+            "quality": "complete",
+        }
+        settings = {
+            **self.optim_conf,
+            "set_use_battery": True,
+            "set_use_pv": False,
+            "set_total_pv_sell": False,
+            "set_nocharge_from_grid": False,
+            "set_nodischarge_to_grid": False,
+            "number_of_deferrable_loads": 0,
+        }
+        retrieve = {
+            **self.retrieve_hass_conf,
+            "optimization_time_step": pd.Timedelta(minutes=15),
+            "time_zone": "UTC",
+        }
+        reused = self.create_optimization(
+            optim_conf={**settings, "energy_tax_correction": tax},
+            retrieve_hass_conf=retrieve,
+        )
+        fresh = self.create_optimization(optim_conf=settings, retrieve_hass_conf=retrieve)
+        zeros = np.zeros(len(index))
+        buy = np.array([0.20, 0.30, 0.30, 0.30, 0.30])
+        sell = np.array([0.10, 0.15, 0.15, 0.15, 0.15])
+        data = pd.DataFrame({reused.var_load_cost: buy, reused.var_prod_price: sell}, index=index)
+        args = (data, zeros, zeros, buy, sell)
+        enabled = reused.perform_optimization(*args, soc_init=0.5, soc_final=0.5)
+        self.assertGreater(enabled["energy_tax_refund_eur"].sum(), 0)
+
+        del reused.optim_conf["energy_tax_correction"]
+        disabled = reused.perform_optimization(*args, soc_init=0.5, soc_final=0.5)
+        expected = fresh.perform_optimization(*args, soc_init=0.5, soc_final=0.5)
+        pd.testing.assert_frame_equal(disabled, expected)
+        self.assertAlmostEqual(reused.solved_value, fresh.solved_value)
+
     def prepare_forecast_data(self, df=None):
         """Prepare input data with load cost and production price forecasts.
 
