@@ -147,12 +147,27 @@ def test_runs_at_the_set_times(monkeypatch):
     assert world.go() == [("02:00", MPC), ("03:00", MPC), ("03:30", DAYAHEAD), ("04:00", MPC)]
 
 
-def test_mpc_runs_that_fall_due_during_a_run_are_skipped(monkeypatch):
-    conf = {**ON, "scheduler_mpc_interval": 5}
+def test_mpc_runs_that_fall_due_during_an_mpc_run_are_skipped(monkeypatch):
+    conf = {**ON, "scheduler_dayahead_time": "", "scheduler_mpc_interval": 5}
     world = _World(monkeypatch, "2026-06-01 03:26", "2026-06-01 03:54", conf)
     world.takes = timedelta(minutes=12)
-    # The day-ahead run wins at 03:30, and the grid is kept after it
-    assert world.go() == [("03:30", DAYAHEAD), ("03:45", MPC)]
+    assert world.go() == [("03:30", MPC), ("03:45", MPC)]
+
+
+def test_mpc_due_with_the_dayahead_run_follows_it_directly_and_once(monkeypatch):
+    conf = {**ON, "scheduler_mpc_interval": 5}
+    world = _World(monkeypatch, "2026-06-01 03:26", "2026-06-01 03:49", conf)
+    world.takes = timedelta(minutes=7)
+    # The day-ahead run goes first at 03:30; the grid is kept after the MPC run
+    assert world.go() == [("03:30", DAYAHEAD), ("03:37", MPC), ("03:45", MPC)]
+
+
+def test_mpc_follows_a_failed_dayahead_run_too(monkeypatch):
+    conf = {**ON, "scheduler_mpc_interval": 30}
+    world = _World(monkeypatch, "2026-06-01 03:26", "2026-06-01 03:55", conf)
+    world.run = AsyncMock(side_effect=RuntimeError)
+    world.go()
+    assert [call.args[0] for call in world.run.await_args_list] == [DAYAHEAD, MPC]
 
 
 def test_a_dayahead_run_that_falls_due_during_an_mpc_run_still_runs(monkeypatch):

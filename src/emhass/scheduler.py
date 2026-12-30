@@ -117,8 +117,9 @@ async def run_scheduler(
     :param run: Runs one action to its end.
 
     The next times are counted from the current one, never from the past, so a run missed
-    while EMHASS was down is not made up for. After any run the MPC times are counted
-    again: an MPC run that fell due meanwhile is skipped, not queued."""
+    while EMHASS was down is not made up for. An MPC run due with the day-ahead run, or
+    during it, follows it directly, once: the day-ahead plan assumes the battery's target
+    charge and MPC measures it. An MPC run that falls due during another is skipped."""
     settings, schedule, due = None, None, {}
     while True:
         try:
@@ -141,7 +142,7 @@ async def run_scheduler(
             for action, moment in due.items():
                 local = moment.astimezone(schedule.time_zone)
                 logger.info("Scheduler: next %s at %s", action, local.isoformat())
-        # The day-ahead run is first in the schedule, so it wins when both are due
+        # The day-ahead run is first in the schedule, so it goes first when both are due
         action = next((a for a, moment in due.items() if moment <= now()), None)
         if action is not None:
             try:
@@ -150,8 +151,7 @@ async def run_scheduler(
                 # The type only: the error's text can quote Home Assistant's reply
                 logger.error("Scheduled %s failed (%s)", action, error_type(exc))
                 logger.debug("Scheduled %s failed at:\n%s", action, error_frames(exc))
-            following = schedule.next_runs(now())
-            due = {a: following[a] if a in (action, MPC) else due[a] for a in due}
+            due[action] = schedule.next_runs(now())[action]
             continue
         wait = min((moment - now()).total_seconds() for moment in due.values()) if due else POLL_S
         await asyncio.sleep(min(POLL_S, max(0.0, wait)))
