@@ -1,5 +1,24 @@
 # Publish data to Home Assistant
 
+## Naming your deferrable loads
+
+By default the sensors of a deferrable load carry its position, such as `sensor.p_deferrable0`, so reordering or removing loads moves a sensor to another device. Give a load a name in `deferrable_load_names` (one entry per load, in the same order as the other per-load lists, also editable on the configuration page) and its sensors carry the name instead:
+
+| With the name `Boiler` | Without a name |
+| --- | --- |
+| `sensor.p_boiler` | `sensor.p_deferrable0` |
+| `sensor.p_boiler_state` | `sensor.p_deferrable0_state` |
+| `sensor.temp_predicted_boiler` | `sensor.temp_predicted0` |
+| `sensor.heating_demand_boiler` | `sensor.heating_demand0` |
+
+```json
+"deferrable_load_names": ["Boiler", ""]
+```
+
+An empty name keeps the numbered sensors. Accents are dropped, the name is lowercased and other characters become underscores (`EV charger` gives `sensor.p_ev_charger`). Names that would give the same sensor twice, or the sensor of another EMHASS output, are refused. Entity ids sent at runtime (such as `custom_deferrable_forecast_id`) take precedence. The result table columns stay `P_deferrable0`, `P_deferrable1`, and so on.
+
+After naming a load, update the Home Assistant automations and dashboards that use the old sensor id.
+
 ## The publish-data specificities
 
 `publish-data` (which is either run manually or automatically via `continual_publish` or Home Assistant automation), will push the optimization results to Home Assistant for each deferrable load defined in the configuration. For example, if you have defined two deferrable loads, then the command will publish `sensor.p_deferrable0` and `sensor.p_deferrable1` to Home Assistant. When the `dayahead-optim` is launched, after the optimization, either entity json files or a csv file will be saved on disk. The `publish-data` command will load the latest csv/json files and select one saved row by comparing the saved timestamps with the current time (taken in the configured time zone and truncated to the minute). The saved timestamps are the optimization grid of the run that produced the file, so with a 30-minute time step they are normally 00:00, 00:30, 01:00, 01:30, ... and so on. The row is chosen by `method_ts_round`:

@@ -1757,6 +1757,15 @@
             "x-unit": "count",
             "description": "Define the number of deferrable loads (appliances to shift) to consider. Defaults to 2. At most 100. Each load and each battery in use counts against a budget of 100000 in all: (deferrable loads + batteries in use) x the time steps of one solve (prediction_horizon for naive-mpc-optim, else delta_forecast_daily x 1440 / optimization_time_step), on a request and on a save. A request that gives no more than the saved configuration gives over its own forecast grid is judged as the saved configuration is (warned, and refused over four times the budget); a naive-mpc-optim horizon is measured against that grid too. Per-load numbers (powers, hours, time steps, startup penalty, max cost, startups) must be finite and at most 1e15 in size, the powers not negative, the time steps and startups whole; each entry of the per-load flags true or false, or 1 or 0 (a request may also give the text true or false); a per-load number may not be true or false. A save that breaks one gets a 400 naming the key; a value saved before and sent back unchanged is kept. (unit: count)"
           },
+          "deferrable_load_names": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "default": ""
+            },
+            "title": "Deferrable load name",
+            "description": "Optional name for each deferrable load. A load named Boiler publishes sensor.p_boiler instead of sensor.p_deferrable<N> (also sensor.p_boiler_state, sensor.temp_predicted_boiler and sensor.heating_demand_boiler). Leave empty to keep the numbered sensors. Names are lowercased, and spaces and special characters become underscores. Two loads cannot give the same sensor name."
+          },
           "nominal_power_of_deferrable_loads": {
             "type": "array",
             "items": {

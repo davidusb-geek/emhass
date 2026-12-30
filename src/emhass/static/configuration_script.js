@@ -48,6 +48,7 @@ const BATTERY_ARRAY_PARAMS = [
 //a per-load array.* value, so it must stay exactly one input regardless of
 //number_of_deferrable_loads.
 const DEFERRABLE_ARRAY_PARAMS = [
+  "deferrable_load_names",
   "nominal_power_of_deferrable_loads",
   "minimum_power_of_deferrable_loads",
   "cost_forecast_per_deferrable_load",
@@ -1779,6 +1780,7 @@ const BASIC_PARAM_IDS = new Set([
   "battery_maximum_state_of_charge",
   "battery_target_state_of_charge",
   "number_of_deferrable_loads",
+  "deferrable_load_names",
   "nominal_power_of_deferrable_loads",
   "operating_hours_of_each_deferrable_load",
   "start_timesteps_of_each_deferrable_load",

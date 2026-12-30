@@ -178,7 +178,7 @@ const STEPS = [
       { key: "starter_load", label: "Add a device for EMHASS to schedule", type: "bool", uiOnly: true, rerender: true,
         tip: "Leave this off to keep the devices already in your settings (they are listed below). You can add or change devices later on the configuration page." },
       { key: "starter_name", label: "Name of the device", type: "text", uiOnly: true, optional: true, visible: starterOn,
-        tip: "Only used in this wizard, to remind you which device you mean. EMHASS numbers its devices instead." },
+        tip: "A name like Boiler makes EMHASS publish this device as sensor.p_boiler. Leave it empty to keep the numbered sensor, sensor.p_deferrable0." },
       { key: "starter_power", label: "Power of the device", type: "number", uiOnly: true, unit: "W", min: 1, max: 100000, step: 1, visible: starterOn,
         tip: "How much power the device uses while it runs, in watts. A dishwasher is about 2000 W, a 16 A single-phase EV charger about 3700 W." },
       { key: "starter_hours", label: "Hours it has to run in total", type: "number", uiOnly: true, unit: "hours", min: 0.25, max: 24, step: 0.25, visible: starterOn,
@@ -191,7 +191,7 @@ const STEPS = [
       visible: starterOn,
       summary: "How does the device switch on and off? (needs one automation)",
       info: [
-        "EMHASS only makes the plan. It does not switch anything itself. After the plan is published, Home Assistant has a sensor called sensor.p_deferrable0 with the power EMHASS wants right now: 0 when the device must be off, above 0 when it must run.",
+        "EMHASS only makes the plan. It does not switch anything itself. After the plan is published, Home Assistant has a sensor called sensor.p_deferrable0 with the power EMHASS wants right now: 0 when the device must be off, above 0 when it must run. If you give the device a name, the sensor uses it instead (Boiler becomes sensor.p_boiler): put that sensor name in the automation below.",
         "To act on it, create one automation in Home Assistant that turns your device on or off when that sensor changes. Replace switch.my_device with the switch or plug of your device. This needs the emhass_dayahead and emhass_publish commands from the last step, because the sensor only exists after the first publish.",
       ],
       example:
@@ -348,6 +348,19 @@ function haStatusMessage(status) {
   };
 }
 
+// The name of the first device in the settings, "" without one.
+function firstLoadName(config) {
+  const name = (config.deferrable_load_names || [])[0];
+  return typeof name === "string" ? name : "";
+}
+
+// The power sensor of the first device, as EMHASS names it (load_name_slug in utils.py).
+function starterSensor(name) {
+  const slug = String(name).normalize("NFKD").replace(/[^\x00-\x7f]/g, "")
+    .toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  return `sensor.p_${slug || "deferrable0"}`;
+}
+
 function initialAnswers(config) {
   const answers = {};
   for (const field of ALL_FIELDS) {
@@ -355,7 +368,7 @@ function initialAnswers(config) {
   }
   // The starter device starts from the first device in the settings
   const first = (key, fallback) => (Array.isArray(config[key]) && Number.isFinite(config[key][0]) ? config[key][0] : fallback);
-  answers.starter_name = "";
+  answers.starter_name = firstLoadName(config);
   answers.starter_power = first("nominal_power_of_deferrable_loads", 3000) || 3000;
   answers.starter_hours = first("operating_hours_of_each_deferrable_load", 2) || 2;
   answers.time_step_minutes = Number(config.optimization_time_step) || 30;
@@ -479,14 +492,16 @@ function starterPatch(answers, config) {
     list[0] = value;
     return list;
   };
+  const name = String(answers.starter_name || "").trim();
   return {
+    ...(name !== firstLoadName(config) ? { deferrable_load_names: setFirst("deferrable_load_names", name) } : {}),
     number_of_deferrable_loads: Math.max(1, Number(config.number_of_deferrable_loads) || 0),
     nominal_power_of_deferrable_loads: setFirst("nominal_power_of_deferrable_loads", answers.starter_power),
     operating_hours_of_each_deferrable_load: setFirst("operating_hours_of_each_deferrable_load", answers.starter_hours),
   };
 }
 
-const STARTER_KEYS = ["number_of_deferrable_loads", "nominal_power_of_deferrable_loads", "operating_hours_of_each_deferrable_load"];
+const STARTER_KEYS = ["number_of_deferrable_loads", "deferrable_load_names", "nominal_power_of_deferrable_loads", "operating_hours_of_each_deferrable_load"];
 
 // The first device in words, for the review table.
 function starterSummary(config) {
@@ -495,7 +510,8 @@ function starterSummary(config) {
   const count = Number(config.number_of_deferrable_loads);
   if (Number.isFinite(count) && count < 1) return "none";
   if (Array.isArray(power)) return "a power profile";
-  return power > 0 && hours > 0 ? `${power} W for ${hours} h` : "none";
+  const name = firstLoadName(config);
+  return power > 0 && hours > 0 ? `${name ? `${name}: ` : ""}${power} W for ${hours} h` : "none";
 }
 
 // The devices the settings already plan, for the device step when the user adds none.
@@ -1011,7 +1027,7 @@ if (typeof document !== "undefined") {
       copyBlock(automationYaml(state.answers.dynamic_contract === true), "Automation for Home Assistant"),
       el("p", {}, [el("a", { href: "https://emhass.readthedocs.io/en/latest/automations.html", target: "_blank", rel: "noopener noreferrer", text: "See example automations" })]),
       ...(state.answers.starter_load === true
-        ? [el("p", { text: `${state.answers.starter_name.trim() || "Your device"} is EMHASS device 0. After emhass_publish runs, Home Assistant has its planned power as sensor.p_deferrable0: use it to switch the device on and off.` })]
+        ? [el("p", { text: `${state.answers.starter_name.trim() || "Your device"} is EMHASS device 0. After emhass_publish runs, Home Assistant has its planned power as ${starterSensor(state.answers.starter_name)}: use it to switch the device on and off.` })]
         : []),
       el("h3", { text: "Try it now" }),
       el("p", { text: "Run a first optimization to see EMHASS plan your day." }),

@@ -60,11 +60,11 @@ from emhass.command_line import (
     weather_forecast_cache,
 )
 from emhass.connection_manager import close_global_connection, get_websocket_client, is_connected
+from emhass.retrieve_hass import RetrieveHass
 from emhass.techno_economic import (
     compute_battery_techno_economic,
     get_injection_dict_battery_roi,
 )
-from emhass.retrieve_hass import RetrieveHass
 from emhass.utils import (
     DRY_RUN_ACTIONS,
     DRY_RUN_FLAGS,
@@ -86,6 +86,7 @@ from emhass.utils import (
     config_value_faults,
     db_endpoint_changes,
     db_flag,
+    deferrable_load_name_faults,
     dry_run_request_problem,
     get_injection_dict,
     get_injection_dict_forecast_calibration,
@@ -1736,6 +1737,7 @@ async def parameter_set():
         inverter_faults += [
             f for f in battery_count_faults(request_data) if f not in inverter_faults
         ]
+        inverter_faults += deferrable_load_name_faults(request_data, config)
     except RecursionError:
         # inverter_config_faults copies the whole body, which a body nested several
         # hundred levels deep cannot survive. orjson has already refused such a body.
