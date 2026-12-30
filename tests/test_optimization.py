@@ -17196,6 +17196,69 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
             for i in range(48)
         ]
 
+    def test_zone_internal_gains_follow_the_load_forecast(self):
+        """internal_gains_factor on a zone turns that share of the load forecast
+        into heat inside. With a resistive source (efficiency 1) and a zone held
+        at its minimum, the plan makes that much less heat, and the minimum still
+        holds. The gain follows the forecast: on the same Optimization object, a
+        new load forecast gives the plan of a fresh one, not a cached gain."""
+        factor = 0.7
+        zone = self._zone("house", 19.0, [0], mass=10.0, ua=0.25, lo=19.0, hi=23.0)
+        opt0, res0 = self._solve_tanks([dict(zone)], outdoor=10.0, price=0.25)
+        gains_zone = {**zone, "internal_gains_factor": factor}
+        opt1, res1 = self._solve_tanks([gains_zone], outdoor=10.0, price=0.25)
+        self.assertEqual(opt0.optim_status, "Optimal")
+        self.assertEqual(opt1.optim_status, "Optimal")
+
+        def heat(res):
+            return res["P_deferrable0"].iloc[:-1].sum() * opt1.time_step / 1000
+
+        load = self.p_load_forecast.to_numpy(dtype=float).ravel()
+        # The last step ends past the horizon, so it is left out on both sides.
+        gains = factor * load[:-1].sum() * opt1.time_step / 1000
+        self.assertGreater(gains, 1.0)
+        self.assertAlmostEqual(heat(res0) - heat(res1), gains, delta=0.05 * gains)
+        temp = res1["predicted_temp_heater0"].to_numpy(dtype=float)
+        self.assertGreaterEqual(temp.min(), 19.0 - 0.01)
+
+        def solve(opt, load_w):
+            return opt.perform_optimization(
+                self.df_input_data_dayahead,
+                self.p_pv_forecast.values.ravel(),
+                load_w,
+                np.full(48, 0.25),
+                self.df_input_data_dayahead[opt.var_prod_price].values,
+            )
+
+        reused = solve(opt1, load * 0.5)
+        fresh = solve(self.create_optimization(), load * 0.5)
+        self.assertAlmostEqual(heat(reused), heat(fresh), places=2)
+        self.assertGreater(heat(reused), heat(res1) + 0.25 * gains)
+
+    def test_negative_profile_on_a_zone_is_a_free_heat_gain(self):
+        """Internal gains on a zone (people, appliances, a wood stove) can be
+        sent as a profile consumer with negative values: the profile is added
+        to the zone's balance as is, so a negative step is heat the source does
+        not have to make. With a pure resistive source (efficiency 1) almost
+        all the gains are saved (not exactly all: the last step ends past the
+        horizon and the zone temperature path shifts a little), the zone is
+        held at the same minimum, and the loss stays state-dependent."""
+        gains = [-0.25] * 48  # kWh per 30 min step, 0.5 kW all day
+        base = self._zone("house", 20.0, [0], mass=10.0, ua=0.25, lo=19.0, hi=23.0)
+        opt0, res0 = self._solve_tanks([base], outdoor=10.0, price=0.25)
+        opt1, res1 = self._solve_tanks(
+            [{**base, "draw_off_demand": gains}], outdoor=10.0, price=0.25
+        )
+        self.assertEqual(opt0.optim_status, "Optimal")
+        self.assertEqual(opt1.optim_status, "Optimal")
+        heat0 = res0["P_deferrable0"].sum() * 0.5 / 1000
+        heat1 = res1["P_deferrable0"].sum() * 0.5 / 1000
+        saved = heat0 - heat1
+        self.assertGreater(saved, 0.9 * -sum(gains))
+        self.assertLessEqual(saved, -sum(gains) + 0.01)
+        temp1 = res1["predicted_temp_heater0"].to_numpy(dtype=float)
+        self.assertGreaterEqual(temp1.min(), 19.0 - 0.01)
+
     def test_free_gains_past_the_maximum_are_priced_instead_of_failing(self):
         """Sun through the windows can push a zone past its maximum with the heater
         off. No plan can then keep the maximum, so it is priced for that run

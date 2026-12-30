@@ -8795,6 +8795,15 @@ class Optimization:
             window_gain = ghi * float(tank["window_area"]) * shgc / 1000.0 * dt_h
             thermal_balance = thermal_balance - window_gain
 
+        # Internal gains of a building zone (kWh/step): the share of the household
+        # load forecast (W) that ends up as heat inside. As for the windows above, a
+        # building_demand tank already gets these inside the physics demand call.
+        zone_gains_factor = float(tank.get("internal_gains_factor") or 0.0)
+        if tank.get("loss_coefficient") is not None and zone_gains_factor > 0:
+            load_w = np.asarray(p_load, dtype=float).reshape(-1)[:required_len]
+            internal_gain = load_w * zone_gains_factor / 1000.0 * self.time_step
+            thermal_balance = thermal_balance - internal_gain
+
         tank_sense_norm = utils.normalize_heat_cool_mode(
             tank.get("sense") or "heat",
             field_name="sense",

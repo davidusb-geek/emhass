@@ -3583,15 +3583,24 @@ class TestUtils(unittest.IsolatedAsyncioTestCase):
             ("shgc", 1.5),
             ("shgc", True),
             ("window_area", "big"),
+            ("internal_gains_factor", -0.1),
+            ("internal_gains_factor", 1.5),
         ):
             with self.subTest(field=field, value=value):
                 topology = topo(**{field: value})
                 with self.assertRaisesRegex(ValueError, field):
                     utils.compile_heat_topology(topology)
         compiled = utils.compile_heat_topology(
-            topo(loss_coefficient=0.2, thermal_inertia=0.0, window_area=4.0, shgc=0.6)
+            topo(
+                loss_coefficient=0.2,
+                thermal_inertia=0.0,
+                window_area=4.0,
+                shgc=0.6,
+                internal_gains_factor=0.7,
+            )
         )
         self.assertEqual(compiled["shared_thermal_tanks"][0]["shgc"], 0.6)
+        self.assertEqual(compiled["shared_thermal_tanks"][0]["internal_gains_factor"], 0.7)
 
     def test_compile_heat_topology_rejects_colliding_transfer_columns(self):
         """Each transfer publishes P_transfer_<from>_<to>; two pairs that give the
@@ -7453,6 +7462,36 @@ class TestCompileHeatTopology(unittest.TestCase):
         self.assertEqual(set(g["names"]), {"deferrable0", "deferrable1"})
         self.assertTrue(g["mutual_exclusion"])
         self.assertEqual(g["max_power"], 25000.0)
+
+    def test_negative_profile_consumer_is_kept_as_a_gain(self):
+        """A profile consumer may be negative (free heat gains on a zone): the
+        compiler keeps the sign and adds it to a draw-off profile on the same
+        storage element by element."""
+        topo = {
+            "sources": [
+                {"id": "hp", "type": "heatpump", "nominal_power": 3000, "supply_temperature": 35}
+            ],
+            "storage": [
+                {
+                    "id": "house",
+                    "thermal_mass": 10.0,
+                    "loss_coefficient": 0.25,
+                    "start_temperature": 20,
+                    "min_temperature": [19.0] * 48,
+                    "max_temperature": [23.0] * 48,
+                }
+            ],
+            "flows": [{"from": "hp", "to": "house"}],
+            "consumers": [
+                {"id": "gains", "type": "profile", "target": "house", "profile": [-0.25] * 48},
+                {"id": "extra", "type": "profile", "target": "house", "profile": [0.05] * 48},
+            ],
+        }
+        out = utils.compile_heat_topology(topo)
+        merged = out["shared_thermal_tanks"][0]["draw_off_demand"]
+        self.assertEqual(len(merged), 48)
+        self.assertAlmostEqual(merged[0], -0.20)
+        self.assertAlmostEqual(merged[47], -0.20)
 
     def test_two_profile_consumers_on_same_storage_pad_to_max_length(self):
         """When two profile consumers target the same storage with different
