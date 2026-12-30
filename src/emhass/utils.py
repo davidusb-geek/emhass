@@ -2885,6 +2885,11 @@ _LOAD_PUBLISH_ID_KEYS = (
 # Keeps every id built from a load name a usable Home Assistant entity id
 MAX_LOAD_NAME_LENGTH = 64
 _DEFAULT_LOAD_SLUG_RE = re.compile(r"deferrable(\d+)(_state)?")
+# The slugs of the per-battery and per-inverter sensors, whose number is not known here
+_RESERVED_LOAD_SLUG_RE = re.compile(
+    r"batt_forecast_battery.*"
+    r"|(pv_forecast|pv_curtailment|pv_spill|hybrid_inverter)_inverter\d+"
+)
 
 
 def load_name_slug(name: str) -> str:
@@ -2930,6 +2935,7 @@ def deferrable_load_slugs(optim_conf: dict, num_loads: int) -> list[str | None]:
     taken = {
         "sensor.p_pv_forecast",
         "sensor.p_load_forecast",
+        "sensor.p_load_forecast_custom_model",
         "sensor.p_pv_curtailment",
         "sensor.p_hybrid_inverter",
         "sensor.p_batt_forecast",
@@ -2939,7 +2945,7 @@ def deferrable_load_slugs(optim_conf: dict, num_loads: int) -> list[str | None]:
         if slug is None:
             continue
         ids = {entry["entity_id"] for entry in _default_load_publish_ids(k, slug=slug).values()}
-        if ids & taken or slug.startswith("batt_forecast_battery"):
+        if ids & taken or _RESERVED_LOAD_SLUG_RE.fullmatch(slug):
             raise ValueError(
                 f"deferrable_load_names: the name of load {k} gives the same sensor as "
                 "another load or another EMHASS sensor"
@@ -7005,11 +7011,15 @@ def _parse_thermal_time_window(
 
 def _calibration_load_slug(optim_conf: dict, load_index: int) -> str | None:
     """The slug of the load a calibration reads, None without a usable name."""
+    names = optim_conf.get("deferrable_load_names")
+    # The index comes from the request: it sizes the list below, so bound it first
+    if not isinstance(names, list) or not 0 <= load_index < len(names):
+        return None
     try:
         slugs = deferrable_load_slugs(optim_conf, load_index + 1)
     except ValueError:
         return None
-    return slugs[load_index] if load_index >= 0 else None
+    return slugs[load_index]
 
 
 def _parse_thermal_entities(
@@ -10712,6 +10722,12 @@ def stored_config_faults(
             )
     current_shape = None if current is None else config_shape(current, None, current_compiled)
     faults += save_shape_faults(config_shape(stored, None, compiled), current_shape)
+    # The names, over the loads a run has: a topology in replace mode brings its own
+    # count, one that extends leaves the added loads unnamed
+    named = stored
+    if compiled is not None and not stored["heat_topology"].get("extend_deferrable_loads"):
+        named = {**stored, "number_of_deferrable_loads": len(compiled["def_load_config"])}
+    faults += deferrable_load_name_faults(named, {})
     return faults
 
 

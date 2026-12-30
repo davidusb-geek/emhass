@@ -9,6 +9,7 @@ import orjson
 import pytest
 
 from emhass import utils
+from tests.test_heat_topology_configured_loads import TOPOLOGY
 
 ROOT = pathlib.Path(__file__).parents[1]
 EMHASS_CONF = {
@@ -108,3 +109,39 @@ def test_bad_names_are_refused(names):
 def test_a_bad_name_does_not_stop_an_action_that_publishes_nothing():
     passed = _passed_data({"deferrable_load_names": ["a", "a"]}, "forecast-model-fit")
     assert _ids(passed, "custom_deferrable_forecast_id")[0] == "sensor.p_deferrable0"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Load forecast custom model",
+        "pv_forecast_inverter0",
+        "PV curtailment inverter1",
+        "pv spill inverter2",
+        "Hybrid inverter inverter12",
+    ],
+)
+def test_names_of_other_sensors_are_reserved_at_any_inverter_count(name):
+    with pytest.raises(ValueError, match="deferrable_load_names"):
+        utils.deferrable_load_slugs({"deferrable_load_names": [name]}, 1)
+
+
+@pytest.mark.parametrize("extend,refused", [(False, True), (True, False)])
+def test_a_save_judges_the_names_over_the_loads_a_run_has(extend, refused):
+    # No flat loads and one topology load: only replace mode gives load 0 the name
+    topology = {**TOPOLOGY, "extend_deferrable_loads": extend}
+    stored = {
+        "number_of_deferrable_loads": 0,
+        "deferrable_load_names": ["!!!"],
+        "heat_topology": topology,
+    }
+    faults = utils.stored_config_faults(stored, utils.compile_heat_topology(topology), None, None)
+    assert any("deferrable_load_names" in fault for fault in faults) is refused
+
+
+@pytest.mark.parametrize(
+    "load_index,slug", [(0, "boiler"), (1, None), (2, None), (-1, None), (10**18, None)]
+)
+def test_a_calibration_index_outside_the_names_has_no_slug(load_index, slug):
+    optim_conf = {"deferrable_load_names": ["Boiler", ""]}
+    assert utils._calibration_load_slug(optim_conf, load_index) == slug

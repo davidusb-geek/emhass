@@ -187,6 +187,34 @@ def test_shrinking_to_zero_touches_only_managed_fields_with_zero_minimum():
     )
 
 
+@pytest.mark.skipif(_NODE is None, reason="node not in PATH")
+def test_each_per_load_array_is_resized_from_its_own_input_count():
+    """Stored lists of different lengths (names, powers) must all end at the count."""
+    script = (
+        _vm_prelude()
+        + """
+const counts = Object.fromEntries(expectedPerLoad.map((name, i) => [name, i % 4]));
+const params = expectedPerLoad.map((id) => ({
+  id,
+  querySelectorAll: () => Array(counts[id]).fill({}),
+}));
+const sectionCard = {
+  getElementsByClassName: () => [{ getElementsByClassName: () => params }],
+};
+ctx.plusElements = (name) => counts[name]++;
+ctx.minusElements = (name) => { if (counts[name] > 0) counts[name]--; };
+ctx.headerElement(
+  { id: "number_of_deferrable_loads", value: "2", closest: () => sectionCard },
+  defs,
+  {}
+);
+assert.deepEqual(Object.values(counts), expectedPerLoad.map(() => 2));
+"""
+    )
+    proc = _run_node(script)
+    assert proc.returncode == 0, proc.stderr
+
+
 # ---------------------------------------------------------------------------
 # 6 & 7: minusElements' own minimum-inputs contract, exercised directly (no
 # headerElement involved) - the generic +/- and Battery paths rely on this

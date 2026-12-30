@@ -1027,7 +1027,7 @@ if (typeof document !== "undefined") {
       copyBlock(automationYaml(state.answers.dynamic_contract === true), "Automation for Home Assistant"),
       el("p", {}, [el("a", { href: "https://emhass.readthedocs.io/en/latest/automations.html", target: "_blank", rel: "noopener noreferrer", text: "See example automations" })]),
       ...(state.answers.starter_load === true
-        ? [el("p", { text: `${state.answers.starter_name.trim() || "Your device"} is EMHASS device 0. After emhass_publish runs, Home Assistant has its planned power as ${starterSensor(state.answers.starter_name)}: use it to switch the device on and off.` })]
+        ? [el("p", { text: `${firstLoadName(state.config).trim() || "Your device"} is EMHASS device 0. After emhass_publish runs, Home Assistant has its planned power as ${starterSensor(firstLoadName(state.config))}: use it to switch the device on and off.` })]
         : []),
       el("h3", { text: "Try it now" }),
       el("p", { text: "Run a first optimization to see EMHASS plan your day." }),
