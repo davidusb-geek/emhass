@@ -3795,6 +3795,7 @@ class TestOptimizationCache(unittest.TestCase):
         self.assertEqual(key_cap_53, key_for({**base, "max_supply_temperature": 53.0}))
         # COP parameters are baked in too - changing them must also miss the cache.
         self.assertNotEqual(key_no_cap, key_for({**base, "carnot_efficiency": 0.35}))
+        self.assertNotEqual(key_no_cap, key_for({**base, "source_temperature": 10.0}))
 
     def test_cache_key_different_for_multi_component_capacity_charge(self):
         """Issue #540 Part B: capacity_cost_per_kw as a LIST (K independent

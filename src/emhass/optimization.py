@@ -8857,6 +8857,7 @@ class Optimization:
                     "cop_param": cop_param,
                     "cop_static": cops,
                     "carnot": float(src_cfg.get("carnot_efficiency", 0.4)),
+                    "source_temperature": src_cfg.get("source_temperature"),
                     "approach": float(self.optim_conf.get("cop_hx_approach", 5.0)),
                     "nominal_power": float(src_cfg.get("nominal_power", 0.0))
                     or float(
@@ -9676,7 +9677,12 @@ class Optimization:
                 sense_sign = -1.0 if sense == "cool" else 1.0
                 cop_now = np.asarray(hp["cop_param"].value, dtype=float)
                 cop_consistent = utils.cop_from_tank_temperature(
-                    temp[:n], hp["carnot"], e["outdoor"][:n], approach=hp["approach"], mode=sense
+                    temp[:n],
+                    hp["carnot"],
+                    e["outdoor"][:n],
+                    approach=hp["approach"],
+                    mode=sense,
+                    source_temperature=hp["source_temperature"],
                 )
                 max_err = float(np.max(np.abs(cop_now - cop_consistent)))
                 if mode == "auto" and max_err <= tol:
@@ -9778,6 +9784,7 @@ class Optimization:
                     # Per-step: EMHASS tanks lose to outdoor, and the LP prices that
                     # loss per step - a horizon mean would misprice diurnal swings.
                     ambient_temperature=outdoor_arr,
+                    source_temperature=hp["source_temperature"],
                     **coupled_kwargs,
                 )
                 res = solve_thermal_dp(
@@ -9828,7 +9835,12 @@ class Optimization:
                 # T[t+1]), so the re-solve is consistent with the trajectory the DP found.
                 end_temp = traj[1 : n + 1]
                 hp["cop_param"].value = utils.cop_from_tank_temperature(
-                    end_temp, hp["carnot"], outdoor_arr, approach=hp["approach"], mode=sense
+                    end_temp,
+                    hp["carnot"],
+                    outdoor_arr,
+                    approach=hp["approach"],
+                    mode=sense,
+                    source_temperature=hp["source_temperature"],
                 )
                 # The semi-continuous ON level follows the COP: re-derive
                 # min(nominal, cap/COP) with the refined values, else the

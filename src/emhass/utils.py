@@ -702,6 +702,7 @@ def cop_from_tank_temperature(
     approach: float = 5.0,
     cop_bounds: tuple[float, float] = (1.0, 8.0),
     mode: str = "heat",
+    source_temperature: float | None = None,
 ) -> np.ndarray:
     """COP for a heat pump charging a tank to its *own* achieved temperature.
 
@@ -714,10 +715,13 @@ def cop_from_tank_temperature(
     """
     tank = np.asarray(tank_temperature, dtype=float)
     supply = tank - float(approach) if mode == "cool" else tank + float(approach)
+    source_temps = np.asarray(outdoor_temperature_forecast, dtype=float)
+    if source_temperature is not None:
+        source_temps = np.full_like(source_temps, float(source_temperature))
     cops = calculate_cop_heatpump(
         supply_temperature=supply,
         carnot_efficiency=carnot_efficiency,
-        outdoor_temperature_forecast=outdoor_temperature_forecast,
+        outdoor_temperature_forecast=source_temps,
         mode=mode,
     )
     return np.clip(np.asarray(cops, dtype=float), cop_bounds[0], cop_bounds[1])
@@ -767,9 +771,11 @@ def resolve_thermal_battery_cop(
     are supported:
 
         - Heat pump (default): COP is computed via the Carnot formula and varies with
-            the outdoor temperature. Requires `supply_temperature` in `hc`; uses
-            `carnot_efficiency` (default 0.4). If `sense` is set to `"cool"`, cooling
-            Carnot lift is used (`T_outdoor - T_supply`).
+            the outdoor temperature (or configured `source_temperature`). Requires
+            `supply_temperature` in `hc`; uses
+            `carnot_efficiency` (default 0.4). An optional `source_temperature` overrides
+            outdoor air only for the COP calculation. If `sense` is set to `"cool"`,
+            cooling Carnot lift is used (`T_source - T_supply`).
     - Constant-efficiency source (gas boiler, oil burner, district heating, etc.):
       `efficiency` in `hc` is used as a flat conversion factor for every timestep.
       `supply_temperature` is not required and outdoor temperature is ignored. The
@@ -780,6 +786,8 @@ def resolve_thermal_battery_cop(
     :param outdoor_temperature_forecast: Outdoor temperature forecast in degrees
         Celsius. Required in heat-pump mode. In constant-efficiency mode it is
         ignored and may be ``None`` provided ``length`` is given explicitly.
+    :param source_temperature: Optional fixed heat-pump source-side temperature in
+        degrees Celsius; overrides outdoor temperature for COP only.
     :param length: Number of timesteps in the returned array. Mandatory when
         ``outdoor_temperature_forecast`` is ``None``; otherwise truncates or
         passes through the forecast length when set, or returns the full forecast
@@ -799,6 +807,15 @@ def resolve_thermal_battery_cop(
             length = len(outdoor_temperature_forecast)
         return np.full(length, efficiency)
 
+    source_temperature = hc.get("source_temperature")
+    if source_temperature is not None and (
+        isinstance(source_temperature, bool)
+        or not isinstance(source_temperature, int | float)
+        or not np.isfinite(source_temperature)
+    ):
+        raise ValueError(
+            "thermal_battery 'source_temperature' must be a finite number of degrees Celsius"
+        )
     if outdoor_temperature_forecast is None:
         raise ValueError(
             "resolve_thermal_battery_cop in heat-pump mode requires outdoor_temperature_forecast"
@@ -808,6 +825,14 @@ def resolve_thermal_battery_cop(
     # forecast would broadcast (length,) against (len,) and raise.
     if length is not None and np.ndim(outdoor_temperature_forecast) > 0:
         outdoor_temperature_forecast = np.asarray(outdoor_temperature_forecast)[:length]
+    cop_source_temperature = outdoor_temperature_forecast
+    if source_temperature is not None:
+        source_len = (
+            length
+            if length is not None
+            else len(outdoor_temperature_forecast)
+        )
+        cop_source_temperature = np.full(source_len, float(source_temperature))
     sense = normalize_heat_cool_mode(
         hc.get("sense") or "heat", field_name="sense", context="thermal_battery"
     )
@@ -842,7 +867,7 @@ def resolve_thermal_battery_cop(
     cops = calculate_cop_heatpump(
         supply_temperature=supply_temperature,
         carnot_efficiency=hc.get("carnot_efficiency", 0.4),
-        outdoor_temperature_forecast=outdoor_temperature_forecast,
+        outdoor_temperature_forecast=cop_source_temperature,
         mode=sense,
     )
     return cops if length is None else cops[:length]
@@ -1170,6 +1195,18 @@ def compile_heat_topology(topology: dict) -> dict:
                     "'supply_temperature', 'heating_curve', or 'cooling_curve'"
                 )
             source_block["carnot_efficiency"] = float(src.get("carnot_efficiency", 0.4))
+            raw_source_temperature = src.get("source_temperature")
+            if raw_source_temperature is not None:
+                if (
+                    isinstance(raw_source_temperature, bool)
+                    or not isinstance(raw_source_temperature, int | float)
+                    or not np.isfinite(raw_source_temperature)
+                ):
+                    raise ValueError(
+                        f"heat_topology.sources[{src['id']}].source_temperature "
+                        "must be a finite number of degrees Celsius"
+                    )
+                source_block["source_temperature"] = float(raw_source_temperature)
         elif src_type in {"gas", "oil", "district", "constant_efficiency", "electric"}:
             if src.get("efficiency") is None:
                 raise ValueError(

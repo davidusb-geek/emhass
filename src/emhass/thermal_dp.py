@@ -105,6 +105,9 @@ class ThermalDPParams:
     # mild day a high COP would otherwise let the DP plan deliveries far above
     # the unit's rating (mirrors the LP's per-source max_thermal_power cap).
     max_thermal_power: float | None = None
+    # Optional heat-pump source-side temperature for COP; standing losses still
+    # use ambient_temperature (outdoor air) independently.
+    source_temperature: float | None = None
 
 
 @dataclass
@@ -167,6 +170,11 @@ def solve_thermal_dp(
     if len(outdoor_arr) < N:  # forward-fill a short outdoor series to the horizon
         outdoor_arr = np.concatenate([outdoor_arr, np.full(N - len(outdoor_arr), outdoor_arr[-1])])
     outdoor_arr = outdoor_arr[:N]
+    source_arr = (
+        outdoor_arr
+        if p.source_temperature is None
+        else np.full(N, float(p.source_temperature))
+    )
     # Ambient reference for standing loss: scalar or per-step (forward-filled like
     # the outdoor series), so loss is priced per step exactly as the LP prices it.
     amb = (
@@ -196,12 +204,13 @@ def solve_thermal_dp(
     # by the temperature it heats TO, not the cooler temperature it starts from. This is
     # both the physically faithful model for a setpoint-driven HP and the conservative one
     # (it prices a large heating step at its true cost). cop2d[t, j] evaluates the target
-    # supply against step t's outdoor temperature, so an intraday swing is still captured.
+    # supply against step t's source temperature (outdoor air by default), so an intraday
+    # swing is still captured when the source follows the weather.
     # Supply temperature the unit runs at to reach target grid[j]. Heat: the condenser runs
     # ABOVE the store (grid + approach). Cool: the evaporator runs BELOW the store
     # (grid - approach) to extract heat. The Carnot COP pays for the lift between the hot and
-    # cold sides: condenser - outdoor (heat) or outdoor - evaporator (cool). A vanishing or
-    # negative lift (heat: outdoor >= supply, a low store on a hot day; cool: outdoor <=
+    # cold sides: condenser - source (heat) or source - evaporator (cool). A vanishing or
+    # negative lift (heat: source >= supply, a low store on a hot day; cool: source <=
     # supply, a chilled store on a cold day) clamps to the resistive FLOOR
     # (cop_bounds[0]) to match the canonical LP helper (utils.calculate_cop_heatpump),
     # which prices non-physical lift at the neutral 1.0. The physically tempting
@@ -210,10 +219,10 @@ def solve_thermal_dp(
     # inconsistent refinement. Consistency with the executor wins.
     if p.mode == "cool":
         supply = grid - p.hx_approach  # (nt,) cold evaporator side
-        lift = outdoor_arr[:, None] - supply[None, :]  # (N, nt) outdoor - evaporator
+        lift = source_arr[:, None] - supply[None, :]  # (N, nt) source - evaporator
     else:
         supply = grid + p.hx_approach  # (nt,) condenser supply needed to reach each target
-        lift = supply[None, :] - outdoor_arr[:, None]  # (N, nt) condenser - source
+        lift = supply[None, :] - source_arr[:, None]  # (N, nt) condenser - source
     carnot = p.carnot_efficiency * (supply[None, :] + 273.15) / np.where(lift > 1e-6, lift, 1e-6)
     cop2d = np.clip(
         np.where(lift > 1e-6, carnot, p.cop_bounds[0]), *p.cop_bounds
