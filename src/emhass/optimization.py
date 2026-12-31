@@ -1183,6 +1183,15 @@ class Optimization:
             cp.Parameter(nonneg=True, name=f"batt_discharge_energy_max_{k}")
             for k in range(self.n_batt)
         ]
+        # Least power of a running battery, see _update_active_min_params
+        self.param_batt_active_min_charge = [
+            cp.Parameter(self.num_timesteps, nonneg=True, name=f"batt_active_min_charge_{k}")
+            for k in range(self.n_batt)
+        ]
+        self.param_batt_active_min_discharge = [
+            cp.Parameter(self.num_timesteps, nonneg=True, name=f"batt_active_min_discharge_{k}")
+            for k in range(self.n_batt)
+        ]
         for k in range(self.n_batt):
             chg = float(charge_list[k] or 0)
             dis = float(discharge_list[k] or 0)
@@ -1191,6 +1200,29 @@ class Optimization:
             self.param_batt_discharge_energy_max[k].value = (
                 dis * self.time_step * self.num_timesteps + 1.0
             )
+
+    def _update_active_min_params(self, k: int, batt_conf: dict) -> None:
+        """Set the least power battery k moves in a step where it runs.
+
+        That is its battery_active_power_loss, or the most the power limits of the
+        step allow when that is less, so that a small limit never makes a SOC
+        recovery infeasible. A direction with a zero limit keeps the loss, which
+        the battery cannot move, so it does not run in that direction.
+        """
+        loss = float(batt_conf["active_power_loss"][k])
+        max_chg = float(batt_conf["charge_power_max"][k])
+        # The derating follows the planned SOC, so take the lowest limit it can set.
+        derating = min((p for _, p in batt_conf["charge_derating"][k] or [] if p > 0), default=1.0)
+        ceiling = np.minimum(self.param_batt_charge_ceiling[k].value, derating * max_chg)
+        charge = np.minimum(max_chg, ceiling / batt_conf["eff_chg"][k])
+        discharge = batt_conf["eff_dis"][k] * np.minimum(
+            float(batt_conf["discharge_power_max"][k]), self.param_batt_discharge_ceiling[k].value
+        )
+        for param, limit in (
+            (self.param_batt_active_min_charge[k], charge),
+            (self.param_batt_active_min_discharge[k], discharge),
+        ):
+            param.value = np.where(limit > 0, np.minimum(loss, limit), loss)
 
     def _normalize_battery_availability(self, value, n: int) -> list:
         """Normalise the ``battery_availability`` runtime input.
@@ -2711,6 +2743,18 @@ class Optimization:
             return list(value)
         return [value] * self.n_batt
 
+    def _batt_watts_list(self, key: str) -> list:
+        """Read an optional per-battery power (W, default 0) and reject invalid values."""
+        values = [
+            0 if value is None else value
+            for value in self._batt_list(self.plant_conf, key, default=0)
+        ]
+        for k, value in enumerate(values):
+            if not utils._is_real_number(value) or value < 0:
+                label = f"{key}[{k}]" if self.n_batt > 1 else key
+                raise ValueError(f"{label} must be a finite number of Watts >= 0, got {value!r}")
+        return values
+
     def _battery_conf_as_lists(self) -> dict:
         """
         Read every per-battery plant_conf/optim_conf value as a length
@@ -2719,26 +2763,6 @@ class Optimization:
         caller stays in lockstep on the same normalised view. Read-only:
         never mutates self.plant_conf/self.optim_conf.
         """
-        self_discharge_power = self._batt_list(
-            self.plant_conf, "battery_self_discharge_power", default=0
-        )
-        self_discharge_power = [0 if value is None else value for value in self_discharge_power]
-        for k, value in enumerate(self_discharge_power):
-            if not utils._is_real_number(value) or value < 0:
-                label = "battery_self_discharge_power"
-                if self.n_batt > 1:
-                    label = f"{label}[{k}]"
-                raise ValueError(f"{label} must be a finite number of Watts >= 0, got {value!r}")
-
-        active_power_loss = self._batt_list(self.plant_conf, "battery_active_power_loss", default=0)
-        active_power_loss = [0 if value is None else value for value in active_power_loss]
-        for k, value in enumerate(active_power_loss):
-            if not utils._is_real_number(value) or value < 0:
-                label = "battery_active_power_loss"
-                if self.n_batt > 1:
-                    label = f"{label}[{k}]"
-                raise ValueError(f"{label} must be a finite number of Watts >= 0, got {value!r}")
-
         return {
             "charge_power_max": self._batt_list(
                 self.plant_conf, "battery_charge_power_max", default=0
@@ -2746,8 +2770,8 @@ class Optimization:
             "discharge_power_max": self._batt_list(
                 self.plant_conf, "battery_discharge_power_max", default=0
             ),
-            "self_discharge_power": self_discharge_power,
-            "active_power_loss": active_power_loss,
+            "self_discharge_power": self._batt_watts_list("battery_self_discharge_power"),
+            "active_power_loss": self._batt_watts_list("battery_active_power_loss"),
             "cap": self._batt_list(
                 self.plant_conf, "battery_nominal_energy_capacity", required=True
             ),
@@ -6883,11 +6907,11 @@ class Optimization:
         The load above the most AC power PV and every battery at full discharge can
         put on the bus: ``max(0, load - reach)``. Battery k reaches
         ``eff_dis * min(discharge_power_max, availability ceiling)``, the bounds its
-        discharge has in the model. That reach goes straight to the bus on an
-        AC-coupled system, joins the PV on the DC bus of the one hybrid inverter
-        (converted, then capped at ``inverter_ac_output_max``), and above one inverter
-        joins the PV of the inverter it sits on, each inverter converted and capped on
-        its own.
+        discharge has in the model, less its battery_active_power_loss. That reach goes
+        straight to the bus on an AC-coupled system, joins the PV on the DC bus of the one
+        hybrid inverter (converted, then capped at ``inverter_ac_output_max``), and above
+        one inverter joins the PV of the inverter it sits on, each inverter converted and
+        capped on its own.
 
         Every term is an upper bound on what the plant can deliver, so the floor
         never exceeds the import the step needs and the penalty still prices any
@@ -6901,10 +6925,14 @@ class Optimization:
         n = self.num_timesteps
         batt_conf = self._battery_conf_as_lists()
         reach = [
-            batt_conf["eff_dis"][k]
-            * np.minimum(
-                float(self.param_battery_discharge_power_max[k].value),
-                np.asarray(self.param_batt_discharge_ceiling[k].value, dtype=float),
+            np.maximum(
+                batt_conf["eff_dis"][k]
+                * np.minimum(
+                    float(self.param_battery_discharge_power_max[k].value),
+                    np.asarray(self.param_batt_discharge_ceiling[k].value, dtype=float),
+                )
+                - batt_conf["active_power_loss"][k],
+                0.0,
             )
             for k in range(self.n_batt)
         ]
@@ -7062,14 +7090,17 @@ class Optimization:
 
             # battery_active_power_loss: battery k only charges or discharges in a
             # step where batt_active[k] is 1, and pays the loss in those steps. It
-            # must then move at least the loss itself (less never pays off), or a
-            # negative price would reward paying the loss with an idle battery.
+            # must then move a minimum power, or a negative price would reward paying
+            # the loss with an idle battery.
             batt_active_k = self.vars.get("batt_active", [None] * self.n_batt)[k]
             if batt_active_k is not None:
                 constraints.append(p_sto_pos[k] <= cp.multiply(max_dis, batt_active_k))
                 constraints.append(-p_sto_neg[k] <= cp.multiply(max_chg, batt_active_k))
+                min_chg = self.param_batt_active_min_charge[k]
+                min_dis = self.param_batt_active_min_discharge[k]
                 constraints.append(
-                    p_sto_pos[k] - p_sto_neg[k] >= batt_conf["active_power_loss"][k] * batt_active_k
+                    p_sto_pos[k] - p_sto_neg[k]
+                    >= cp.multiply(min_chg, batt_active_k) + cp.multiply(min_dis - min_chg, E[k])
                 )
 
             # Power & Binary Constraints
@@ -12348,28 +12379,7 @@ class Optimization:
                 self.param_soc_high_gap[k].value = high_gap_wh
                 self.param_soc_low_required[k].value = 1.0 if low_gap_wh > 0 else 0.0
                 self.param_soc_high_required[k].value = 1.0 if high_gap_wh > 0 else 0.0
-                # A battery that cannot move as much as its battery_active_power_loss
-                # never runs in that direction. Only self-discharge can still bring it
-                # down into its SOC band.
-                active_loss = batt_conf["active_power_loss"][k]
-                if low_gap_wh > 0 and batt_conf["charge_power_max"][k] < active_loss:
-                    self.logger.warning(
-                        f"Battery {k}: soc_init={soc_init_list[k]} is below soc_min and "
-                        "battery_charge_power_max is below battery_active_power_loss; the "
-                        "minimum SOC is not enforced for it in this run."
-                    )
-                    self.param_soc_low_required[k].value = 0.0
-                max_discharge = batt_conf["eff_dis"][k] * batt_conf["discharge_power_max"][k]
-                drain_wh = batt_conf["self_discharge_power"][k] * float(
-                    np.sum(np.broadcast_to(self._step_hours(), self.num_timesteps))
-                )
-                if high_gap_wh > drain_wh and max_discharge < active_loss:
-                    self.logger.warning(
-                        f"Battery {k}: soc_init={soc_init_list[k]} is above soc_max and "
-                        "battery_discharge_power_max is below battery_active_power_loss; the "
-                        "maximum SOC is not enforced for it in this run."
-                    )
-                    self.param_soc_high_required[k].value = 0.0
+                self._update_active_min_params(k, batt_conf)
                 # A partly available battery (EV) can only recover into its SOC
                 # band while connected, and a discharge budget caps how far it
                 # can come down. When the gap exceeds what the window or the

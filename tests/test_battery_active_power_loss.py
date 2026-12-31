@@ -61,7 +61,8 @@ def test_one_binary_per_battery_and_timestep():
 def test_a_battery_without_loss_gets_no_binary():
     opt, _ = _solve({LOSS: [140, 0]}, n_batt=2)
     first, second = opt.vars["batt_active"]
-    assert first is not None and first.name() == "batt_active_0"
+    assert first is not None
+    assert first.name() == "batt_active_0"
     assert second is None
 
 
@@ -94,7 +95,8 @@ def test_curves_apply_to_the_dc_power_after_the_loss():
     batt = res["P_batt"].to_numpy()
     hybrid = res["P_hybrid_inverter"].to_numpy()
     charging, discharging = batt < -1.0, batt > 1.0
-    assert charging.any() and discharging.any()
+    assert charging.any()
+    assert discharging.any()
     np.testing.assert_allclose(
         -batt[charging] + loss, dc_of_ac(curve, -hybrid[charging], "ac_dc"), atol=2.0
     )
@@ -158,8 +160,9 @@ def test_non_hybrid_inverter_pays_the_loss_on_the_ac_balance():
     opt, res = _solve({LOSS: loss, "inverter_is_hybrid": False})
     active = np.round(opt.vars["batt_active"][0].value)
     moving = np.abs(res["P_batt"].to_numpy()) > 1.0
-    assert moving.any() and (~moving).any()
-    assert np.all(active[moving] == 1) and np.all(active[~moving] == 0)
+    assert moving.any()
+    assert (~moving).any()
+    np.testing.assert_array_equal(active, moving)
     supply = res["P_PV"] + res["P_batt"] + res["P_grid"] - res["P_Load"]
     np.testing.assert_allclose(supply.to_numpy(), loss * active, atol=1.0)
 
@@ -203,39 +206,70 @@ def test_unreachable_soc_recovery_is_relaxed(hybrid):
 
 @pytest.mark.parametrize("hybrid", [True, False])
 @pytest.mark.parametrize("soc_init", [0.1, 0.98])
-def test_recovery_is_relaxed_when_the_power_limits_are_below_the_loss(hybrid, soc_init):
-    """A battery that cannot move as much as its loss stays idle, so it cannot
-    recover into its SOC band. The plan leaves it there instead of being infeasible."""
+@pytest.mark.parametrize("limit", ["flat", "availability", "derating"])
+def test_soc_recovers_when_the_power_limits_are_below_the_loss(hybrid, soc_init, limit):
+    """A battery limited to 100 W still pays its 140 W loss, but it can run at that
+    limit, so a start outside the SOC band is recovered instead of infeasible."""
+    power = 100 if limit == "flat" else 500
     plant = {
         LOSS: 140,
         "inverter_is_hybrid": hybrid,
-        "battery_charge_power_max": 100,
-        "battery_discharge_power_max": 100,
+        "battery_charge_power_max": power,
+        "battery_discharge_power_max": 100 if limit == "derating" else power,
         "battery_nominal_energy_capacity": 1000,
         "battery_minimum_state_of_charge": 0.2,
+        "battery_maximum_state_of_charge": 0.9,
     }
-    _, res = _solve(plant, soc_init=soc_init, soc_final=0.5)
-    np.testing.assert_allclose(res["P_batt"].to_numpy(), 0.0, atol=1.0)
+    if limit == "derating":
+        plant["battery_charge_power_derating"] = [[0.05, 0.2]]
+    opt = build_optimization(plant)
+    df_input, p_pv, p_load = _frame(CHEAP_THEN_DEAR)
+    res = opt.perform_naive_mpc_optim(
+        df_input,
+        p_pv,
+        p_load,
+        len(df_input),
+        soc_init=soc_init,
+        soc_final=0.5,
+        battery_availability=0.2 if limit == "availability" else None,
+    )
+    assert opt.optim_status == "Optimal"
+    assert 0.2 - 1e-6 <= res["SOC_opt"].iloc[-1] <= 0.9 + 1e-6
+    batt = np.abs(res["P_batt"].to_numpy())
+    assert batt.max() > 50
 
 
-def test_self_discharge_still_recovers_a_battery_that_cannot_discharge():
-    """Self-discharge brings the battery below its maximum SOC without running it,
-    so the maximum stays enforced: charging may not lift it above again."""
+def test_a_blocked_direction_is_not_used_to_pay_the_loss():
+    """With discharging disabled, a negative price may not pay for a loss while the
+    battery stands still."""
     plant = {
         LOSS: 140,
-        "battery_charge_power_max": 1000,
-        "battery_discharge_power_max": 100,
-        "battery_nominal_energy_capacity": 1024,
-        "battery_maximum_state_of_charge": 0.9375,
-        "battery_self_discharge_power": 20,
-        "battery_charge_efficiency": 1.0,
+        "battery_discharge_power_max": 0,
+        "battery_minimum_state_of_charge": 0.59,
+        "battery_maximum_state_of_charge": 0.61,
+    }
+    opt, res = _solve(
+        plant, frame=_frame([-0.05] * 8, export_price=-0.05), soc_init=0.6, soc_final=0.6
+    )
+    active = np.round(opt.vars["batt_active"][0].value)
+    batt = np.abs(res["P_batt"].to_numpy())
+    assert np.all(batt[active == 1] >= 139.0)
+
+
+@pytest.mark.parametrize("hybrid", [True, False])
+def test_battery_first_import_floor_counts_the_loss(hybrid):
+    """The import that battery-first priority cannot avoid includes the active loss."""
+    plant = {
+        LOSS: 140,
+        "inverter_is_hybrid": hybrid,
+        "battery_discharge_power_max": 1000,
         "battery_discharge_efficiency": 1.0,
     }
-    _, res = _solve(plant, soc_init=0.96875, soc_final=0.9375)
-    soc = res["SOC_opt"].to_numpy()
-    recovered = np.argmax(soc <= 0.9375 + 1e-6)
-    assert soc[recovered] <= 0.9375 + 1e-6
-    assert (soc[recovered:] <= 0.9375 + 1e-6).all()
+    frame = _frame([0.2] * 8, pv=0.0, load=2000.0)
+    opt, _ = _solve(
+        plant, {"set_battery_first_priority": True}, frame=frame, soc_init=0.8, soc_final=0.5
+    )
+    np.testing.assert_allclose(opt.param_battery_first_import_floor.value, 1140.0)
 
 
 @pytest.mark.parametrize(
