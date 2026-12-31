@@ -106,21 +106,22 @@ def test_curves_apply_to_the_dc_power_after_the_loss():
 
 
 @pytest.mark.parametrize("hybrid", [True, False])
-def test_negative_prices_do_not_reward_the_loss_of_an_idle_battery(hybrid):
-    """Paid to consume, with a battery too small to be busy all day: the loss may
-    not be used as a load while the battery idles."""
-    loss = 140.0
+@pytest.mark.parametrize("price", [-0.05, 0.0])
+@pytest.mark.parametrize("discharge_max", [5000, 0])
+def test_an_idle_battery_does_not_pay_the_loss(hybrid, price, discharge_max):
+    """Paid (or free) to consume, with a battery too small to be busy all day: the
+    loss may not be used as a load while the battery idles."""
     plant = {
-        LOSS: loss,
+        LOSS: 140,
         "inverter_is_hybrid": hybrid,
+        "battery_discharge_power_max": discharge_max,
         "battery_minimum_state_of_charge": 0.59,
         "battery_maximum_state_of_charge": 0.61,
     }
-    opt, res = _solve(plant, frame=_frame([-0.05] * 8, export_price=-0.05))
+    frame = _frame([price] * 8, export_price=price)
+    opt, res = _solve(plant, frame=frame, soc_init=0.6, soc_final=0.6)
     active = np.round(opt.vars["batt_active"][0].value)
-    batt = np.abs(res["P_batt"].to_numpy())
-    assert np.all(batt[active == 1] >= loss - 1.0)
-    np.testing.assert_allclose(batt[active == 0], 0.0, atol=1.0)
+    np.testing.assert_array_equal(active == 1, np.abs(res["P_batt"].to_numpy()) > 0.5)
 
 
 def test_trickle_use_is_avoided_when_the_loss_outweighs_the_spread():
@@ -188,12 +189,13 @@ def test_cheap_then_dear_still_solves_with_two_batteries():
 
 @pytest.mark.parametrize("hybrid", [True, False])
 def test_unreachable_soc_recovery_is_relaxed(hybrid):
-    """Below soc_min with PV under the loss and no grid charging, the battery cannot
+    """Below soc_min, with less PV and grid power together than the loss, the battery cannot
     recover. The plan leaves it idle instead of being infeasible."""
     plant = {
         LOSS: 140,
         "inverter_is_hybrid": hybrid,
         "compute_curtailment": True,
+        "maximum_power_from_grid": 60,
         "battery_nominal_energy_capacity": 1000,
         "battery_minimum_state_of_charge": 0.3,
     }
@@ -239,21 +241,31 @@ def test_soc_recovers_when_the_power_limits_are_below_the_loss(hybrid, soc_init,
     assert batt.max() > 50
 
 
-def test_a_blocked_direction_is_not_used_to_pay_the_loss():
-    """With discharging disabled, a negative price may not pay for a loss while the
-    battery stands still."""
+def test_soc_recovers_with_a_ramp_smaller_than_the_loss():
+    """A battery that may only change by 25 W per step still starts and recovers."""
     plant = {
         LOSS: 140,
-        "battery_discharge_power_max": 0,
-        "battery_minimum_state_of_charge": 0.59,
-        "battery_maximum_state_of_charge": 0.61,
+        "battery_charge_power_max": 500,
+        "battery_discharge_power_max": 500,
+        "battery_nominal_energy_capacity": 1000,
+        "battery_minimum_state_of_charge": 0.2,
+        "battery_charge_efficiency": 1.0,
+        "battery_discharge_efficiency": 1.0,
     }
-    opt, res = _solve(
-        plant, frame=_frame([-0.05] * 8, export_price=-0.05), soc_init=0.6, soc_final=0.6
+    optim = {"set_battery_dynamic": True, "battery_dynamic_max": 0.1, "battery_dynamic_min": -0.1}
+    opt = build_optimization(plant, optim)
+    df_input, p_pv, p_load = _frame(CHEAP_THEN_DEAR)
+    res = opt.perform_naive_mpc_optim(
+        df_input,
+        p_pv,
+        p_load,
+        len(df_input),
+        soc_init=0.1,
+        soc_final=0.2,
+        battery_availability=[0] + [1] * (len(df_input) - 1),
     )
-    active = np.round(opt.vars["batt_active"][0].value)
-    batt = np.abs(res["P_batt"].to_numpy())
-    assert np.all(batt[active == 1] >= 139.0)
+    assert opt.optim_status == "Optimal"
+    assert res["SOC_opt"].iloc[-1] >= 0.2 - 1e-6
 
 
 @pytest.mark.parametrize("hybrid", [True, False])
@@ -314,6 +326,30 @@ def test_each_loss_hits_the_dc_balance_of_its_own_inverter(losses):
             assert np.all(active[np.abs(batt) > 1.0] == 1)
         expected = col(res, f"P_PV_{i}") - col(res, f"P_PV_spill_{i}") + batt - loss * active
         np.testing.assert_allclose(col(res, f"P_hybrid_inverter_{i}"), expected, atol=1.0)
+
+
+def test_a_battery_alone_on_its_inverter_can_discharge_less_than_its_loss():
+    """Its 100 W does not cover the 140 W loss, so the inverter draws the rest from the
+    AC side while the battery discharges into its SOC band."""
+    from tests.test_multi_inverter_optimization import build_multi, col, solve
+
+    plant = {
+        LOSS: 140,
+        "battery_charge_power_max": 100,
+        "battery_discharge_power_max": 100,
+        "battery_nominal_energy_capacity": 1000,
+        "battery_maximum_state_of_charge": 0.9,
+    }
+    opt = build_multi(
+        battery_inverter_index=(0,), pv_plant_inverter_index=(1,), plant_overrides=plant
+    )
+    res = solve(opt, pv=(200.0,), soc=0.98, final=0.9)
+    assert res["SOC_opt"].iloc[-1] <= 0.9 + 1e-6
+    moving = col(res, "P_batt") > 1.0
+    assert moving.any()
+    np.testing.assert_allclose(
+        col(res, "P_hybrid_inverter_0")[moving], col(res, "P_batt")[moving] - 140, atol=1.0
+    )
 
 
 def test_multi_inverter_off_leaves_the_problem_unchanged():
