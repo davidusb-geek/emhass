@@ -139,9 +139,9 @@ const STEPS = [
       return ["hp_hc_periods", "sensor"].includes(config.load_cost_forecast_method) || a.separate_feed_in === true;
     },
     fields: [
-      { key: "load_peak_hours_cost", label: "Price during peak hours", type: "number", unit: "per kWh", step: 0.0001, visible: notDynamic,
+      { key: "load_peak_hours_cost", label: "Price during peak hours", type: "number", unit: "per kWh", step: 0.0001, visible: usesPeakOffpeakPrices,
         tip: "What you pay per kWh during peak hours, including taxes and fees, in your own currency. If you pay one flat rate, use the same price for peak and off-peak." },
-      { key: "load_offpeak_hours_cost", label: "Price during off-peak hours", type: "number", unit: "per kWh", step: 0.0001, visible: notDynamic,
+      { key: "load_offpeak_hours_cost", label: "Price during off-peak hours", type: "number", unit: "per kWh", step: 0.0001, visible: usesPeakOffpeakPrices,
         tip: "What you pay per kWh outside the peak hours, in the same currency. The peak hours themselves are set on the configuration page." },
       {
         key: "change_fixed_feed_in",
@@ -292,12 +292,13 @@ function starterOn(answers) {
   return answers.starter_load === true;
 }
 
-function notDynamic(answers) {
-  return answers.dynamic_contract !== true;
+function usesPeakOffpeakPrices(answers, config) {
+  if (answers.dynamic_contract === true) return false;
+  return !config || ["hp_hc_periods", "sensor"].includes(config.load_cost_forecast_method);
 }
 
-function visibleFields(step, answers) {
-  return step.fields.filter((field) => !(answers.kept || []).includes(field.key) && (!field.visible || field.visible(answers)));
+function visibleFields(step, answers, config) {
+  return step.fields.filter((field) => !(answers.kept || []).includes(field.key) && (!field.visible || field.visible(answers, config)));
 }
 
 // The fields of a step that hold a value per battery, which the wizard leaves alone.
@@ -505,9 +506,9 @@ function isWholeSteps(hours, minutes) {
 }
 
 // Plain-language problems with the answers of one step; an empty list means it is fine.
-function validateStep(step, answers) {
+function validateStep(step, answers, config) {
   const problems = [];
-  for (const field of visibleFields(step, answers)) {
+  for (const field of visibleFields(step, answers, config)) {
     const value = answers[field.key];
     if (field.type === "number") {
       if (typeof value !== "number" || !Number.isFinite(value)) {
@@ -537,7 +538,7 @@ function validateStep(step, answers) {
 function buildConfigPatch(answers, config) {
   const patch = {};
   for (const step of visibleSteps(answers, config)) {
-    for (const field of visibleFields(step, answers)) {
+    for (const field of visibleFields(step, answers, config)) {
       if (field.uiOnly) continue;
       let value = answers[field.key];
       if (field.type === "number") {
@@ -554,6 +555,14 @@ function buildConfigPatch(answers, config) {
   return patch;
 }
 
+function copyImportAttributes(patch, config) {
+  if (config.load_cost_forecast_sensor_attributes !== undefined) {
+    patch.production_price_forecast_sensor_attributes = Array.isArray(config.load_cost_forecast_sensor_attributes)
+      ? config.load_cost_forecast_sensor_attributes.slice()
+      : config.load_cost_forecast_sensor_attributes;
+  }
+}
+
 // The price methods: "sensor" for a dynamic contract, and back to the fixed prices when the
 // settings read a sensor and the contract is not dynamic.
 function priceMethodPatch(answers, config) {
@@ -566,11 +575,7 @@ function priceMethodPatch(answers, config) {
       } else if (answers.export_price_source === "same_sensor") {
         patch.production_price_forecast_method = "sensor";
         patch.production_price_forecast_sensor = sensor;
-        if (config.load_cost_forecast_sensor_attributes !== undefined) {
-          patch.production_price_forecast_sensor_attributes = Array.isArray(config.load_cost_forecast_sensor_attributes)
-            ? config.load_cost_forecast_sensor_attributes.slice()
-            : config.load_cost_forecast_sensor_attributes;
-        }
+        copyImportAttributes(patch, config);
       } else if (answers.export_price_source === "constant") {
         patch.production_price_forecast_method = "constant";
       } else {
@@ -580,6 +585,7 @@ function priceMethodPatch(answers, config) {
     } else if (answers.feed_in_from_sensor === true) {
       patch.production_price_forecast_method = "sensor";
       patch.production_price_forecast_sensor = sensor;
+      copyImportAttributes(patch, config);
     } else {
       // The fixed sell price asked for in the prices step is only used with the constant method
       patch.production_price_forecast_method = "constant";
@@ -599,7 +605,14 @@ function priceMethodPatch(answers, config) {
 
 // The settings the wizard would write that another page changed since this one opened.
 function changedKeys(patch, opened, fresh) {
-  return Object.keys(patch).filter((key) => JSON.stringify(fresh[key]) !== JSON.stringify(opened[key]));
+  const keys = Object.keys(patch);
+  if (
+    "production_price_forecast_sensor_attributes" in patch &&
+    !keys.includes("load_cost_forecast_sensor_attributes")
+  ) {
+    keys.push("load_cost_forecast_sensor_attributes");
+  }
+  return keys.filter((key) => JSON.stringify(fresh[key]) !== JSON.stringify(opened[key]));
 }
 
 const PRICE_METHOD_LABELS = {
@@ -1039,7 +1052,7 @@ if (typeof document !== "undefined") {
       const [title, ...lines] = step.callout;
       content.push(el("div", { class: "wizard-callout", role: "note" }, [el("strong", { text: title }), ...lines.map((line) => el("p", { text: line }))]));
     }
-    for (const field of visibleFields(step, state.answers)) content.push(fieldInput(field));
+    for (const field of visibleFields(step, state.answers, state.config)) content.push(fieldInput(field));
     if (step.id === "dynamic" && state.answers.separate_feed_in === true && state.answers.change_feed_in !== true) {
       const exportSensor = String(state.config.production_price_forecast_sensor || "").trim();
       const note = exportSensor
@@ -1255,7 +1268,7 @@ if (typeof document !== "undefined") {
   function next() {
     const steps = visibleSteps(state.answers, state.config);
     const step = steps[state.index];
-    const problems = validateStep(step, state.answers);
+    const problems = validateStep(step, state.answers, state.config);
     if (problems.length) {
       showAlert(problems, "error");
       return;
