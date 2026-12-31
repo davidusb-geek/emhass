@@ -171,9 +171,7 @@ def solve_thermal_dp(
         outdoor_arr = np.concatenate([outdoor_arr, np.full(N - len(outdoor_arr), outdoor_arr[-1])])
     outdoor_arr = outdoor_arr[:N]
     source_arr = (
-        outdoor_arr
-        if p.source_temperature is None
-        else np.full(N, float(p.source_temperature))
+        outdoor_arr if p.source_temperature is None else np.full(N, float(p.source_temperature))
     )
     # Ambient reference for standing loss: scalar or per-step (forward-filled like
     # the outdoor series), so loss is priced per step exactly as the LP prices it.

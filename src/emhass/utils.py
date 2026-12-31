@@ -827,11 +827,7 @@ def resolve_thermal_battery_cop(
         outdoor_temperature_forecast = np.asarray(outdoor_temperature_forecast)[:length]
     cop_source_temperature = outdoor_temperature_forecast
     if source_temperature is not None:
-        source_len = (
-            length
-            if length is not None
-            else len(outdoor_temperature_forecast)
-        )
+        source_len = length if length is not None else len(outdoor_temperature_forecast)
         cop_source_temperature = np.full(source_len, float(source_temperature))
     sense = normalize_heat_cool_mode(
         hc.get("sense") or "heat", field_name="sense", context="thermal_battery"
