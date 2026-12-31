@@ -68,11 +68,12 @@ function makeControl(id, type, value, checked) {
   };
 }
 
-function setupHarness(manualOverride = {}) {
+function setupHarness({ manualOverride = {}, prefillConfig = {}, getConfigStatus = 200 } = {}) {
   const nodes = parseAdvancedControls(ADVANCED_HTML);
   nodes.loader = makeControl("loader", "div", "", false);
   nodes.alert = makeControl("alert", "div", "", false);
   nodes["alert-text"] = makeControl("alert-text", "p", "", false);
+  nodes["mlr-effective-order-hint"] = makeControl("mlr-effective-order-hint", "small", "", false);
   nodes.template = {
     innerHTML: "",
     getElementsByTagName: () => [],
@@ -81,15 +82,21 @@ function setupHarness(manualOverride = {}) {
   nodes["export-influxdb-section"] = makeControl("export-influxdb-section", "div", "", false);
 
   const posted = [];
+  let configFetches = 0;
   const ctx = {
     window: {},
     console,
     Response,
+    AbortSignal,
     document: {
       getElementById: (id) => nodes[id] || null,
       querySelectorAll: () => [],
     },
     fetch: async (url, options) => {
+      if (url === "get-config") {
+        configFetches += 1;
+        return new Response("{}", { status: getConfigStatus });
+      }
       if (url.startsWith("action/")) {
         posted.push({
           action: url.slice("action/".length),
@@ -108,18 +115,32 @@ function setupHarness(manualOverride = {}) {
   ctx.saveStorage = () => {};
   ctx.inputToJson = () => manualOverride;
   ctx.initActionParameterForms();
-  return { ctx, nodes, posted };
+  if (prefillConfig !== null) {
+    ctx.populateActionFormsFromConfig(prefillConfig);
+  }
+  return { ctx, nodes, posted, getConfigFetches: () => configFetches };
 }
 
-test("pre-filled defaults produce complete valid payloads for every parametrized action", async () => {
-  const h = setupHarness();
+test("pre-filled defaults produce complete valid payloads once config prefill is ready", async () => {
+  const h = setupHarness({ prefillConfig: {} });
 
-  // 1. Standard dayahead & perfect send clean empty overrides by default
+  // 1. Standard dayahead & perfect send clean empty overrides by default,
+  //    and both share publish_prefix + entity_save when configured
   assert.equal(await h.ctx.formAction("dayahead-optim", "advanced"), true);
   assert.deepEqual(h.posted.at(-1), { action: "dayahead-optim", body: {} });
 
   assert.equal(await h.ctx.formAction("perfect-optim", "advanced"), true);
   assert.deepEqual(h.posted.at(-1), { action: "perfect-optim", body: {} });
+
+  h.nodes["optim-publish-prefix"].value = "perf_";
+  h.nodes["optim-entity-save"].checked = true;
+  assert.equal(await h.ctx.formAction("perfect-optim", "advanced"), true);
+  assert.deepEqual(h.posted.at(-1), {
+    action: "perfect-optim",
+    body: { publish_prefix: "perf_", entity_save: true },
+  });
+  h.nodes["optim-publish-prefix"].value = "";
+  h.nodes["optim-entity-save"].checked = false;
 
   // 2. MPC sends pre-filled horizon and fractional SoC bounds
   assert.equal(await h.ctx.formAction("naive-mpc-optim", "advanced"), true);
@@ -226,8 +247,83 @@ test("pre-filled defaults produce complete valid payloads for every parametrized
   assert.equal(exportPost.body.decimal_places, 2);
 });
 
-test("populateActionFormsFromConfig syncs user sensors, battery SoC, and respects user edits", async () => {
+test("before /get-config prefill succeeds, untouched config-backed fields are omitted and export blocks recoverably", async () => {
+  const h = setupHarness({ prefillConfig: null, getConfigStatus: 502 });
+
+  // MPC omits untouched soc_init/soc_final so backend uses saved config.json battery_target_state_of_charge
+  assert.equal(await h.ctx.formAction("naive-mpc-optim", "advanced"), true);
+  assert.deepEqual(h.posted.at(-1), {
+    action: "naive-mpc-optim",
+    body: { prediction_horizon: 10 },
+  });
+
+  // User-edited config-backed fields are still respected even before prefill
+  h.nodes["mpc-soc-init"].value = "0.65";
+  h.nodes["mpc-soc-init"].emit("input");
+  assert.equal(await h.ctx.formAction("naive-mpc-optim", "advanced"), true);
+  assert.deepEqual(h.posted.at(-1), {
+    action: "naive-mpc-optim",
+    body: { prediction_horizon: 10, soc_init: 0.65 },
+  });
+
+  // Forecaster Fit & Calibration omit untouched config-backed sensor/model fields
+  assert.equal(await h.ctx.formAction("forecast-model-fit", "advanced"), true);
+  assert.deepEqual(h.posted.at(-1), {
+    action: "forecast-model-fit",
+    body: {},
+  });
+
+  assert.equal(await h.ctx.formAction("forecast-calibration", "advanced"), true);
+  assert.deepEqual(h.posted.at(-1), {
+    action: "forecast-calibration",
+    body: {
+      calibration_days_to_retrieve: 90,
+      calibration_test_days: 14,
+      calibration_val_days: 14,
+    },
+  });
+
+  // InfluxDB export has no backend fallback for sensor_list -> blocks recoverably and retries /get-config
+  const countBefore = h.posted.length;
+  assert.equal(await h.ctx.formAction("export-influxdb-to-csv", "advanced"), false);
+  assert.equal(h.posted.length, countBefore);
+  assert.equal(h.nodes.alert.style.display, "block");
+  assert.match(h.nodes["alert-text"].textContent, /Configuration is still loading/);
+  assert.ok(h.getConfigFetches() >= 1);
+
+  // Explicitly editing Sensors List immediately unblocks export without waiting for /get-config
+  h.nodes["export-sensor-list"].value = "sensor.explicit_load";
+  h.nodes["export-sensor-list"].emit("input");
+  assert.equal(await h.ctx.formAction("export-influxdb-to-csv", "advanced"), true);
+  assert.deepEqual(h.posted.at(-1).body.sensor_list, ["sensor.explicit_load"]);
+});
+
+test("regressor effective feature order hint reflects add_date_features canonical calendar order", () => {
   const h = setupHarness();
+  assert.equal(
+    h.nodes["mlr-effective-order-hint"].textContent,
+    "Effective order: degreeday, solar, month, day_of_week"
+  );
+
+  // Entering date features in reverse order displays backend's fixed canonical order (year -> ... -> hour)
+  h.nodes["mlr-date-features"].value = "hour, day_of_week, year";
+  h.nodes["mlr-date-features"].emit("input");
+  assert.equal(
+    h.nodes["mlr-effective-order-hint"].textContent,
+    "Effective order: degreeday, solar, year, day_of_week, hour"
+  );
+
+  // Clearing timestamp omits date features from effective training vector
+  h.nodes["mlr-timestamp"].value = "";
+  h.nodes["mlr-timestamp"].emit("input");
+  assert.equal(
+    h.nodes["mlr-effective-order-hint"].textContent,
+    "Effective order: degreeday, solar"
+  );
+});
+
+test("populateActionFormsFromConfig syncs user sensors, battery SoC, and respects user edits", async () => {
+  const h = setupHarness({ prefillConfig: null });
 
   // Simulate user editing export-csv-filename and mlf-num-lags before /get-config finishes
   h.nodes["export-csv-filename"].value = "my_custom_export";
@@ -274,9 +370,11 @@ test("populateActionFormsFromConfig syncs user sensors, battery SoC, and respect
 
 test("Runtime Parameters Override entries take precedence over pre-filled form values", async () => {
   const h = setupHarness({
-    prediction_horizon: 24,
-    soc_init: 0.8,
-    pv_power_forecast: [0, 100, 250],
+    manualOverride: {
+      prediction_horizon: 24,
+      soc_init: 0.8,
+      pv_power_forecast: [0, 100, 250],
+    },
   });
   // Even if the form input has an invalid value for an overridden key, manual override wins
   h.nodes["mpc-soc-init"].value = "80";

@@ -1956,6 +1956,33 @@ const ACTION_FORM_CONTROL_IDS = [
   "export-decimal-places",
 ];
 
+const CONFIG_BACKED_CONTROL_IDS = new Set([
+  "mpc-soc-init",
+  "mpc-soc-final",
+  "mpc-def-operating-hours",
+  "mlf-model-type",
+  "mlf-var-model",
+  "mlf-sklearn-model",
+  "mlf-num-lags",
+  "mlf-historic-days",
+  "mlf-split-date-delta",
+  "mlf-n-trials",
+  "mlf-perform-backtest",
+  "calib-var-model",
+  "mlr-regression-model",
+]);
+
+const CANONICAL_DATE_FEATURES = [
+  "year",
+  "month",
+  "day_of_week",
+  "day_of_year",
+  "day",
+  "hour",
+];
+
+let configPrefillReady = false;
+
 function formatDefaultExportStartTime(daysAgo) {
   const dt = new Date();
   dt.setDate(dt.getDate() - (daysAgo || 7));
@@ -1986,21 +2013,63 @@ function setControlIfUnedited(id, value) {
   }
 }
 
+function shouldSkipUnprefilledControl(id) {
+  if (configPrefillReady || !CONFIG_BACKED_CONTROL_IDS.has(id)) {
+    return false;
+  }
+  return !isControlUserEdited(document.getElementById(id));
+}
+
+function computeEffectiveRegressorOrder(featuresRaw, dateFeaturesRaw, timestampRaw) {
+  const featParsed = parseStringListValue(featuresRaw);
+  const order = featParsed.ok ? featParsed.values.slice() : [];
+  if (String(timestampRaw || "").trim()) {
+    const dfParsed = parseStringListValue(dateFeaturesRaw);
+    const requested = dfParsed.ok ? dfParsed.values : [];
+    CANONICAL_DATE_FEATURES.forEach(function (dfName) {
+      if (requested.includes(dfName) && !order.includes(dfName)) {
+        order.push(dfName);
+      }
+    });
+  }
+  return order;
+}
+
+function updateRegressorFeatureOrderHint() {
+  const hintEl = document.getElementById("mlr-effective-order-hint");
+  if (!hintEl) {
+    return;
+  }
+  const order = computeEffectiveRegressorOrder(
+    readRoiTrimmedById("mlr-features"),
+    readRoiTrimmedById("mlr-date-features"),
+    readRoiTrimmedById("mlr-timestamp")
+  );
+  hintEl.textContent = order.length
+    ? "Effective order: " + order.join(", ")
+    : "Effective order: (enter Feature Columns)";
+}
+
 function initActionParameterForms() {
+  configPrefillReady = false;
   setControlIfUnedited("export-start-time", formatDefaultExportStartTime(7));
   ACTION_FORM_CONTROL_IDS.forEach(function (id) {
     const el = document.getElementById(id);
     if (!el || typeof el.addEventListener !== "function") {
       return;
     }
-    const markEdited = function () {
+    const onControlEdit = function () {
       if (el.dataset) {
         el.dataset.userEdited = "1";
       }
+      if (id === "mlr-features" || id === "mlr-date-features" || id === "mlr-timestamp") {
+        updateRegressorFeatureOrderHint();
+      }
     };
-    el.addEventListener("input", markEdited);
-    el.addEventListener("change", markEdited);
+    el.addEventListener("input", onControlEdit);
+    el.addEventListener("change", onControlEdit);
   });
+  updateRegressorFeatureOrderHint();
 }
 
 function appendUniqueSensors(target, candidate) {
@@ -2098,6 +2167,7 @@ function populateActionFormsFromConfig(config) {
   populateMpcFormFromConfig(config);
   populateForecasterFormFromConfig(config);
   populateExportAndRegressorFromConfig(config);
+  configPrefillReady = true;
 }
 
 function hasManualKey(manualData, key) {
@@ -2233,7 +2303,7 @@ function parseSocFieldValue(raw, keyName) {
 }
 
 function assignRequiredString(id, key, label, payload, errors, manualData) {
-  if (hasManualKey(manualData, key)) {
+  if (hasManualKey(manualData, key) || shouldSkipUnprefilledControl(id)) {
     return;
   }
   const val = readRoiTrimmedById(id);
@@ -2245,7 +2315,7 @@ function assignRequiredString(id, key, label, payload, errors, manualData) {
 }
 
 function assignOptionalString(id, key, payload, manualData) {
-  if (hasManualKey(manualData, key)) {
+  if (hasManualKey(manualData, key) || shouldSkipUnprefilledControl(id)) {
     return;
   }
   const val = readRoiTrimmedById(id);
@@ -2255,7 +2325,7 @@ function assignOptionalString(id, key, payload, manualData) {
 }
 
 function assignRequiredInt(id, key, label, minVal, payload, errors, manualData) {
-  if (hasManualKey(manualData, key)) {
+  if (hasManualKey(manualData, key) || shouldSkipUnprefilledControl(id)) {
     return;
   }
   const val = readRoiNumberById(id, true);
@@ -2267,7 +2337,7 @@ function assignRequiredInt(id, key, label, minVal, payload, errors, manualData) 
 }
 
 function assignCheckboxBool(id, key, payload, manualData, onlyWhenChecked) {
-  if (hasManualKey(manualData, key)) {
+  if (hasManualKey(manualData, key) || shouldSkipUnprefilledControl(id)) {
     return;
   }
   const chk = document.getElementById(id);
@@ -2281,7 +2351,7 @@ function assignCheckboxBool(id, key, payload, manualData, onlyWhenChecked) {
 }
 
 function assignOptionalNumList(id, key, label, isInt, payload, errors, manualData) {
-  if (hasManualKey(manualData, key)) {
+  if (hasManualKey(manualData, key) || shouldSkipUnprefilledControl(id)) {
     return;
   }
   const raw = readRoiTrimmedById(id);
@@ -2294,6 +2364,19 @@ function assignOptionalNumList(id, key, label, isInt, payload, errors, manualDat
     return;
   }
   payload[key] = parsed.values;
+}
+
+function assignMpcSocField(id, key, payload, errors, manualData) {
+  if (hasManualKey(manualData, key) || shouldSkipUnprefilledControl(id)) {
+    return;
+  }
+  const raw = readRoiTrimmedById(id);
+  const res = parseSocFieldValue(raw, key);
+  if (!res.ok) {
+    errors.push(res.error);
+  } else if (!res.empty) {
+    payload[key] = res.value;
+  }
 }
 
 function buildDayaheadFormPayload(manualData) {
@@ -2326,21 +2409,8 @@ function buildMpcFormPayload(manualData) {
     errors,
     manualData
   );
-  [
-    ["mpc-soc-init", "soc_init"],
-    ["mpc-soc-final", "soc_final"],
-  ].forEach(function (pair) {
-    if (hasManualKey(manualData, pair[1])) {
-      return;
-    }
-    const raw = readRoiTrimmedById(pair[0]);
-    const res = parseSocFieldValue(raw, pair[1]);
-    if (!res.ok) {
-      errors.push(res.error);
-    } else if (!res.empty) {
-      payload[pair[1]] = res.value;
-    }
-  });
+  assignMpcSocField("mpc-soc-init", "soc_init", payload, errors, manualData);
+  assignMpcSocField("mpc-soc-final", "soc_final", payload, errors, manualData);
   assignOptionalNumList(
     "mpc-def-operating-hours",
     "operating_hours_of_each_deferrable_load",
@@ -2560,20 +2630,36 @@ function buildRegressorPredictFormPayload(manualData) {
   return { errors: errors, payload: payload };
 }
 
+function checkInfluxSensorListPrefillReady(manualData, errors) {
+  if (configPrefillReady || hasManualKey(manualData, "sensor_list")) {
+    return true;
+  }
+  if (isControlUserEdited(document.getElementById("export-sensor-list"))) {
+    return true;
+  }
+  void checkInfluxDBAndShowExport();
+  errors.push(
+    "Configuration is still loading (or could not be retrieved). Wait a moment and retry, or edit Sensors List (sensor_list) explicitly."
+  );
+  return false;
+}
+
 function buildInfluxExportFormPayload(manualData) {
   if (!document.getElementById("export-sensor-list")) {
     return { errors: [], payload: {} };
   }
   const payload = {};
   const errors = [];
-  assignRequiredStringList(
-    "export-sensor-list",
-    "sensor_list",
-    "Sensors List",
-    payload,
-    errors,
-    manualData
-  );
+  if (checkInfluxSensorListPrefillReady(manualData, errors)) {
+    assignRequiredStringList(
+      "export-sensor-list",
+      "sensor_list",
+      "Sensors List",
+      payload,
+      errors,
+      manualData
+    );
+  }
   if (!hasManualKey(manualData, "csv_filename")) {
     const rawCsv = readRoiTrimmedById("export-csv-filename");
     if (!rawCsv) {
@@ -2601,6 +2687,7 @@ function buildInfluxExportFormPayload(manualData) {
 
 const ACTION_PAYLOAD_BUILDERS = {
   "dayahead-optim": buildDayaheadFormPayload,
+  "perfect-optim": buildDayaheadFormPayload,
   "publish-data": buildPublishFormPayload,
   "naive-mpc-optim": buildMpcFormPayload,
   "forecast-model-fit": buildForecastFitFormPayload,

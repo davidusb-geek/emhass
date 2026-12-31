@@ -1234,6 +1234,13 @@ table.mystyle tbody tr:nth-child(even) td:first-child {
   margin-left: 0.1rem;
 }
 
+.field-order-hint {
+  font-size: 0.73rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  line-height: 1.3;
+}
+
 @media (min-width: 640px) {
   .thermal-fields-grid label.field-span-2 {
     grid-column: span 2;

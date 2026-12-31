@@ -288,12 +288,13 @@
               <input id="mlr-timestamp" type="text" value="timestamp" placeholder="Optional, e.g. timestamp" aria-label="Optional timestamp column name in CSV" />
             </label>
             <label>
-              <span class="field-label-row">Date Features <button type="button" class="info-tip" aria-label="Calendar features extracted from the timestamp column" data-tip="Optional comma-separated calendar features extracted from Timestamp Column (supported: year, month, day_of_week, day_of_year, day, hour). Leave blank for none.">i</button></span>
+              <span class="field-label-row">Date Features <button type="button" class="info-tip" aria-label="Calendar features extracted from the timestamp column" data-tip="Optional comma-separated calendar features extracted from Timestamp Column (supported: year, month, day_of_week, day_of_year, day, hour). Regardless of input order, EMHASS always appends selected calendar features in that fixed canonical order. Leave blank for none.">i</button></span>
               <input id="mlr-date-features" type="text" value="month, day_of_week" placeholder="month, day_of_week" aria-label="Comma-separated date features extracted from timestamp" />
             </label>
             <label>
-              <span class="field-label-row">Predict Values (<code>new_values</code>)<span class="req-mark" aria-hidden="true">*</span> <button type="button" class="info-tip" aria-label="Numeric input vector for ML Regressor Model Predict" data-tip="Comma-separated numeric values (or JSON array) matching Feature Columns + Date Features in order (e.g. '12.79, 4.766, 1, 2' for degreeday, solar, month, day_of_week).">i</button></span>
+              <span class="field-label-row">Predict Values (<code>new_values</code>)<span class="req-mark" aria-hidden="true">*</span> <button type="button" class="info-tip" aria-label="Numeric input vector for ML Regressor Model Predict" data-tip="Comma-separated numeric values (or JSON array) matching Feature Columns first, followed by any selected Date Features in EMHASS's fixed calendar order: year, month, day_of_week, day_of_year, day, hour (not the order typed in Date Features; e.g. '12.79, 4.766, 1, 2' for degreeday, solar, month, day_of_week).">i</button></span>
               <input id="mlr-new-values" type="text" value="12.79, 4.766, 1, 2" placeholder="12.79, 4.766, 1, 2" aria-label="Comma-separated numeric feature values for regressor prediction" />
+              <small id="mlr-effective-order-hint" class="field-order-hint">Effective order: degreeday, solar, month, day_of_week</small>
             </label>
             <label>
               <span class="field-label-row">Predict Entity ID</span>
@@ -318,7 +319,7 @@
           </div>
         </div>
 
-        <div id="export-influxdb-section" class="thermal-load-card action-param-card">
+        <div id="export-influxdb-section" class="thermal-load-card action-param-card" style="display: none">
           <div class="thermal-load-card-head">
             <strong>Export InfluxDB History to CSV</strong>
             <span class="card-subhint">Pre-filled with your configured sensors; saves CSV inside EMHASS <code>data/</code></span>
