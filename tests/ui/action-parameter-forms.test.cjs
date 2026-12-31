@@ -495,3 +495,84 @@ test("legacy associations.csv aliases in Runtime Parameters Override suppress ca
     false
   );
 });
+
+test("manual battery_target_state_of_charge / SOCtarget omits untouched SoC fields but keeps edited ones", async () => {
+  for (const override of [{ battery_target_state_of_charge: 0.7 }, { SOCtarget: 0.7 }]) {
+    const h = setupHarness({
+      prefillConfig: { battery_target_state_of_charge: 0.4 },
+      manualOverride: override,
+    });
+    assert.equal(await h.ctx.formAction("naive-mpc-optim", "advanced"), true);
+    const body = h.posted.at(-1).body;
+    assert.equal(Object.prototype.hasOwnProperty.call(body, "soc_init"), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(body, "soc_final"), false);
+
+    // Explicitly editing one SoC field still sends only that edited field
+    h.nodes["mpc-soc-final"].value = "0.85";
+    h.nodes["mpc-soc-final"].emit("input");
+    assert.equal(await h.ctx.formAction("naive-mpc-optim", "advanced"), true);
+    const editedBody = h.posted.at(-1).body;
+    assert.equal(Object.prototype.hasOwnProperty.call(editedBody, "soc_init"), false);
+    assert.equal(editedBody.soc_final, 0.85);
+  }
+});
+
+test("manual load sensor override omits untouched var_model in forecast and calibration builders", async () => {
+  for (const override of [
+    { sensor_power_load_no_var_loads: "sensor.manual_load" },
+    { var_load: "sensor.manual_load" },
+  ]) {
+    const h = setupHarness({
+      prefillConfig: { sensor_power_load_no_var_loads: "sensor.cfg_load" },
+      manualOverride: override,
+    });
+    for (const act of [
+      "forecast-model-fit",
+      "forecast-model-tune",
+      "forecast-model-predict",
+      "forecast-calibration",
+    ]) {
+      assert.equal(await h.ctx.formAction(act, "advanced"), true);
+      const body = h.posted.at(-1).body;
+      assert.equal(Object.prototype.hasOwnProperty.call(body, "var_model"), false, act);
+    }
+
+    // Explicitly editing the target control preserves it
+    h.nodes["mlf-var-model"].value = "sensor.explicit_target";
+    h.nodes["mlf-var-model"].emit("input");
+    assert.equal(await h.ctx.formAction("forecast-model-fit", "advanced"), true);
+    assert.equal(h.posted.at(-1).body.var_model, "sensor.explicit_target");
+
+    h.nodes["calib-var-model"].value = "sensor.explicit_calib";
+    h.nodes["calib-var-model"].emit("input");
+    assert.equal(await h.ctx.formAction("forecast-calibration", "advanced"), true);
+    assert.equal(h.posted.at(-1).body.var_model, "sensor.explicit_calib");
+  }
+});
+
+test("manual CSV schema override omits untouched sample timestamp and date_features", async () => {
+  const h = setupHarness({
+    prefillConfig: {},
+    manualOverride: {
+      csv_file: "custom.csv",
+      features: ["temp", "wind"],
+      target: "load",
+    },
+  });
+  assert.equal(await h.ctx.formAction("regressor-model-fit", "advanced"), true);
+  const body = h.posted.at(-1).body;
+  assert.equal(body.csv_file, "custom.csv");
+  assert.equal(Object.prototype.hasOwnProperty.call(body, "timestamp"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(body, "date_features"), false);
+
+  // Explicitly selecting date_features without timestamp still triggers validation
+  const beforeErr = h.posted.length;
+  h.nodes["mlr-date-features"].value = "month";
+  h.nodes["mlr-date-features"].emit("input");
+  assert.equal(await h.ctx.formAction("regressor-model-fit", "advanced"), false);
+  assert.equal(h.posted.length, beforeErr);
+  assert.match(
+    h.nodes["alert-text"].textContent,
+    /Timestamp Column \(timestamp\) is required when Date Features are specified/
+  );
+});

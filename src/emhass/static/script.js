@@ -2371,6 +2371,16 @@ function assignEditedRequiredString(id, key, label, payload, errors, manualData)
   payload[key] = val;
 }
 
+function assignDerivedVarModel(id, label, payload, errors, manualData) {
+  if (
+    hasManualKey(manualData, "sensor_power_load_no_var_loads") &&
+    !isControlUserEdited(document.getElementById(id))
+  ) {
+    return;
+  }
+  assignRequiredString(id, "var_model", label, payload, errors, manualData);
+}
+
 function assignRequiredString(id, key, label, payload, errors, manualData) {
   if (hasManualKey(manualData, key) || shouldSkipUnprefilledControl(id)) {
     return;
@@ -2437,6 +2447,12 @@ function assignOptionalNumList(id, key, label, isInt, payload, errors, manualDat
 
 function assignMpcSocField(id, key, payload, errors, manualData) {
   if (hasManualKey(manualData, key) || shouldSkipUnprefilledControl(id)) {
+    return;
+  }
+  if (
+    hasManualKey(manualData, "battery_target_state_of_charge") &&
+    !isControlUserEdited(document.getElementById(id))
+  ) {
     return;
   }
   const raw = readRoiTrimmedById(id);
@@ -2517,7 +2533,7 @@ function buildForecastFitFormPayload(manualData) {
   const payload = {};
   const errors = [];
   assignEditedRequiredString("mlf-model-type", "model_type", "Model Type", payload, errors, manualData);
-  assignRequiredString("mlf-var-model", "var_model", "Target Sensor", payload, errors, manualData);
+  assignDerivedVarModel("mlf-var-model", "Target Sensor", payload, errors, manualData);
   assignRequiredString("mlf-sklearn-model", "sklearn_model", "Sklearn Model", payload, errors, manualData);
   assignRequiredInt("mlf-num-lags", "num_lags", "Autoregressive Lags", 1, payload, errors, manualData);
   assignRequiredInt(
@@ -2548,7 +2564,7 @@ function buildForecastTuneFormPayload(manualData) {
   const payload = {};
   const errors = [];
   assignEditedRequiredString("mlf-model-type", "model_type", "Model Type", payload, errors, manualData);
-  assignRequiredString("mlf-var-model", "var_model", "Target Sensor", payload, errors, manualData);
+  assignDerivedVarModel("mlf-var-model", "Target Sensor", payload, errors, manualData);
   assignRequiredString(
     "mlf-split-date-delta",
     "split_date_delta",
@@ -2568,7 +2584,7 @@ function buildForecastPredictFormPayload(manualData) {
   const payload = {};
   const errors = [];
   assignEditedRequiredString("mlf-model-type", "model_type", "Model Type", payload, errors, manualData);
-  assignRequiredString("mlf-var-model", "var_model", "Target Sensor", payload, errors, manualData);
+  assignDerivedVarModel("mlf-var-model", "Target Sensor", payload, errors, manualData);
   assignCheckboxBool("mlf-predict-publish", "model_predict_publish", payload, manualData, false);
   assignOptionalString("mlf-predict-entity-id", "model_predict_entity_id", payload, manualData);
   assignOptionalString("mlf-predict-unit", "model_predict_unit_of_measurement", payload, manualData);
@@ -2582,7 +2598,7 @@ function buildForecastCalibrationFormPayload(manualData) {
   }
   const payload = {};
   const errors = [];
-  assignRequiredString("calib-var-model", "var_model", "Load Sensor", payload, errors, manualData);
+  assignDerivedVarModel("calib-var-model", "Load Sensor", payload, errors, manualData);
   assignRequiredInt(
     "calib-days-to-retrieve",
     "calibration_days_to_retrieve",
@@ -2655,10 +2671,22 @@ function buildRegressorFitFormPayload(manualData) {
   );
   assignRequiredStringList("mlr-features", "features", "Feature Columns", payload, errors, manualData);
   assignRequiredString("mlr-target", "target", "Target Column", payload, errors, manualData);
-  if (!hasManualKey(manualData, "timestamp")) {
+  const hasManualCsvSchema =
+    hasManualKey(manualData, "csv_file") ||
+    hasManualKey(manualData, "features") ||
+    hasManualKey(manualData, "target");
+  if (
+    !hasManualKey(manualData, "timestamp") &&
+    (!hasManualCsvSchema || isControlUserEdited(document.getElementById("mlr-timestamp")))
+  ) {
     payload.timestamp = readRoiTrimmedById("mlr-timestamp");
   }
-  assignOptionalStringList("mlr-date-features", "date_features", "Date Features", payload, errors, manualData);
+  if (
+    !hasManualCsvSchema ||
+    isControlUserEdited(document.getElementById("mlr-date-features"))
+  ) {
+    assignOptionalStringList("mlr-date-features", "date_features", "Date Features", payload, errors, manualData);
+  }
 
   const effectiveTs = hasManualKey(manualData, "timestamp") ? manualData.timestamp : payload.timestamp;
   const effectiveDf = hasManualKey(manualData, "date_features")
