@@ -1,5 +1,7 @@
 """Static accessibility checks for the web UI templates and stylesheet (#1278)."""
 
+import csv
+import json
 import re
 from html.parser import HTMLParser
 from pathlib import Path
@@ -217,3 +219,23 @@ def test_advanced_ui_info_tooltips_and_action_form_controls_are_accessible():
     assert expected_ids
     missing = set(expected_ids) - html_ids
     assert not missing, f"Controls missing from advanced.html: {sorted(missing)}"
+
+
+def test_legacy_runtime_aliases_in_script_match_associations_csv():
+    """LEGACY_RUNTIME_ALIASES in script.js must stay in sync with every legacy alias in associations.csv."""
+    assoc_path = UI_ROOT / "data" / "associations.csv"
+    expected: dict[str, list[str]] = {}
+    with assoc_path.open(encoding="utf-8", newline="") as handle:
+        reader = csv.reader(handle)
+        next(reader)  # header
+        for row in reader:
+            if len(row) >= 3 and row[1] and row[2] and row[1] != row[2]:
+                expected.setdefault(row[2], []).append(row[1])
+
+    js = (UI_ROOT / "static" / "script.js").read_text(encoding="utf-8")
+    map_match = re.search(r"const LEGACY_RUNTIME_ALIASES\s*=\s*\{([\s\S]*?)\};", js)
+    assert map_match is not None
+    json_like = "{" + re.sub(r"(?m)^\s*([A-Za-z0-9_]+)\s*:", r'"\1":', map_match.group(1)) + "}"
+    json_like = re.sub(r",\s*\}", "}", json_like)
+    actual = json.loads(json_like)
+    assert actual == expected

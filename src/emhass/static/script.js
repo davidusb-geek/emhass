@@ -2170,11 +2170,64 @@ function populateActionFormsFromConfig(config) {
   configPrefillReady = true;
 }
 
+// Legacy runtime parameter aliases from src/emhass/data/associations.csv
+const LEGACY_RUNTIME_ALIASES = {
+  optimization_time_step: ["freq"],
+  historic_days_to_retrieve: ["days_to_retrieve"],
+  sensor_power_photovoltaics: ["var_PV"],
+  sensor_power_photovoltaics_forecast: ["var_PV_forecast"],
+  sensor_power_battery: ["var_battery_power"],
+  sensor_battery_state_of_charge: ["var_battery_soc"],
+  sensor_power_load_no_var_loads: ["var_load"],
+  sensor_replace_zero: ["var_replace_zero"],
+  sensor_linear_interp: ["var_interp"],
+  Latitude: ["lat"],
+  Longitude: ["lon"],
+  Altitude: ["alt"],
+  number_of_deferrable_loads: ["num_def_loads"],
+  nominal_power_of_deferrable_loads: ["P_deferrable_nom"],
+  operating_hours_of_each_deferrable_load: ["def_total_hours"],
+  treat_deferrable_load_as_semi_cont: ["treat_def_as_semi_cont"],
+  set_deferrable_load_single_constant: ["set_def_constant"],
+  set_deferrable_startup_penalty: ["def_start_penalty"],
+  delta_forecast_daily: ["delta_forecast"],
+  load_peak_hours_cost: ["load_cost_hp"],
+  load_offpeak_hours_cost: ["load_cost_hc"],
+  production_price_forecast_method: ["prod_price_forecast_method"],
+  photovoltaic_production_sell_price: ["prod_sell_price"],
+  start_timesteps_of_each_deferrable_load: ["def_start_timestep"],
+  end_timesteps_of_each_deferrable_load: ["def_end_timestep"],
+  load_peak_hour_periods: ["list_hp_periods"],
+  maximum_power_from_grid: ["P_from_grid_max"],
+  maximum_power_to_grid: ["P_to_grid_max"],
+  pv_module_model: ["module_model"],
+  pv_inverter_model: ["inverter_model"],
+  number_of_batteries: ["num_batteries"],
+  battery_discharge_power_max: ["Pd_max"],
+  battery_charge_power_max: ["Pc_max"],
+  battery_discharge_efficiency: ["eta_disch"],
+  battery_charge_efficiency: ["eta_ch"],
+  battery_nominal_energy_capacity: ["Enom"],
+  battery_minimum_state_of_charge: ["SOCmin"],
+  battery_maximum_state_of_charge: ["SOCmax"],
+  battery_target_state_of_charge: ["SOCtarget"],
+};
+
 function hasManualKey(manualData, key) {
+  if (!manualData || typeof manualData !== "object") {
+    return false;
+  }
+  if (Object.prototype.hasOwnProperty.call(manualData, key)) {
+    return true;
+  }
+  const aliases = Object.prototype.hasOwnProperty.call(LEGACY_RUNTIME_ALIASES, key)
+    ? LEGACY_RUNTIME_ALIASES[key]
+    : null;
   return Boolean(
-    manualData &&
-      typeof manualData === "object" &&
-      Object.prototype.hasOwnProperty.call(manualData, key)
+    aliases &&
+      aliases.some(function (alias) {
+        return Object.prototype.hasOwnProperty.call(manualData, alias);
+      })
   );
 }
 
@@ -2300,6 +2353,22 @@ function parseSocFieldValue(raw, keyName) {
       ? parsed.values[0]
       : parsed.values;
   return { ok: true, empty: false, value: val };
+}
+
+function assignEditedRequiredString(id, key, label, payload, errors, manualData) {
+  if (hasManualKey(manualData, key)) {
+    return;
+  }
+  const el = document.getElementById(id);
+  if (!isControlUserEdited(el)) {
+    return;
+  }
+  const val = readRoiTrimmedById(id);
+  if (!val) {
+    errors.push(label + " (" + key + ") is required.");
+    return;
+  }
+  payload[key] = val;
 }
 
 function assignRequiredString(id, key, label, payload, errors, manualData) {
@@ -2447,7 +2516,7 @@ function buildForecastFitFormPayload(manualData) {
   }
   const payload = {};
   const errors = [];
-  assignRequiredString("mlf-model-type", "model_type", "Model Type", payload, errors, manualData);
+  assignEditedRequiredString("mlf-model-type", "model_type", "Model Type", payload, errors, manualData);
   assignRequiredString("mlf-var-model", "var_model", "Target Sensor", payload, errors, manualData);
   assignRequiredString("mlf-sklearn-model", "sklearn_model", "Sklearn Model", payload, errors, manualData);
   assignRequiredInt("mlf-num-lags", "num_lags", "Autoregressive Lags", 1, payload, errors, manualData);
@@ -2478,7 +2547,7 @@ function buildForecastTuneFormPayload(manualData) {
   }
   const payload = {};
   const errors = [];
-  assignRequiredString("mlf-model-type", "model_type", "Model Type", payload, errors, manualData);
+  assignEditedRequiredString("mlf-model-type", "model_type", "Model Type", payload, errors, manualData);
   assignRequiredString("mlf-var-model", "var_model", "Target Sensor", payload, errors, manualData);
   assignRequiredString(
     "mlf-split-date-delta",
@@ -2498,7 +2567,7 @@ function buildForecastPredictFormPayload(manualData) {
   }
   const payload = {};
   const errors = [];
-  assignRequiredString("mlf-model-type", "model_type", "Model Type", payload, errors, manualData);
+  assignEditedRequiredString("mlf-model-type", "model_type", "Model Type", payload, errors, manualData);
   assignRequiredString("mlf-var-model", "var_model", "Target Sensor", payload, errors, manualData);
   assignCheckboxBool("mlf-predict-publish", "model_predict_publish", payload, manualData, false);
   assignOptionalString("mlf-predict-entity-id", "model_predict_entity_id", payload, manualData);

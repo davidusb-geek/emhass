@@ -153,12 +153,12 @@ test("pre-filled defaults produce complete valid payloads once config prefill is
     },
   });
 
-  // 3. ML Forecaster Fit, Tune, Predict, and Calibration
+  // 3. ML Forecaster Fit, Tune, Predict (unedited mlf-model-type is omitted so backend
+  //    uses its saved model_type or default without re-triggering runtime-only plain-name rejection)
   assert.equal(await h.ctx.formAction("forecast-model-fit", "advanced"), true);
   assert.deepEqual(h.posted.at(-1), {
     action: "forecast-model-fit",
     body: {
-      model_type: "long_train_data",
       var_model: "sensor.power_load_no_var_loads",
       sklearn_model: "KNeighborsRegressor",
       num_lags: 48,
@@ -172,7 +172,6 @@ test("pre-filled defaults produce complete valid payloads once config prefill is
   assert.deepEqual(h.posted.at(-1), {
     action: "forecast-model-tune",
     body: {
-      model_type: "long_train_data",
       var_model: "sensor.power_load_no_var_loads",
       split_date_delta: "48h",
       n_trials: 10,
@@ -183,7 +182,6 @@ test("pre-filled defaults produce complete valid payloads once config prefill is
   assert.deepEqual(h.posted.at(-1), {
     action: "forecast-model-predict",
     body: {
-      model_type: "long_train_data",
       var_model: "sensor.power_load_no_var_loads",
       model_predict_publish: false,
       model_predict_entity_id: "sensor.p_load_forecast_custom_model",
@@ -409,4 +407,91 @@ test("client-side validation blocks submission and shows clear alert when requir
   assert.equal(await h.ctx.formAction("regressor-model-fit", "advanced"), false);
   assert.equal(h.posted.length, 0);
   assert.match(h.nodes["alert-text"].textContent, /Timestamp Column/);
+});
+
+test("mlf-model-type is omitted when unedited, sent/validated when edited, and overridden by manualData", async () => {
+  const h = setupHarness({ prefillConfig: { model_type: "legacy saved model" } });
+  assert.equal(h.nodes["mlf-model-type"].value, "legacy saved model");
+
+  // Unedited prefilled mlf-model-type is omitted across fit, tune, and predict
+  for (const act of ["forecast-model-fit", "forecast-model-tune", "forecast-model-predict"]) {
+    assert.equal(await h.ctx.formAction(act, "advanced"), true);
+    assert.equal(Object.prototype.hasOwnProperty.call(h.posted.at(-1).body, "model_type"), false, act);
+  }
+
+  // Editing mlf-model-type includes it in fit, tune, and predict
+  h.nodes["mlf-model-type"].value = "custom_forecaster";
+  h.nodes["mlf-model-type"].emit("input");
+  for (const act of ["forecast-model-fit", "forecast-model-tune", "forecast-model-predict"]) {
+    assert.equal(await h.ctx.formAction(act, "advanced"), true);
+    assert.equal(h.posted.at(-1).body.model_type, "custom_forecaster", act);
+  }
+
+  // Clearing an edited mlf-model-type triggers required validation
+  const beforeErr = h.posted.length;
+  h.nodes["mlf-model-type"].value = "   ";
+  h.nodes["mlf-model-type"].emit("input");
+  assert.equal(await h.ctx.formAction("forecast-model-fit", "advanced"), false);
+  assert.equal(h.posted.length, beforeErr);
+  assert.match(h.nodes["alert-text"].textContent, /Model Type \(model_type\) is required/);
+
+  // Explicit Runtime Parameters Override takes precedence even when edited form input is blank
+  const hManual = setupHarness({
+    prefillConfig: {},
+    manualOverride: { model_type: "manual_override_model" },
+  });
+  hManual.nodes["mlf-model-type"].value = "";
+  hManual.nodes["mlf-model-type"].emit("input");
+  assert.equal(await hManual.ctx.formAction("forecast-model-fit", "advanced"), true);
+  assert.equal(hManual.posted.at(-1).body.model_type, "manual_override_model");
+
+  // Regressor controls stay unchanged and continue sending model_type when unedited
+  assert.equal(await h.ctx.formAction("regressor-model-predict", "advanced"), true);
+  assert.equal(h.posted.at(-1).body.model_type, "heating_hours_degreeday");
+});
+
+test("legacy associations.csv aliases in Runtime Parameters Override suppress canonical form keys", async () => {
+  // days_to_retrieve -> historic_days_to_retrieve (assignRequiredInt)
+  const hFit = setupHarness({
+    prefillConfig: { historic_days_to_retrieve: 20 },
+    manualOverride: { days_to_retrieve: 45 },
+  });
+  // Even if form historic-days were invalid, legacy alias suppresses canonical key & validation
+  hFit.nodes["mlf-historic-days"].value = "2";
+  assert.equal(await hFit.ctx.formAction("forecast-model-fit", "advanced"), true);
+  const fitBody = hFit.posted.at(-1).body;
+  assert.equal(fitBody.days_to_retrieve, 45);
+  assert.equal(Object.prototype.hasOwnProperty.call(fitBody, "historic_days_to_retrieve"), false);
+
+  // def_total_hours / def_start_timestep / def_end_timestep -> deferrable load lists (assignOptionalNumList)
+  const hMpc = setupHarness({
+    prefillConfig: {
+      number_of_deferrable_loads: 2,
+      operating_hours_of_each_deferrable_load: [2, 2],
+    },
+    manualOverride: {
+      def_total_hours: [5, 1],
+      def_start_timestep: [2, 0],
+      def_end_timestep: [12, 8],
+    },
+  });
+  hMpc.nodes["mpc-def-start-timesteps"].value = "[0, 0]";
+  hMpc.nodes["mpc-def-end-timesteps"].value = "[10, 10]";
+  assert.equal(await hMpc.ctx.formAction("naive-mpc-optim", "advanced"), true);
+  const mpcBody = hMpc.posted.at(-1).body;
+  assert.deepEqual(mpcBody.def_total_hours, [5, 1]);
+  assert.deepEqual(mpcBody.def_start_timestep, [2, 0]);
+  assert.deepEqual(mpcBody.def_end_timestep, [12, 8]);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(mpcBody, "operating_hours_of_each_deferrable_load"),
+    false
+  );
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(mpcBody, "start_timesteps_of_each_deferrable_load"),
+    false
+  );
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(mpcBody, "end_timesteps_of_each_deferrable_load"),
+    false
+  );
 });
