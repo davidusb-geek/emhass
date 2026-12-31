@@ -11742,6 +11742,19 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
                 # The budget binds while the battery charges, so the loss matters.
                 self.assertGreater(draw[charge > 1.0].max(), 5000 - 1.0)
 
+    def test_deferrable_load_group_without_limit_leaves_room_for_the_active_loss(self):
+        """An infinite budget is replaced by a finite one that has to fit the loss too."""
+        self._setup_shared_supply(
+            [{"names": ["deferrable0", "battery0"], "max_power": [float("inf")] * 48}]
+        )
+        self.optim_conf["nominal_power_of_deferrable_loads"] = [10.0, 2400.0]
+        self.plant_conf["battery_charge_power_max"] = 100
+        self.plant_conf["battery_active_power_loss"] = 140
+        opt = self.create_optimization()
+        res = self._solve_shared_supply(opt, soc_init=0.3, soc_final=0.4)
+        self.assertEqual(opt.optim_status, "Optimal")
+        self.assertAlmostEqual(res["P_batt"].min(), -100, delta=1.0)
+
     def test_deferrable_load_group_battery_discharge_netting_is_opt_in(self):
         """By default discharge does not make room in the budget; discharge -1 nets it.
 

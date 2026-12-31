@@ -6304,6 +6304,29 @@ class Optimization:
         terms = [losses[k] * batt_active[k] for k in batteries if batt_active[k] is not None]
         return sum(terms) if terms else None
 
+    def _active_loss_min_efficiency(self) -> float:
+        """Lowest AC-to-DC efficiency battery_active_power_loss can be fed through.
+
+        A loss on the DC bus takes ``loss / efficiency`` from the AC side, so its price
+        is divided by this. For a curve that is its least efficient segment; a flat one
+        (AC in, no DC out) does not feed the loss.
+        """
+        if self.n_inv > 1:
+            specs = [s for s in self.inverter_specs if s["batteries"]]
+            inputs = [(s["curve_ac_dc"], s["eff_ac_dc"]) for s in specs]
+        elif self.plant_conf["inverter_is_hybrid"]:
+            curve = self._inverter_power_curve("inverter_power_curve_ac_dc", "ac_dc")
+            inputs = [(curve, self.plant_conf.get("inverter_efficiency_ac_dc", 1.0))]
+        else:
+            inputs = []
+        lowest = 1.0
+        for curve, efficiency in inputs:
+            if curve is not None:
+                slopes = np.diff(curve[1]) / np.diff(curve[0])
+                efficiency = float(slopes[slopes > 0].min(initial=1.0))
+            lowest = min(lowest, efficiency)
+        return lowest
+
     def _add_hybrid_inverter_constraints(self, constraints, inv_stress_conf):
         """Add the inverter constraints (Vectorized).
 
@@ -11070,7 +11093,8 @@ class Optimization:
                     elif idx < len(self.param_battery_charge_power_max):
                         charge_weight = (weight or {}).get("charge", 1)
                         charge_max = self.param_battery_charge_power_max[idx].value
-                        ceiling += max(1.0, float(charge_weight)) * float(charge_max or 0)
+                        loss = self._battery_conf_as_lists()["active_power_loss"][idx]
+                        ceiling += max(1.0, float(charge_weight)) * (float(charge_max or 0) + loss)
                 values[no_limit] = 2.0 * ceiling + 1.0
             per_step[gi] = values
         for gi in list(self.param_group_max_power):
@@ -12288,7 +12312,9 @@ class Optimization:
         else:
             export_neg = -np.asarray(unit_prod_price, dtype=float)
         negative = np.maximum.reduce([import_neg, export_neg, np.full(n_steps, SPILL_PRICE_FLOOR)])
-        self.param_active_loss_price.value = SPILL_PRICE_FACTOR * negative
+        self.param_active_loss_price.value = (
+            SPILL_PRICE_FACTOR * negative / self._active_loss_min_efficiency()
+        )
         if self.n_inv > 1:
             self.param_spill_price.value = SPILL_PRICE_FACTOR * negative + self._spill_stress_rate()
 

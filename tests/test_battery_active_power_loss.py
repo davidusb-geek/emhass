@@ -124,6 +124,24 @@ def test_an_idle_battery_does_not_pay_the_loss(hybrid, price, discharge_max):
     np.testing.assert_array_equal(active == 1, np.abs(res["P_batt"].to_numpy()) > 0.5)
 
 
+@pytest.mark.parametrize("scalar", [True, False])
+def test_an_inefficient_inverter_does_not_make_the_loss_pay_off(scalar):
+    """The loss takes more power from the AC side than it is itself. At 40% that is
+    350 W for 140 W, which a negative price may not reward on an unavailable battery."""
+    plant = {LOSS: 140}
+    if scalar:
+        plant["inverter_efficiency_ac_dc"] = 0.4
+    else:
+        plant[AC_DC] = [[350, 0.4], [5000, 0.95]]
+    opt = build_optimization(plant)
+    df_input, p_pv, p_load = _frame([-0.05] * 8, pv=0.0, load=0.0, export_price=-0.05)
+    opt.perform_naive_mpc_optim(
+        df_input, p_pv, p_load, len(df_input), soc_init=0.5, soc_final=0.5, battery_availability=0
+    )
+    assert opt.optim_status == "Optimal"
+    np.testing.assert_allclose(opt.vars["batt_active"][0].value, 0.0, atol=1e-6)
+
+
 def test_trickle_use_is_avoided_when_the_loss_outweighs_the_spread():
     """Covering a 300 W load from the battery for one dear step saves less than a
     large fixed loss costs: the battery stays idle with the loss and moves without."""
