@@ -422,6 +422,14 @@ def test_same_price_sensor_with_different_attributes_is_preserved():
     patch = _run(f"w.buildConfigPatch({answers}, {config})")
     assert "production_price_forecast_method" not in patch
     assert "production_price_forecast_sensor" not in patch
+    # switching to the shared sensor copies the import attributes too
+    same = f"{{...{answers}, change_feed_in: true, export_price_source: 'same_sensor'}}"
+    same_patch = _run(f"w.buildConfigPatch({same}, {config})")
+    assert same_patch["production_price_forecast_method"] == "sensor"
+    assert same_patch["production_price_forecast_sensor"] == "sensor.prices"
+    assert same_patch["production_price_forecast_sensor_attributes"] == ["import_today"]
+    rows = _run(f"w.changedRows({config}, {json.dumps(same_patch)})")
+    assert any(r["label"] == "Attributes for the price for energy you send back" for r in rows)
 
 
 def test_export_price_sensor_with_non_sensor_import_is_preserved_unless_changed():
@@ -438,17 +446,25 @@ def test_export_price_sensor_with_non_sensor_import_is_preserved_unless_changed(
         assert "production_price_forecast_sensor" not in patch
         assert "photovoltaic_production_sell_price" not in patch
     # explicitly opting in replaces the export sensor with the fixed sell price
-    hp_config = (
-        "{...config, load_cost_forecast_method: 'hp_hc_periods',"
-        " production_price_forecast_method: 'sensor',"
-        " production_price_forecast_sensor: 'sensor.export_price'}"
-    )
-    replace_patch = _run(
-        f"w.buildConfigPatch({{...w.initialAnswers({hp_config}), change_fixed_feed_in: true,"
-        f" photovoltaic_production_sell_price: 0.08}}, {hp_config})"
-    )
-    assert replace_patch["production_price_forecast_method"] == "constant"
-    assert replace_patch["photovoltaic_production_sell_price"] == 0.08
+    for method in ("hp_hc_periods", "csv"):
+        non_sensor_config = (
+            f"{{...config, load_cost_forecast_method: '{method}',"
+            " production_price_forecast_method: 'sensor',"
+            " production_price_forecast_sensor: 'sensor.export_price'}"
+        )
+        non_sensor_answers = f"w.initialAnswers({non_sensor_config})"
+        assert "prices" in _run(
+            f"w.visibleSteps({non_sensor_answers}, {non_sensor_config}).map(s => s.id)"
+        )
+        replace_patch = _run(
+            f"w.buildConfigPatch({{...{non_sensor_answers}, change_fixed_feed_in: true,"
+            f" photovoltaic_production_sell_price: 0.08}}, {non_sensor_config})"
+        )
+        assert replace_patch["production_price_forecast_method"] == "constant"
+        assert replace_patch["photovoltaic_production_sell_price"] == 0.08
+    # CSV import without a separate export sensor keeps the prices step hidden
+    csv_only = "{...config, load_cost_forecast_method: 'csv'}"
+    assert "prices" not in _run(f"w.visibleSteps(w.initialAnswers({csv_only}), {csv_only}).map(s => s.id)")
 
 
 def test_unticking_dynamic_contract_still_preserves_separate_export_sensor():

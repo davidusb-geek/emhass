@@ -136,7 +136,7 @@ const STEPS = [
         }
         return a.feed_in_from_sensor === false;
       }
-      return ["hp_hc_periods", "sensor"].includes(config.load_cost_forecast_method);
+      return ["hp_hc_periods", "sensor"].includes(config.load_cost_forecast_method) || a.separate_feed_in === true;
     },
     fields: [
       { key: "load_peak_hours_cost", label: "Price during peak hours", type: "number", unit: "per kWh", step: 0.0001, visible: notDynamic,
@@ -566,6 +566,11 @@ function priceMethodPatch(answers, config) {
       } else if (answers.export_price_source === "same_sensor") {
         patch.production_price_forecast_method = "sensor";
         patch.production_price_forecast_sensor = sensor;
+        if (config.load_cost_forecast_sensor_attributes !== undefined) {
+          patch.production_price_forecast_sensor_attributes = Array.isArray(config.load_cost_forecast_sensor_attributes)
+            ? config.load_cost_forecast_sensor_attributes.slice()
+            : config.load_cost_forecast_sensor_attributes;
+        }
       } else if (answers.export_price_source === "constant") {
         patch.production_price_forecast_method = "constant";
       } else {
@@ -601,6 +606,7 @@ const PRICE_METHOD_LABELS = {
   load_cost_forecast_method: "Electricity price source",
   production_price_forecast_method: "Source of the price for energy you send back",
   production_price_forecast_sensor: "Sensor for the price for energy you send back",
+  production_price_forecast_sensor_attributes: "Attributes for the price for energy you send back",
 };
 
 // The first device of the per-device lists in the settings; the other devices stay as they are
