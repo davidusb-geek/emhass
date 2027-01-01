@@ -298,14 +298,14 @@ function needsPanelAngles(answers) {
 // What to do in the secrets file for the weather services that need an account or a number.
 function secretsHelp(answers) {
   const where = (names) =>
-    `Add ${names} to your secrets file (secrets_emhass.yaml) and restart EMHASS. In the Home Assistant add-on there is no such file: fill in the matching add-on options instead (Settings > Add-ons > EMHASS > Configuration).`;
+    `Add ${names} to your secrets file (secrets_emhass.yaml) and restart EMHASS. If EMHASS runs as a Home Assistant app, there is no such file: fill in the matching app options instead (Settings > Apps > EMHASS > Configuration).`;
   if (answers.weather_forecast_method === "solcast") {
     return {
       title: "What to do for Solcast",
       lines: [
         "1. Make an account at solcast.com and add your solar panels there as a rooftop site. The free hobbyist plan is enough.",
         "2. Copy your API key (in your Solcast account settings) and the ID of your rooftop site.",
-        `3. ${where("these two lines")} The add-on options are called optional_solcast_api_key and optional_solcast_rooftop_id. The panel angle and direction come from your Solcast site.`,
+        `3. ${where("these two lines")} The app options are called optional_solcast_api_key and optional_solcast_rooftop_id. The panel angle and direction come from your Solcast site.`,
       ],
       example: 'solcast_api_key: "your-solcast-api-key"\nsolcast_rooftop_id: "your-rooftop-id"\n',
     };
@@ -315,7 +315,7 @@ function secretsHelp(answers) {
       title: "What to do for Forecast.Solar",
       lines: [
         "1. Find the peak power of all your solar panels together in kW (kWp). It is on the data sheet or the installer's papers. For example 10 panels of 400 W is 4 kWp. Forecast.Solar needs no account.",
-        `2. ${where("this line")} The add-on option is called optional_solar_forecast_kwp. Fill in the angle and direction of the panels below.`,
+        `2. ${where("this line")} The app option is called optional_solar_forecast_kwp. Fill in the angle and direction of the panels below.`,
       ],
       example: "solar_forecast_kwp: 4\n",
     };
@@ -433,9 +433,9 @@ function optimizationHints(lines) {
   const hints = [];
   const refused = has(/TOKEN\/KEY is invalid|HTTP 40[13]|Unauthorized/i);
   if (refused) {
-    hints.push("Home Assistant refused the access token. Create a new long-lived access token in your Home Assistant profile and put it in the add-on options or your secrets file.");
+    hints.push("Home Assistant refused the access token. Create a new long-lived access token in your Home Assistant profile and put it in the EMHASS app options or your secrets file.");
   } else if (has(/Unable to obtain configuration from Home Assistant|Network error connecting to Home Assistant|Unable to access Home Assistant|Unable to read the states/i)) {
-    hints.push("EMHASS cannot reach Home Assistant. Check the URL and token in the add-on options or the secrets file. The first step of the wizard shows whether the connection works.");
+    hints.push("EMHASS cannot reach Home Assistant. Check the URL and token in the EMHASS app options or the secrets file. The first step of the wizard shows whether the connection works.");
   }
   if (has(/None of the recorded states|must be a plain number/i)) {
     hints.push("The home power sensor reports something that is not a plain number, for example text or a unit inside the state. Pick a sensor whose state is only a number, in watts.");
@@ -535,12 +535,12 @@ function haStatusMessage(status) {
   if (state === "not_configured") {
     return {
       kind: "warn",
-      text: "No Home Assistant URL or token is set, so EMHASS cannot read your sensors. You can still finish the wizard; type the sensor names yourself. Add the URL and token in your add-on options or secrets file to fix this.",
+      text: "No Home Assistant URL or token is set, so EMHASS cannot read your sensors. You can still finish the wizard; type the sensor names yourself. Add the URL and token in your EMHASS app options or secrets file to fix this.",
     };
   }
   return {
     kind: "warn",
-    text: "Home Assistant could not be reached. Check the URL and token in your add-on options or secrets file. You can still finish the wizard; type the sensor names yourself.",
+    text: "Home Assistant could not be reached. Check the URL and token in your EMHASS app options or secrets file. You can still finish the wizard; type the sensor names yourself.",
   };
 }
 
@@ -832,7 +832,7 @@ function scheduleSummary(config) {
 }
 
 // Where Home Assistant can reach EMHASS: the address this page was opened on, except for
-// "localhost" and the add-on's ingress page, which Home Assistant cannot use.
+// "localhost" and the app's ingress page, which Home Assistant cannot use.
 function emhassBaseUrl(location) {
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
   if (local || location.pathname.includes("hassio_ingress")) return "http://localhost:5000";

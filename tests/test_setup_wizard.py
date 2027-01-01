@@ -934,3 +934,11 @@ def test_the_wizard_name_is_the_configuration_pages_name():
         "return [before, w.starterPatch(a, c).deferrable_load_names,"
         "'deferrable_load_names' in w.starterPatch(w.initialAnswers(c), c)]; })()"
     ) == ["Boiler", ["Heater", "Pump"], False]
+
+
+def test_the_wizard_says_app_and_not_add_on():
+    """Home Assistant 2026.2 renamed add-ons to apps; the wizard uses the same words (#1545)."""
+    assert "add-on" not in _JS_PATH.read_text(encoding="utf-8").lower()
+    for method in ("solcast", "solar.forecast"):
+        lines = _run(f"w.secretsHelp({{weather_forecast_method: '{method}'}})")["lines"]
+        assert "Settings > Apps > EMHASS > Configuration" in " ".join(lines)
