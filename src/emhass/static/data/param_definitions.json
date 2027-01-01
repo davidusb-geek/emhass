@@ -872,6 +872,20 @@
       "default_value": 0,
       "unit": "h"
     },
+    "sensor_deferrable_loads": {
+      "friendly_name": "Deferrable load sensor",
+      "Description": "Optional, for the scheduled MPC runs (scheduler_mpc_interval): a power sensor in W or a switch in Home Assistant that shows when each deferrable load runs. Before each scheduled MPC run EMHASS reads its history and plans only the hours the load has not run yet today. Leave it empty to plan the full operating hours in every run. If the history cannot be read, the run is skipped. Not used for loads with a power sequence or a thermal model.",
+      "input": "array.string",
+      "default_value": "",
+      "unit": "none"
+    },
+    "deferrable_load_reset_time": {
+      "friendly_name": "Deferrable load daily reset time",
+      "Description": "The local time (HH:MM) at which the hours that sensor_deferrable_loads measured start again from zero, for example 17:00 for a boiler that must be ready by then. Empty means midnight. A load that has run its hours is planned again only after this time.",
+      "input": "array.time",
+      "default_value": "00:00",
+      "unit": "none"
+    },
     "treat_deferrable_load_as_semi_cont": {
       "friendly_name": "Deferrable load as semi-continuous (on/off) variable",
       "Description": "When configuring a deferrable load, set treat_deferrable_load_as_semi_cont = True if the device should only switch fully on or off (for example, a basic hot water heater), or set treat_deferrable_load_as_semi_cont = False if the device supports variable power control within its range (for example, an EV charger with adjustable charging rate).",

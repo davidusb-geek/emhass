@@ -54,6 +54,7 @@ from emhass.connection_manager import (
 )
 from emhass.connection_manager import REPLY_TOO_BIG as _REPLY_TOO_BIG
 from emhass.connection_manager import is_supervisor_url as _is_supervisor_url
+from emhass.load_run_time import parse_states
 from emhass.utils import (
     data_file_path,
     db_aiohttp_ssl,
@@ -1671,6 +1672,33 @@ class RetrieveHass:
         # Only the fields EMHASS reads are kept while the other replies come in, as two
         # lists: the rest of the parsed reply is released here.
         return _compact_history_rows(rows)
+
+    async def get_states_between(
+        self, entity_id: str, start: datetime, end: datetime
+    ) -> list[tuple[datetime, object]] | None:
+        """The recorded states of one entity in Home Assistant as (time, state), oldest
+        first: the one it had at ``start`` (a whole second), then each change until ``end``.
+        None when there are none or they cannot be read."""
+        if not self.long_lived_token or is_unset_hass_url(self.hass_url):
+            return None
+        first = pd.Timestamp(start).tz_convert("UTC")
+        url = self._build_history_url(first, entity_id, "empty", True, False)
+        # Without an end, Home Assistant stops a day after the start: a day can have 25 hours
+        url += f"&end_time={quote(pd.Timestamp(end).tz_convert('UTC').isoformat(), safe='')}"
+        headers = {
+            "Authorization": header_auth + " " + self.long_lived_token,
+            "content-type": header_accept,
+        }
+        rows = await self._fetch_history_data(
+            await self._get_session(), url, headers, entity_id, first, True
+        )
+        if not rows:
+            return None  # logged
+        try:
+            return parse_states(rows)
+        except ValueError:
+            self.logger.error(UNUSABLE_HISTORY.format(var=entity_id))
+            return None
 
     def _process_history_dataframe(
         self,

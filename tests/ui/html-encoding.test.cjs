@@ -577,3 +577,10 @@ test('rendered section metadata never writes via innerHTML, including hostile ma
   // renderSectionState's body has no innerHTML property: a write would not
   // generate the HTML under test, so the assertions also cover DOM append.
 });
+
+test('only load_peak_hour_periods is saved as periods, another list of times stays a list (#1536)', async () => {
+  const definition = { input: 'array.time', default_value: '00:00', friendly_name: 'f', Description: 'd' };
+  const config = { deferrable_load_reset_time: ['00:00', '17:00'] };
+  const page = savePage({ deferrable_load_reset_time: definition }, config);
+  assert.deepEqual((await page.save()).deferrable_load_reset_time, ['00:00', '17:00']);
+});

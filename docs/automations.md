@@ -26,12 +26,12 @@ The EMHASS web server (the add-on and Docker) can start the optimizations itself
 
 A saved change is used within half a minute, without a restart.
 
-The setup wizard asks for the day-ahead time and turns `continual_publish` on for you. With a battery it also offers the MPC runs and asks for the battery level sensor. It suggests them only if no deferrable loads are planned, because of the operating hours described below. A new installation has an example load in its settings: tick "I have no devices for EMHASS to schedule" in the wizard to take it out. Without a battery, set `scheduler_mpc_interval` on the configuration page.
+The setup wizard asks for the day-ahead time and turns `continual_publish` on for you. With a battery it also offers the MPC runs and asks for the battery level sensor. It suggests them only if no deferrable loads are planned, or if each of them has a sensor, because of the [hours a load has already run](#hours-a-load-has-already-run). A new installation has an example load in its settings: tick "I have no devices for EMHASS to schedule" in the wizard to take it out. Without a battery, set `scheduler_mpc_interval` on the configuration page.
 
 What a scheduled run does:
 
 - **Settings**: it uses the saved configuration only. To pass other [runtime parameters](passing_data.md), start the run through the API as described below. Prices can be read from a Home Assistant sensor, see `load_cost_forecast_method` and `production_price_forecast_method`.
-- **MPC**: it plans the whole forecast window (`delta_forecast_daily`), up to 5760 time steps (four days at 1-minute steps). With a battery it starts from the charge that `sensor_battery_state_of_charge` reports, one sensor per battery. If that cannot be read, the run is skipped. It does not know how long a deferrable load has already run today: every run plans the full `operating_hours_of_each_deferrable_load` again. Start MPC through the API if you need to pass the remaining hours.
+- **MPC**: it plans the whole forecast window (`delta_forecast_daily`), up to 5760 time steps (four days at 1-minute steps). With a battery it starts from the charge that `sensor_battery_state_of_charge` reports, one sensor per battery. If that cannot be read, the run is skipped. For deferrable loads, see [the hours a load has already run](#hours-a-load-has-already-run).
 - **Both runs are due together**: the MPC run starts directly after the day-ahead run, so the plan soon starts from the measured charge of the battery.
 - **Another optimization is running**: an MPC run is skipped, and the day-ahead run waits for up to two hours. If you turn the run off meanwhile, it is dropped. An API call during a scheduled run gets the usual 429 answer.
 - **A run fails**: the reason is in the log, nothing is published for that run, and the next run starts at its normal time.
@@ -40,6 +40,27 @@ What a scheduled run does:
 - **Daylight saving time**: the day-ahead run starts once per calendar day. A time that the clock skips in spring runs an hour later.
 
 If you turn the scheduler on, remove the automations that start the same optimizations. Keep the ones that switch your devices or battery: EMHASS only makes the plan.
+
+### Hours a load has already run
+
+Without more information, every scheduled MPC run plans the full `operating_hours_of_each_deferrable_load` again. A dishwasher that needs 2 hours and started at 10:00 would get 2 hours again at 10:30. Give EMHASS a sensor for each load to prevent this, with one entry per load:
+```json
+{
+  "sensor_deferrable_loads": ["sensor.dishwasher_power", "switch.boiler"],
+  "deferrable_load_reset_time": ["00:00", "17:00"]
+}
+```
+- `sensor_deferrable_loads` is a power sensor in W, or a switch (any entity that is `on` or `off`). Leave an entry empty for a load without one: its full hours are planned in every run.
+- `deferrable_load_reset_time` is the local time at which the count for that load starts again from zero. Empty means midnight.
+
+Before each scheduled MPC run, EMHASS reads the history of these entities in Home Assistant since the last reset and plans only the rest. It measures what the device did, so a run you started by hand counts too.
+
+- **When a load counts as running**: a switch while it is `on`, a power sensor above 10 % of the nominal power of the load. For a load with variable power (`treat_deferrable_load_as_semi_cont` false) a power sensor counts the energy instead: two hours at half the nominal power are one hour. Time in which the entity was unavailable does not count.
+- **Rounding**: the time is rounded to the nearest whole time step (`optimization_time_step`). A load can therefore run up to half a step longer or shorter than its hours.
+- **A load that is done**: it is not planned again until its reset time, also not for the hours after the reset in the same plan. The first run after the reset plans the new hours.
+- **A load that is running now**: the rest of its hours can still move to a cheaper moment, also with `set_deferrable_load_single_constant`, so the run can be split in two.
+- **The history cannot be read**, or has no usable state since the reset: the run is skipped with the reason in the log, and the previous plan stays in use. The entities must be recorded by the Home Assistant recorder; this also holds if `use_influxdb`, `use_victoriametrics` or `use_websocket` is on.
+- **Not measured**: loads with a power sequence and thermal loads. The day-ahead run and runs you start through the API do not use these sensors either. Pass [`def_current_operating_timesteps`](config.md) yourself there.
 
 ## Dayahead Optimization - Method 1) Add-on and docker standalone
 

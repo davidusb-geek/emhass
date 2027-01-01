@@ -1,0 +1,76 @@
+"""How long the deferrable loads have run since their daily reset (#1536).
+
+The built-in scheduler measures this before an MPC run, from each load's sensor in Home
+Assistant, and passes it on as ``def_current_operating_timesteps``. This module holds only
+the arithmetic; ``RetrieveHass.get_states_between`` reads the history.
+"""
+
+import math
+from datetime import UTC, datetime, time, timedelta, tzinfo
+
+from emhass.scheduler import local_moment
+
+# A power sensor counts as on above this share of the nominal power: not on standby
+ON_SHARE = 0.1
+
+
+def last_reset(now: datetime, at: str, time_zone: tzinfo) -> datetime:
+    """The last local ``at`` (HH:MM) that is not after ``now``, in UTC."""
+    day = now.astimezone(time_zone).date()
+    while (moment := local_moment(day, time.fromisoformat(at), time_zone)) > now:
+        day -= timedelta(days=1)
+    return moment
+
+
+def hours_run(
+    states: list[tuple[datetime, object]],
+    start: datetime,
+    end: datetime,
+    nominal_power: float,
+    on_off: bool,
+) -> float | None:
+    """The hours a load ran from ``start`` to ``end``, or None without one usable state.
+
+    :param states: (time, state) in order; each state holds until the next. A state is
+        "on", "off" or a power in W. Any other (unavailable, unknown) counts as not running.
+    :param on_off: The load runs at its nominal power or not at all. Else a power sensor
+        counts its energy, as hours at the nominal power: that is what the optimizer plans.
+    """
+    usable, hours = False, 0.0
+    for i, (moment, state) in enumerate(states):
+        share = _share_on(state, nominal_power, on_off)
+        if share is None:
+            continue
+        usable = True
+        until = states[i + 1][0] if i + 1 < len(states) else end
+        seconds = (min(until, end) - max(moment, start)).total_seconds()
+        hours += share * max(0.0, seconds) / 3600
+    return hours if usable else None
+
+
+def _share_on(state: object, nominal_power: float, on_off: bool) -> float | None:
+    if state in ("on", "off"):
+        return float(state == "on")
+    try:
+        power = float(state)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(power):
+        return None
+    if on_off or nominal_power <= 0:
+        return float(power > ON_SHARE * nominal_power)
+    return max(0.0, power) / nominal_power
+
+
+def whole_steps(hours: float, step: timedelta) -> int:
+    """``hours`` in optimization time steps, to the nearest whole one (a half goes up)."""
+    return math.floor(hours * 3600 / step.total_seconds() + 0.5)
+
+
+def parse_states(rows) -> list[tuple[datetime, object]]:
+    """(time, state) of each Home Assistant history row. Raises ValueError on a bad time."""
+    states = []
+    for row in rows:
+        moment = datetime.fromisoformat(row["last_changed"])
+        states.append((moment if moment.tzinfo else moment.replace(tzinfo=UTC), row["state"]))
+    return states

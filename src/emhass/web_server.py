@@ -14,7 +14,7 @@ import re
 import time
 import weakref
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -36,6 +36,7 @@ from emhass import (
     api_auth,
     browser_guard,
     last_run,
+    load_run_time,
     plan_store,
     scheduler,
     server_pins,
@@ -3150,6 +3151,11 @@ async def _scheduled_mpc_params(params: dict) -> dict | None:
     )
     # A saved grid may be longer than a horizon may be: then the horizon is as long as it may
     runtime = {"prediction_horizon": min(max(2, len(dates)), utils.MAX_TIME_STEPS)}
+    steps_run = await _steps_run_today(params)
+    if steps_run is None:
+        return None  # logged
+    if any(steps_run):
+        runtime["def_current_operating_timesteps"] = steps_run
     if not optim_conf.get("set_use_battery"):
         return runtime
     sensors = conf.get("sensor_battery_state_of_charge")
@@ -3172,6 +3178,85 @@ async def _scheduled_mpc_params(params: dict) -> dict | None:
         return None
     runtime["soc_init"] = charges if count > 1 else charges[0]
     return runtime
+
+
+async def _steps_run_today(params: dict) -> list[int] | None:
+    """The whole time steps each deferrable load has run since its daily reset, as its
+    sensor_deferrable_loads entity recorded it: 0 for a load without one. None (logged)
+    when a history cannot be read: the run would plan hours the load has already run."""
+    conf, optim_conf = params["retrieve_hass_conf"], params["optim_conf"]
+    faults = utils.load_sensor_faults(conf)
+    if faults:
+        app.logger.error("Scheduled %s skipped: %s", scheduler.MPC, "; ".join(faults))
+        return None
+    topology = optim_conf.get("heat_topology")
+    if topology and not topology.get("extend_deferrable_loads"):
+        return []  # its own loads replace the configured ones
+    count = int(optim_conf.get("number_of_deferrable_loads") or 0)
+    sensors = conf.get("sensor_deferrable_loads") or []
+    resets = conf.get("deferrable_load_reset_time") or []
+    powers = optim_conf.get("nominal_power_of_deferrable_loads") or []
+    on_off = optim_conf.get("treat_deferrable_load_as_semi_cont") or []
+    models = optim_conf.get("def_load_config") or []
+
+    def is_thermal(k: int) -> bool:
+        model = models[k] if k < len(models) else None
+        return any(key.startswith("thermal") for key in model or {})
+
+    # Not a load with a power sequence, for which the parameter means something else, nor
+    # a thermal one, which has no operating hours
+    measured = [
+        k
+        for k, sensor in enumerate(sensors[:count])
+        if sensor and not isinstance(powers[k], list) and not is_thermal(k)
+    ]
+    steps = [0] * count
+    if not measured:
+        return steps
+    now, time_zone = datetime.now(UTC), pytz.timezone(conf["time_zone"])
+    step = timedelta(minutes=int(conf["optimization_time_step"]))
+
+    async def hours_run(rh: RetrieveHass, k: int) -> float | None:
+        reset = resets[k] if k < len(resets) and resets[k] else "00:00"
+        start = load_run_time.last_reset(now, reset, time_zone)
+        if now - start < step / 2:
+            return 0.0  # less than a step; Home Assistant's clock may not be there yet
+        states = await rh.get_states_between(sensors[k], start, now)
+        if states is None:
+            return None
+        return load_run_time.hours_run(states, start, now, float(powers[k]), on_off[k] is not False)
+
+    async with RetrieveHass(
+        conf.get("hass_url", ""),
+        conf.get("long_lived_token", ""),
+        pd.Timedelta(step),
+        time_zone,
+        # Home Assistant's own history, also when the forecasts read a database
+        {"retrieve_hass_conf": {"ssl_no_verify": conf.get("ssl_no_verify") is True}},
+        emhass_conf,
+        app.logger,
+    ) as rh:
+        hours = await asyncio.gather(*(hours_run(rh, k) for k in measured))
+    unread = [sensors[k] for k, ran in zip(measured, hours, strict=True) if ran is None]
+    if unread:
+        app.logger.error(
+            "Scheduled %s skipped: the history of %s has no usable state since the daily "
+            "reset, so the hours the load has run today are not known. "
+            "sensor_deferrable_loads takes a power sensor in W or a switch",
+            scheduler.MPC,
+            ", ".join(unread),
+        )
+        return None
+    for k, ran in zip(measured, hours, strict=True):
+        steps[k] = load_run_time.whole_steps(ran, step)
+        app.logger.info(
+            "Scheduled %s: load %d has run %.2f h since its daily reset (%d time steps)",
+            scheduler.MPC,
+            k,
+            ran,
+            steps[k],
+        )
+    return steps
 
 
 async def _setup_paths() -> tuple[Path, Path, Path, Path, Path, Path]:

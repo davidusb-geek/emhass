@@ -53,6 +53,8 @@ const DEFERRABLE_ARRAY_PARAMS = [
   "cost_forecast_per_deferrable_load",
   "is_electric_load",
   "operating_hours_of_each_deferrable_load",
+  "sensor_deferrable_loads",
+  "deferrable_load_reset_time",
   "treat_deferrable_load_as_semi_cont",
   "set_deferrable_load_single_constant",
   "set_deferrable_startup_penalty",
@@ -989,28 +991,23 @@ function headerElement(element, param_definitions, config) {
         );
         return 1;
       }
-      //calculate how much off the first deferrable-load array param's input elements amount to is, comparing to the number_of_deferrable_loads value
-      difference =
-        Number.parseInt(element.value) -
-        param_list[0].querySelectorAll("input").length;
-      //add elements based on how many elements are missing
-      if (difference > 0) {
+      //each array is measured on its own inputs: the stored lists can differ in
+      //length (an older configuration has no sensors), so one cannot speak for the others
+      for (const param of param_list) {
+        difference =
+          Number.parseInt(element.value) -
+          param.querySelectorAll("input").length;
+        //add elements based on how many elements are missing
         for (let i = difference; i >= 1; i--) {
-          for (const param of param_list) {
-            //append element, do not pass config to obtain default parameter from definitions file
-            plusElements(param.id, param_definitions, "Deferrable Loads", {});
-          }
+          //append element, do not pass config to obtain default parameter from definitions file
+          plusElements(param.id, param_definitions, "Deferrable Loads", {});
         }
-      }
-      //subtract elements based how many elements its over
-      //#1116: pass minimum 0 - number_of_deferrable_loads may reach 0 (EMHASS
-      //accepts num_def_loads=0), unlike the generic/battery paths below which
-      //keep the default minimum-1 floor.
-      if (difference < 0) {
+        //subtract elements based how many elements its over
+        //#1116: pass minimum 0 - number_of_deferrable_loads may reach 0 (EMHASS
+        //accepts num_def_loads=0), unlike the generic/battery paths below which
+        //keep the default minimum-1 floor.
         for (let i = difference; i <= -1; i++) {
-          for (const param of param_list) {
-            minusElements(param.id, 0);
-          }
+          minusElements(param.id, 0);
         }
       }
       break;
@@ -1339,7 +1336,7 @@ async function saveConfiguration(param_definitions) {
 
           // If time with 2 sets (load_peak_hour_periods)
           if (
-            parameter_definition_object["input"] == "array.time" &&
+            parameter_definition_name === "load_peak_hour_periods" &&
             param_values.length % 2 === 0
           ) {
             config[parameter_definition_name] = {};
