@@ -386,6 +386,23 @@ To handle this, EMHASS supports an optional `cost_forecast_per_deferrable_load` 
 
 - `null` (or `None`) for a load → keep the shared `load_cost_forecast` (default).
 - A list of floats (length equal to the forecast horizon, units `Currency/kWh`) → price that load at its own per-timestep rate.
+- At runtime, an ISO 8601 timestamp-to-price map (`Currency/kWh`). EMHASS uses the same grid as `load_cost_forecast`, averages samples within each step and holds prices between updates. Use explicit UTC offsets to distinguish repeated local hours.
+
+You can mix formats in one request. For example, on a two-step, 15-minute grid starting at 12:00 UTC:
+
+```json
+{
+  "cost_forecast_per_deferrable_load": [
+    {"2026-06-01T12:00:00Z": 0.20, "2026-06-01T12:15:00Z": 0.21},
+    null,
+    [0.12, 0.13]
+  ]
+}
+```
+
+Prices are absolute, not additions to the site tariff. Empty maps, invalid timestamps and non-numeric or non-finite prices in maps are rejected. The time between the earliest and latest timestamps in a map must be less than 23,040 optimization steps, even for a short MPC horizon.
+
+With `heat_topology` in replacement mode, the compiled topology replaces `cost_forecast_per_deferrable_load`, including both lists and timestamped maps. Set `cost_track` on the source to override its price; otherwise it uses the shared tariff.
 
 Example: heat pump on `deferrable0` keeps the electricity tariff; gas boiler on `deferrable1` is priced against a flat gas rate of `0.085 €/kWh`:
 
