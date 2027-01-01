@@ -19,6 +19,8 @@ def _ctx(attributes, load="sensor", prod="constant", state="1.0"):
         "load_cost_forecast_sensor": "sensor.nordpool",
         "load_cost_forecast_sensor_attributes": ["raw_today", "raw_tomorrow"],
         "production_price_forecast_method": prod,
+        "production_price_forecast_sensor": "sensor.prod",
+        "production_price_forecast_sensor_attributes": ["raw_today", "raw_tomorrow"],
     }
 
     class RH:
@@ -42,6 +44,19 @@ def _zonneplan(hour, price):
     return {"start_date": f"2026-01-01T{hour:02d}:00:00+01:00", "electricity_price": price}
 
 
+def _zonneplan_quarter(amounts, returns):
+    times = pd.date_range("2026-01-01 00:00", periods=len(amounts), freq="15min", tz=TZ)
+    return [
+        {
+            "start_date": t.isoformat(),
+            "end_date": (t + pd.Timedelta(minutes=15)).isoformat(),
+            "price_tax_included": {"amount": amount},
+            "return_price": ret,
+        }
+        for t, amount, ret in zip(times, amounts, returns, strict=True)
+    ]
+
+
 class TestSensorPrices(unittest.IsolatedAsyncioTestCase):
     async def test_sensor_prices_become_the_list_path(self):
         ctx = _ctx(
@@ -61,6 +76,34 @@ class TestSensorPrices(unittest.IsolatedAsyncioTestCase):
         ctx = _ctx({"forecast": forecast, "unit_of_measurement": "EUR/kWh"}, state="3.0")
         self.assertTrue(await _apply_sensor_prices(ctx))
         self.assertEqual(ctx.fcst.params["passed_data"]["load_cost_forecast"], [1.0, 1.0, 2.0, 3.0])
+
+    async def test_zonneplan_quarter_hourly_purchase_prices_are_found_and_rescaled(self):
+        # Issue #1549: the price is in price_tax_included.amount (1e-7 euro), as on the hourly sensor
+        forecast = _zonneplan_quarter([1 * 10**6, 2 * 10**6, 3 * 10**6, 4 * 10**6], [0.01] * 4)
+        ctx = _ctx({"forecast": forecast}, state="0.4")
+        self.assertTrue(await _apply_sensor_prices(ctx))
+        self.assertEqual(
+            ctx.fcst.params["passed_data"]["load_cost_forecast"], [0.25, 0.4, 0.4, 0.4]
+        )
+
+    async def test_zonneplan_quarter_hourly_feed_in_uses_return_price_without_rescaling(self):
+        # The same sensor supplies the feed-in price in EUR/kWh, while its state is the purchase price
+        forecast = _zonneplan_quarter(
+            [1 * 10**6, 2 * 10**6, 3 * 10**6, 4 * 10**6], [0.01, 0.02, 0.03, 0.04]
+        )
+        ctx = _ctx(
+            {"forecast": forecast},
+            load="sensor",
+            prod="sensor",
+            state="0.4",
+        )
+        self.assertTrue(await _apply_sensor_prices(ctx))
+        self.assertEqual(
+            ctx.fcst.params["passed_data"]["load_cost_forecast"], [0.25, 0.4, 0.4, 0.4]
+        )
+        self.assertEqual(
+            ctx.fcst.params["passed_data"]["prod_price_forecast"], [0.025, 0.04, 0.04, 0.04]
+        )
 
     async def test_an_explicit_null_price_stops_the_run(self):
         ctx = _ctx({"raw_today": [_entry(0, 0.2), _entry(1, None), _entry(2, 0.4)]})
