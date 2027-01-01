@@ -1889,6 +1889,7 @@ body.js-floating-tips .info-tip::after {
 
 .wizard-done-actions {
   justify-content: flex-start;
+  flex-wrap: wrap;
 }
 
 .wizard-alert {
@@ -1902,6 +1903,12 @@ body.js-floating-tips .info-tip::after {
 .wizard-alert-success {
   background: var(--success-soft);
   color: var(--success);
+}
+
+.wizard-alert-warn {
+  background: var(--warning-soft);
+  border-color: var(--warning);
+  color: var(--warning);
 }
 
 /* The review table always fits the card: fixed columns, text wraps instead of overflowing */

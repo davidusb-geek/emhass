@@ -243,7 +243,7 @@ def test_connection_banner_messages():
 
 def test_power_pickers_list_watts_and_kilowatts_and_say_how_the_sign_works():
     fields = _run(
-        "w.STEPS.flatMap(s => s.fields).filter(f => f.entity && f.key !== 'load_cost_forecast_sensor').map(f => [f.entity.unit, !!f.signNote])"
+        "w.STEPS.flatMap(s => s.fields).filter(f => f.entity && !['load_cost_forecast_sensor', 'production_price_forecast_sensor'].includes(f.key)).map(f => [f.entity.unit, !!f.signNote])"
     )
     assert fields
     assert all(f == ["W,kW", True] for f in fields)
@@ -408,6 +408,188 @@ def test_the_same_price_sensor_for_both_is_still_the_same_sensor():
     )
     answers = f"w.initialAnswers({config})"
     assert _run(f"{answers}.separate_feed_in") is False
+
+
+def test_same_price_sensor_with_different_attributes_is_preserved():
+    config = (
+        "{...config, load_cost_forecast_method: 'sensor', load_cost_forecast_sensor: 'sensor.prices',"
+        " load_cost_forecast_sensor_attributes: ['import_today'],"
+        " production_price_forecast_method: 'sensor', production_price_forecast_sensor: 'sensor.prices',"
+        " production_price_forecast_sensor_attributes: ['export_today']}"
+    )
+    answers = f"w.initialAnswers({config})"
+    assert _run(f"{answers}.separate_feed_in") is True
+    patch = _run(f"w.buildConfigPatch({answers}, {config})")
+    assert "production_price_forecast_method" not in patch
+    assert "production_price_forecast_sensor" not in patch
+    # switching to the shared sensor copies the import attributes too
+    same = f"{{...{answers}, change_feed_in: true, export_price_source: 'same_sensor'}}"
+    same_patch = _run(f"w.buildConfigPatch({same}, {config})")
+    assert same_patch["production_price_forecast_method"] == "sensor"
+    assert same_patch["production_price_forecast_sensor"] == "sensor.prices"
+    assert same_patch["production_price_forecast_sensor_attributes"] == ["import_today"]
+    rows = _run(f"w.changedRows({config}, {json.dumps(same_patch)})")
+    assert any(r["label"] == "Attributes for the price for energy you send back" for r in rows)
+    # changing import attributes elsewhere after opening triggers a save clash
+    fresh_config = f"{{...{config}, load_cost_forecast_sensor_attributes: ['other_today']}}"
+    assert "load_cost_forecast_sensor_attributes" in _run(
+        f"w.changedKeys({json.dumps(same_patch)}, {config}, {fresh_config})"
+    )
+    # changing import attributes elsewhere after opening triggers a save clash
+    fresh_config = (
+        f"{{...{config}, load_cost_forecast_sensor_attributes: ['other_today']}}"
+    )
+    assert "load_cost_forecast_sensor_attributes" in _run(
+        f"w.changedKeys({json.dumps(same_patch)}, {config}, {fresh_config})"
+    )
+
+
+def test_feed_in_from_sensor_copies_import_attributes():
+    config = (
+        "{...config, load_cost_forecast_method: 'sensor', load_cost_forecast_sensor: 'sensor.in',"
+        " load_cost_forecast_sensor_attributes: ['custom_today', 'custom_tomorrow'],"
+        " production_price_forecast_method: 'constant'}"
+    )
+    answers = f"{{...w.initialAnswers({config}), feed_in_from_sensor: true}}"
+    patch = _run(f"w.buildConfigPatch({answers}, {config})")
+    assert patch["production_price_forecast_method"] == "sensor"
+    assert patch["production_price_forecast_sensor"] == "sensor.in"
+    assert patch["production_price_forecast_sensor_attributes"] == [
+        "custom_today",
+        "custom_tomorrow",
+    ]
+
+
+def test_export_price_sensor_with_non_sensor_import_is_preserved_unless_changed():
+    for method in ("hp_hc_periods", "csv"):
+        config = (
+            f"{{...config, load_cost_forecast_method: '{method}',"
+            " production_price_forecast_method: 'sensor',"
+            " production_price_forecast_sensor: 'sensor.export_price'}"
+        )
+        answers = f"w.initialAnswers({config})"
+        assert _run(f"{answers}.separate_feed_in") is True
+        patch = _run(f"w.buildConfigPatch({answers}, {config})")
+        assert "production_price_forecast_method" not in patch
+        assert "production_price_forecast_sensor" not in patch
+        assert "photovoltaic_production_sell_price" not in patch
+    # explicitly opting in replaces the export sensor with the fixed sell price
+    for method in ("hp_hc_periods", "csv"):
+        non_sensor_config = (
+            f"{{...config, load_cost_forecast_method: '{method}',"
+            " production_price_forecast_method: 'sensor',"
+            " production_price_forecast_sensor: 'sensor.export_price'}"
+        )
+        non_sensor_answers = f"w.initialAnswers({non_sensor_config})"
+        assert "prices" in _run(
+            f"w.visibleSteps({non_sensor_answers}, {non_sensor_config}).map(s => s.id)"
+        )
+        price_keys = _run(
+            f"w.visibleFields(w.STEPS.find(s => s.id === 'prices'), {non_sensor_answers}, {non_sensor_config}).map(f => f.key)"
+        )
+        if method == "csv":
+            assert "load_peak_hours_cost" not in price_keys
+            assert "load_offpeak_hours_cost" not in price_keys
+        else:
+            assert "load_peak_hours_cost" in price_keys
+            assert "load_offpeak_hours_cost" in price_keys
+        replace_patch = _run(
+            f"w.buildConfigPatch({{...{non_sensor_answers}, change_fixed_feed_in: true,"
+            f" photovoltaic_production_sell_price: 0.08}}, {non_sensor_config})"
+        )
+        assert replace_patch["production_price_forecast_method"] == "constant"
+        assert replace_patch["photovoltaic_production_sell_price"] == 0.08
+        if method == "csv":
+            assert "load_peak_hours_cost" not in replace_patch
+            assert "load_offpeak_hours_cost" not in replace_patch
+    # CSV import without a separate export sensor keeps the prices step hidden
+    csv_only = "{...config, load_cost_forecast_method: 'csv'}"
+    assert "prices" not in _run(
+        f"w.visibleSteps(w.initialAnswers({csv_only}), {csv_only}).map(s => s.id)"
+    )
+
+
+def test_unticking_dynamic_contract_still_preserves_separate_export_sensor():
+    config = (
+        "{...config, load_cost_forecast_method: 'sensor', load_cost_forecast_sensor: 'sensor.in',"
+        " production_price_forecast_method: 'sensor', production_price_forecast_sensor: 'sensor.out'}"
+    )
+    patch = _run(
+        f"w.buildConfigPatch({{...w.initialAnswers({config}), dynamic_contract: false}}, {config})"
+    )
+    assert patch["load_cost_forecast_method"] == "hp_hc_periods"
+    assert "production_price_forecast_method" not in patch
+    assert "production_price_forecast_sensor" not in patch
+
+
+def test_separate_export_sensor_can_be_changed_when_user_opts_in():
+    config = (
+        "{...config, load_cost_forecast_method: 'sensor', load_cost_forecast_sensor: 'sensor.in',"
+        " production_price_forecast_method: 'sensor', production_price_forecast_sensor: 'sensor.out'}"
+    )
+    step = "w.STEPS.find(s => s.id === 'dynamic')"
+    # 1. Pick a different export sensor
+    sep = f"{{...w.initialAnswers({config}), change_feed_in: true, export_price_source: 'separate_sensor', production_price_forecast_sensor: ' sensor.out_new '}}"
+    sep_patch = _run(f"w.buildConfigPatch({sep}, {config})")
+    assert sep_patch["production_price_forecast_method"] == "sensor"
+    assert sep_patch["production_price_forecast_sensor"] == "sensor.out_new"
+    sep_rows = _run(f"w.changedRows({config}, {json.dumps(sep_patch)})")
+    assert sep_rows == [
+        {
+            "label": "Export price sensor",
+            "before": "sensor.out",
+            "after": "sensor.out_new",
+        }
+    ]
+    # empty export sensor is refused when editing it
+    empty_sep = f"{{...w.initialAnswers({config}), change_feed_in: true, export_price_source: 'separate_sensor', production_price_forecast_sensor: '  '}}"
+    problems = _run(f"w.validateStep({step}, {empty_sep})")
+    assert len(problems) == 1
+    assert "Export price sensor" in problems[0]
+    # 2. Switch to sharing the import sensor
+    same = f"{{...w.initialAnswers({config}), change_feed_in: true, export_price_source: 'same_sensor'}}"
+    same_patch = _run(f"w.buildConfigPatch({same}, {config})")
+    assert same_patch["production_price_forecast_method"] == "sensor"
+    assert same_patch["production_price_forecast_sensor"] == "sensor.in"
+    # 3. Switch to a fixed sell price (shows the prices step)
+    fixed = f"{{...w.initialAnswers({config}), change_feed_in: true, export_price_source: 'constant', photovoltaic_production_sell_price: 0.05}}"
+    assert "prices" in _run(f"w.visibleSteps({fixed}, {config}).map(s => s.id)")
+    fixed_patch = _run(f"w.buildConfigPatch({fixed}, {config})")
+    assert fixed_patch["production_price_forecast_method"] == "constant"
+    assert fixed_patch["photovoltaic_production_sell_price"] == 0.05
+
+
+def test_dry_run_outcome_reports_each_case_clearly():
+    ok = _run("w.dryRunOutcome(200, {status: 'ok', plan: [{}, {}, {}], warnings: [], errors: []})")
+    assert ok["kind"] == "success"
+    assert "3-step plan" in ok["messages"][0]
+    assert "No existing live plan was replaced" in ok["messages"][0]
+
+    infeasible = _run(
+        "w.dryRunOutcome(200, {status: 'infeasible', plan: [], run_record: {error_message: 'infeasible'}, warnings: [], errors: []})"
+    )
+    assert infeasible["kind"] == "error"
+    assert "no feasible plan" in infeasible["messages"][0]
+    assert "left untouched" in infeasible["messages"][0]
+
+    no_cache = _run(
+        "w.dryRunOutcome(400, {status: 'not-run', plan: null, warnings: ['Dry run: no usable Open-Meteo forecast has been saved, and a dry run calls no forecast service.'], errors: ['The inputs could not be built']})"
+    )
+    assert no_cache["kind"] == "warn"
+    assert "No saved weather forecast" in no_cache["messages"][0]
+    assert "left untouched" in no_cache["messages"][0]
+
+    busy = _run(
+        "w.dryRunOutcome(429, {status: 'not-run', plan: null, warnings: [], errors: ['Another dry run is running']})"
+    )
+    assert busy["kind"] == "warn"
+    assert "Another dry run" in busy["messages"][0]
+
+    ha_down = _run(
+        "w.dryRunOutcome(400, {status: 'not-run', plan: null, warnings: [], errors: ['Unable to obtain configuration from Home Assistant']})"
+    )
+    assert ha_down["kind"] == "error"
+    assert any("cannot reach Home Assistant" in m for m in ha_down["messages"])
 
 
 def test_csv_weather_method_has_an_option():
