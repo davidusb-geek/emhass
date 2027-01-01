@@ -27,16 +27,20 @@ START, END = _utc("2026-06-01 10:00"), _utc("2026-06-01 14:00")
 
 
 @pytest.mark.parametrize(
-    ("now", "at", "reset"),
+    ("plan_start", "at", "resets"),
     [
-        ("2026-06-01 10:00", "00:00", "2026-05-31 22:00"),
-        ("2026-06-01 14:59", "17:00", "2026-05-31 15:00"),
-        ("2026-06-01 15:00", "17:00", "2026-06-01 15:00"),  # at the reset: a new day
-        ("2026-10-25 22:30", "00:00", "2026-10-24 22:00"),  # a day of 25 hours
+        ("2026-06-01 10:00", "00:00", ("2026-05-31 22:00", "2026-06-01 22:00")),
+        ("2026-06-01 14:30", "17:00", ("2026-05-31 15:00", "2026-06-01 15:00")),
+        ("2026-06-01 15:00", "17:00", ("2026-06-01 15:00", "2026-06-02 15:00")),
+        # no whole step left before the reset: the new day
+        ("2026-06-01 14:30", "16:50", ("2026-06-01 14:50", "2026-06-02 14:50")),
+        ("2026-10-25 12:00", "00:00", ("2026-10-24 22:00", "2026-10-25 23:00")),  # 25 hours
+        ("2026-06-01 22:00", "00:00", ("2026-06-01 22:00", "2026-06-02 22:00")),
     ],
 )
-def test_last_reset(now, at, reset):
-    assert load_run_time.last_reset(_utc(now), at, AMSTERDAM) == _utc(reset)
+def test_day_of_plan(plan_start, at, resets):
+    day = load_run_time.day_of_plan(_utc(plan_start), STEP, at, AMSTERDAM)
+    assert day == tuple(_utc(reset) for reset in resets)
 
 
 def _hours(*states, nominal=2000.0, on_off=True):
@@ -71,6 +75,11 @@ def test_time_without_a_reading_does_not_count():
 def test_whole_steps_go_to_the_nearest():
     hours = (0, 0.24, 0.25, 0.99, 1.25)
     assert [load_run_time.whole_steps(h, STEP) for h in hours] == [0, 0, 1, 2, 3]
+
+
+def test_steps_needed_round_up():
+    hours = (0, 0.25, 0.5, 1.1, 3.0000001)
+    assert [load_run_time.steps_needed(h, STEP) for h in hours] == [0, 1, 1, 3, 6]
 
 
 # --- the settings
@@ -179,6 +188,7 @@ def home(monkeypatch, tmp_path):
             "delta_forecast_daily": 1,
             "number_of_deferrable_loads": 2,
             "nominal_power_of_deferrable_loads": [3000.0, 1000.0],
+            "operating_hours_of_each_deferrable_load": [4, 3],
             "treat_deferrable_load_as_semi_cont": [True, True],
         },
         "plant_conf": {},
@@ -198,6 +208,10 @@ def home(monkeypatch, tmp_path):
             if not self.runs:
                 return "skipped"
             return self.runs[0].get("def_current_operating_timesteps")
+
+        def ends(self):
+            """The end_timesteps_of_each_deferrable_load of that run."""
+            return self.runs[0].get("end_timesteps_of_each_deferrable_load")
 
     home = Home()
 
@@ -234,9 +248,33 @@ def test_mpc_gets_the_steps_each_load_has_run_since_its_own_reset(home):
     }
 
 
+def test_the_hours_left_end_before_the_reset_of_each_load(home):
+    home.run()  # at 14:00: resets at 00:00 and 12:00
+    assert home.ends() == [20, 44]
+    home.optim_conf["end_timesteps_of_each_deferrable_load"] = [8, 48]
+    home.run()
+    assert home.ends() == [8, 44]  # an earlier end stays
+
+
+def test_only_what_fits_before_the_reset_is_planned(home, caplog):
+    home.conf["deferrable_load_reset_time"] = ["15:00", "12:00"]
+    home.states["switch.pump"] = "off"
+    assert home.run() == [6, 4]  # 8 steps needed, none run, 2 fit
+    assert home.ends() == [2, 44]
+    assert "load 0 has 8 time steps left, but only 2 fit" in caplog.text
+
+
+def test_the_window_stays_for_a_load_that_is_done_or_starts_after_the_reset(home):
+    home.optim_conf["operating_hours_of_each_deferrable_load"] = [3, 3]
+    home.optim_conf["start_timesteps_of_each_deferrable_load"] = [0, 44]
+    assert home.run() == [6, 4]
+    assert home.ends() == [0, 0]
+
+
 def test_a_load_without_a_sensor_keeps_its_full_hours(home):
     home.conf["sensor_deferrable_loads"] = ["", "sensor.washer", "switch.removed"]
     assert home.run() == [0, 4]
+    assert home.ends() == [0, 44]
     for none in (["", ""], [], None):
         home.conf["sensor_deferrable_loads"] = none
         assert home.run() is None

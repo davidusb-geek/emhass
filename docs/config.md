@@ -119,7 +119,7 @@ These are the parameters needed to properly define the optimization problem.
 	- 5
 	- 8
 - `sensor_deferrable_loads`: Optional list with one entity per deferrable load: a power sensor in W or a switch that shows when the load runs. The scheduled MPC runs (`scheduler_mpc_interval`) read its history and plan only the hours the load has not run yet since its daily reset. An empty entry keeps the full hours in every run. Not used for sequence and thermal loads, the day-ahead run or runs started through the API. See [hours a load has already run](automations.md#hours-a-load-has-already-run).
-- `deferrable_load_reset_time`: List with one local time (`HH:MM`) per deferrable load at which the hours measured by `sensor_deferrable_loads` start again from zero. Empty means midnight. Defaults to `00:00`.
+- `deferrable_load_reset_time`: List with one local time (`HH:MM`) per deferrable load at which the hours measured by `sensor_deferrable_loads` start again from zero. The hours a load has left are planned before this time. Empty means midnight. Defaults to `00:00`.
 - `start_timesteps_of_each_deferrable_load`: A list of integers defining the **earliest time step index** from which each deferrable load is allowed to start consuming power.
 	- **Value type:** Integer (Index of the time step, *not* the hour).
 	- **Default/Disable:** If a value of **0** (or negative) is provided, the constraint is disabled, and the load is allowed to start immediately from the beginning of the optimization window (Index 0).

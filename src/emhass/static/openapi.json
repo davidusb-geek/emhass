@@ -1824,7 +1824,7 @@
               "default": "00:00"
             },
             "title": "Deferrable load daily reset time",
-            "description": "The local time (HH:MM) at which the hours that sensor_deferrable_loads measured start again from zero, for example 17:00 for a boiler that must be ready by then. Empty means midnight. A load that has run its hours is planned again only after this time."
+            "description": "The local time (HH:MM) at which the hours that sensor_deferrable_loads measured start again from zero, for example 17:00 for a boiler that must be ready by then. The hours a load has left are planned before this time. Empty means midnight. A load that has run its hours is planned again only after this time."
           },
           "treat_deferrable_load_as_semi_cont": {
             "type": "array",

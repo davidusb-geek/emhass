@@ -10384,6 +10384,9 @@ class Optimization:
                 min_steps = self._required_steps_for_hours(
                     k, def_total_hours[k], shared_tank_membership
                 )
+            if not is_sequence_load:
+                # Only the steps still to run have to fit (#983)
+                min_steps -= int(self.param_current_operating_timesteps[k].value or 0)
             def_start, def_end, warning = Optimization.validate_def_timewindow(
                 def_start_timestep[k],
                 def_end_timestep[k],

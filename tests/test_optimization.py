@@ -4277,6 +4277,33 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
             "Available timeframe is shorter than the specified number of hours to operate", joined
         )
 
+    def test_rest_of_a_load_runs_before_its_window_ends(self):
+        """Issue #1536: a load that has run part of its hours runs the rest before the end
+        of its window, also when later steps are cheaper, without a warning that its full
+        hours do not fit."""
+        df = self.prepare_forecast_data()
+        df[self.fcst.var_load_cost] = [0.30] * 3 + [0.05] * 45
+        self.optim_conf.update(
+            {
+                "set_use_battery": False,
+                "number_of_deferrable_loads": 1,
+                "nominal_power_of_deferrable_loads": [1000],
+                "start_timesteps_of_each_deferrable_load": [0],
+                "end_timesteps_of_each_deferrable_load": [3],
+                "operating_hours_of_each_deferrable_load": [3],
+                "def_current_operating_timesteps": [4],
+            }
+        )
+        self.opt = self.create_optimization()
+        with self.assertLogs(level="WARNING") as logs:
+            logger.warning("sentinel: capture context armed")
+            res = self.opt.perform_naive_mpc_optim(df, self.p_pv_forecast, self.p_load_forecast, 10)
+        self.assertNotIn("Available timeframe", "\n".join(logs.output))
+        self.assertIn(self.opt.optim_status, VALID_OPTIMAL_STATUSES)
+        p_def = res["P_deferrable0"].to_numpy()
+        self.assertAlmostEqual(p_def[:3].sum(), 2000.0, delta=1.0)
+        self.assertTrue(np.allclose(p_def[3:], 0.0))
+
     def test_window_start_kept_when_end_is_zero_or_negative(self):
         """Issue #1225: an end timestep of 0 or less means "until the end of
         the horizon", so a positive start must still keep the load off before it,

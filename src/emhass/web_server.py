@@ -3148,14 +3148,14 @@ async def _scheduled_mpc_params(params: dict) -> dict | None:
         optim_conf["delta_forecast_daily"],
         pytz.timezone(conf["time_zone"]),
         method_ts_round=conf.get("method_ts_round", "nearest"),
+        now=datetime.now(UTC),
     )
     # A saved grid may be longer than a horizon may be: then the horizon is as long as it may
     runtime = {"prediction_horizon": min(max(2, len(dates)), utils.MAX_TIME_STEPS)}
-    steps_run = await _steps_run_today(params)
-    if steps_run is None:
+    hours_left = await _hours_left_today(params, datetime.fromisoformat(dates[0]))
+    if hours_left is None:
         return None  # logged
-    if any(steps_run):
-        runtime["def_current_operating_timesteps"] = steps_run
+    runtime.update(hours_left)
     if not optim_conf.get("set_use_battery"):
         return runtime
     sensors = conf.get("sensor_battery_state_of_charge")
@@ -3180,9 +3180,10 @@ async def _scheduled_mpc_params(params: dict) -> dict | None:
     return runtime
 
 
-async def _steps_run_today(params: dict) -> list[int] | None:
-    """The whole time steps each deferrable load has run since its daily reset, as its
-    sensor_deferrable_loads entity recorded it: 0 for a load without one. None (logged)
+async def _hours_left_today(params: dict, plan_start: datetime) -> dict | None:
+    """The runtime parameters that plan only the hours each load has left today, before its
+    daily reset: the whole time steps it has run, as its sensor_deferrable_loads entity
+    recorded them, and the end of its window. Empty when no load has a sensor. None (logged)
     when a history cannot be read: the run would plan hours the load has already run."""
     conf, optim_conf = params["retrieve_hass_conf"], params["optim_conf"]
     faults = utils.load_sensor_faults(conf)
@@ -3191,7 +3192,7 @@ async def _steps_run_today(params: dict) -> list[int] | None:
         return None
     topology = optim_conf.get("heat_topology")
     if topology and not topology.get("extend_deferrable_loads"):
-        return []  # its own loads replace the configured ones
+        return {}  # its own loads replace the configured ones
     count = int(optim_conf.get("number_of_deferrable_loads") or 0)
     sensors = conf.get("sensor_deferrable_loads") or []
     resets = conf.get("deferrable_load_reset_time") or []
@@ -3210,15 +3211,19 @@ async def _steps_run_today(params: dict) -> list[int] | None:
         for k, sensor in enumerate(sensors[:count])
         if sensor and not isinstance(powers[k], list) and not is_thermal(k)
     ]
-    steps = [0] * count
     if not measured:
-        return steps
+        return {}
     now, time_zone = datetime.now(UTC), pytz.timezone(conf["time_zone"])
     step = timedelta(minutes=int(conf["optimization_time_step"]))
+    days = {
+        k: load_run_time.day_of_plan(
+            plan_start, step, resets[k] if k < len(resets) and resets[k] else "00:00", time_zone
+        )
+        for k in measured
+    }
 
     async def hours_run(rh: RetrieveHass, k: int) -> float | None:
-        reset = resets[k] if k < len(resets) and resets[k] else "00:00"
-        start = load_run_time.last_reset(now, reset, time_zone)
+        start = days[k][0]
         if now - start < step / 2:
             return 0.0  # less than a step; Home Assistant's clock may not be there yet
         states = await rh.get_states_between(sensors[k], start, now)
@@ -3247,6 +3252,10 @@ async def _steps_run_today(params: dict) -> list[int] | None:
             ", ".join(unread),
         )
         return None
+    steps = [0] * count
+    starts = _per_load(optim_conf, "start_timesteps_of_each_deferrable_load", count)
+    ends = _per_load(optim_conf, "end_timesteps_of_each_deferrable_load", count)
+    needed = _per_load(optim_conf, "operating_hours_of_each_deferrable_load", count)
     for k, ran in zip(measured, hours, strict=True):
         steps[k] = load_run_time.whole_steps(ran, step)
         app.logger.info(
@@ -3256,7 +3265,33 @@ async def _steps_run_today(params: dict) -> list[int] | None:
             ran,
             steps[k],
         )
-    return steps
+        # After the reset the count starts again, so hours planned there would not be today's
+        to_reset = (days[k][1] - plan_start) // step
+        left = load_run_time.steps_needed(needed[k], step) - steps[k]
+        if left <= 0 or 0 < ends[k] <= to_reset or to_reset <= starts[k]:
+            continue  # done, ends earlier already, or may only start after the reset
+        ends[k] = to_reset
+        room = to_reset - max(0, starts[k])
+        if left > room:
+            app.logger.warning(
+                "Scheduled %s: load %d has %d time steps left, but only %d fit before its "
+                "daily reset: only those are planned",
+                scheduler.MPC,
+                k,
+                left,
+                room,
+            )
+            steps[k] += left - room
+    return {
+        "def_current_operating_timesteps": steps,
+        "end_timesteps_of_each_deferrable_load": ends,
+    }
+
+
+def _per_load(optim_conf: dict, key: str, count: int) -> list:
+    """A per-load setting with an entry for each of ``count`` loads: 0 where it has none."""
+    values = list(optim_conf.get(key) or [])[:count]
+    return [value or 0 for value in values] + [0] * (count - len(values))
 
 
 async def _setup_paths() -> tuple[Path, Path, Path, Path, Path, Path]:

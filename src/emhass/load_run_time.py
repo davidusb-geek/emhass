@@ -1,8 +1,9 @@
 """How long the deferrable loads have run since their daily reset (#1536).
 
 The built-in scheduler measures this before an MPC run, from each load's sensor in Home
-Assistant, and passes it on as ``def_current_operating_timesteps``. This module holds only
-the arithmetic; ``RetrieveHass.get_states_between`` reads the history.
+Assistant, and passes it on as ``def_current_operating_timesteps``, with the next reset as
+the end of the load's window. This module holds only the arithmetic;
+``RetrieveHass.get_states_between`` reads the history.
 """
 
 import math
@@ -14,12 +15,20 @@ from emhass.scheduler import local_moment
 ON_SHARE = 0.1
 
 
-def last_reset(now: datetime, at: str, time_zone: tzinfo) -> datetime:
-    """The last local ``at`` (HH:MM) that is not after ``now``, in UTC."""
-    day = now.astimezone(time_zone).date()
-    while (moment := local_moment(day, time.fromisoformat(at), time_zone)) > now:
-        day -= timedelta(days=1)
-    return moment
+def day_of_plan(
+    plan_start: datetime, step: timedelta, at: str, time_zone: tzinfo
+) -> tuple[datetime, datetime]:
+    """The day of a load at the start of a plan, in UTC: from its last reset at the local
+    ``at`` (HH:MM) to the next one. At least one whole ``step`` of the plan is left in it: a
+    reset within the first step has already begun the new day."""
+    at = time.fromisoformat(at)
+    day = plan_start.astimezone(time_zone).date() - timedelta(days=1)
+    reset = local_moment(day, at, time_zone)
+    while (following := local_moment(day := day + timedelta(days=1), at, time_zone)) < (
+        plan_start + step
+    ):
+        reset = following
+    return reset, following
 
 
 def hours_run(
@@ -65,6 +74,11 @@ def _share_on(state: object, nominal_power: float, on_off: bool) -> float | None
 def whole_steps(hours: float, step: timedelta) -> int:
     """``hours`` in optimization time steps, to the nearest whole one (a half goes up)."""
     return math.floor(hours * 3600 / step.total_seconds() + 0.5)
+
+
+def steps_needed(hours: float, step: timedelta) -> int:
+    """The time steps the optimizer plans for ``hours``: part of a step takes a whole one."""
+    return math.ceil(round(hours * 3600 / step.total_seconds(), 3))
 
 
 def parse_states(rows) -> list[tuple[datetime, object]]:
