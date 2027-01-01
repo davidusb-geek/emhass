@@ -518,6 +518,7 @@ button.danger-outline:hover {
 /* Form Controls */
 input[type="text"],
 input[type="number"],
+input[type="time"],
 select,
 textarea,
 .form-select,
@@ -534,6 +535,7 @@ textarea,
 
 input[type="text"]:focus,
 input[type="number"]:focus,
+input[type="time"]:focus,
 select:focus,
 textarea:focus {
   outline: 2px solid var(--accent);

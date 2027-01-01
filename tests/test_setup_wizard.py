@@ -38,6 +38,11 @@ _CONFIG = {
     "surface_tilt": [30],
     "surface_azimuth": [205],
     "modules_per_string": [16],
+    "continual_publish": False,
+    "scheduler_enabled": False,
+    "scheduler_dayahead_time": "05:30",
+    "scheduler_mpc_interval": 0,
+    "sensor_battery_state_of_charge": "sensor.battery_state_of_charge",
 }
 
 
@@ -55,7 +60,15 @@ def _run(expression: str):
 
 def test_no_equipment_asks_only_the_common_steps():
     ids = _run("w.visibleSteps(w.initialAnswers(config), config).map(s => s.id)")
-    assert ids == ["welcome", "installation", "consumption", "prices", "device", "review"]
+    assert ids == [
+        "welcome",
+        "installation",
+        "consumption",
+        "prices",
+        "device",
+        "schedule",
+        "review",
+    ]
 
 
 def test_equipment_adds_its_steps():
@@ -71,6 +84,7 @@ def test_equipment_adds_its_steps():
         "consumption",
         "prices",
         "device",
+        "schedule",
         "review",
     ]
 
@@ -121,7 +135,15 @@ def test_dynamic_contract_asks_for_the_price_sensor_and_sets_the_sensor_method()
     )
     ids = _run(f"w.visibleSteps({answers}, config).map(s => s.id)")
     # the sell price comes from the same sensor, so the prices step is not asked
-    assert ids == ["welcome", "installation", "consumption", "dynamic", "device", "review"]
+    assert ids == [
+        "welcome",
+        "installation",
+        "consumption",
+        "dynamic",
+        "device",
+        "schedule",
+        "review",
+    ]
     patch = _run(f"w.buildConfigPatch({answers}, config)")
     assert patch["load_cost_forecast_method"] == "sensor"
     assert patch["load_cost_forecast_sensor"] == "sensor.nordpool"
@@ -150,6 +172,7 @@ def test_dynamic_contract_with_a_fixed_sell_price_still_asks_for_it():
         "dynamic",
         "prices",
         "device",
+        "schedule",
         "review",
     ]
     patch = _run(f"w.buildConfigPatch({answers}, config)")
@@ -243,7 +266,7 @@ def test_connection_banner_messages():
 
 def test_power_pickers_list_watts_and_kilowatts_and_say_how_the_sign_works():
     fields = _run(
-        "w.STEPS.flatMap(s => s.fields).filter(f => f.entity && !['load_cost_forecast_sensor', 'production_price_forecast_sensor'].includes(f.key)).map(f => [f.entity.unit, !!f.signNote])"
+        "w.STEPS.flatMap(s => s.fields).filter(f => f.entity && !['load_cost_forecast_sensor', 'production_price_forecast_sensor', 'sensor_battery_state_of_charge'].includes(f.key)).map(f => [f.entity.unit, !!f.signNote])"
     )
     assert fields
     assert all(f == ["W,kW", True] for f in fields)
@@ -282,6 +305,186 @@ def test_the_starter_automation_calls_the_two_rest_commands():
     assert 'minutes: "/15"' in dynamic
     # the plan itself is never made more than once a day
     assert dynamic.count("rest_command.emhass_dayahead") == 1
+
+
+def test_the_scheduler_is_off_until_it_is_chosen():
+    patch = _run("w.buildConfigPatch(w.initialAnswers(config), config)")
+    assert patch["scheduler_enabled"] is False
+    assert "scheduler_dayahead_time" not in patch
+    assert "continual_publish" not in patch
+
+
+def test_the_scheduler_also_keeps_the_values_up_to_date():
+    answers = "{...w.initialAnswers(config), scheduler_enabled: true}"
+    patch = _run(f"w.buildConfigPatch({answers}, config)")
+    assert patch["scheduler_enabled"] is True
+    assert patch["scheduler_dayahead_time"] == "05:30"
+    assert patch["continual_publish"] is True
+    # only asked with a battery, so the wizard leaves it alone here
+    assert "scheduler_mpc_interval" not in patch
+    rows = _run(f"w.changedRows(config, w.buildConfigPatch({answers}, config))")
+    assert {
+        "label": "Keep the values in Home Assistant up to date between plans",
+        "before": "No",
+        "after": "Yes",
+    } in rows
+
+
+def test_the_suggested_plan_time_waits_for_dynamic_prices():
+    def suggested(dynamic, **config):
+        answers = json.dumps({"dynamic_contract": dynamic})
+        return _run(f"w.suggestedPlanTime({answers}, {{...config, ...{json.dumps(config)}}})")
+
+    assert suggested(False) == "05:30"
+    assert suggested(True) == "13:30"
+    # a time that was chosen before stays
+    assert suggested(True, scheduler_dayahead_time="14:15") == "14:15"
+    assert suggested(True, scheduler_enabled=True) == "05:30"
+
+
+def test_the_scheduler_needs_a_time_unless_mpc_runs_are_scheduled():
+    def problems(interval):
+        return _run(
+            "w.validateStep(w.STEPS.find(s => s.id === 'schedule'), "
+            f"{{...w.initialAnswers({{...config, scheduler_mpc_interval: {interval}}}), "
+            f"scheduler_enabled: true, mpc_on: {str(interval > 0).lower()}, scheduler_dayahead_time: ''}})"
+        )
+
+    assert len(problems(0)) == 1
+    assert problems(30) == []
+
+
+def test_the_last_page_says_when_the_scheduler_runs():
+    text = " ".join(_run("w.scheduleSummary({...config, scheduler_dayahead_time: '13:30'})"))
+    assert "Every day at 13:30" in text
+    assert "minutes" not in text
+    both = " ".join(_run("w.scheduleSummary({...config, scheduler_mpc_interval: 30})"))
+    assert "every 30 minutes" in both
+
+
+def _mpc_patch(answers, config=None):
+    """The patch with a battery and the scheduler on, and these answers and settings."""
+    settings = f"{{...config, ...{json.dumps(config or {})}}}"
+    given = {"set_use_battery": True, "scheduler_enabled": True, **answers}
+    return _run(
+        f"w.buildConfigPatch({{...w.initialAnswers({settings}), ...{json.dumps(given)}}}, {settings})"
+    )
+
+
+def test_updates_during_the_day_are_asked_with_a_battery_only():
+    def keys(battery):
+        return _run(
+            "w.visibleFields(w.STEPS.find(s => s.id === 'schedule'), {...w.initialAnswers(config), "
+            f"scheduler_enabled: true, mpc_on: true, set_use_battery: {battery}}}).map(f => f.key)"
+        )
+
+    asked = {"mpc_on", "scheduler_mpc_interval", "sensor_battery_state_of_charge"}
+    assert asked <= set(keys("true"))
+    assert not asked & set(keys("false"))
+
+
+def test_updates_during_the_day_save_the_interval_and_the_battery_sensor():
+    patch = _mpc_patch({"mpc_on": True, "sensor_battery_state_of_charge": "sensor.my_soc"})
+    assert patch["scheduler_mpc_interval"] == 30
+    assert patch["sensor_battery_state_of_charge"] == "sensor.my_soc"
+    assert "mpc_on" not in patch
+    as_list = _mpc_patch(
+        {"mpc_on": True, "sensor_battery_state_of_charge": "sensor.my_soc"},
+        {"sensor_battery_state_of_charge": ["sensor.old"]},
+    )
+    assert as_list["sensor_battery_state_of_charge"] == ["sensor.my_soc"]
+
+
+def test_turning_the_updates_off_clears_the_interval():
+    assert (
+        _mpc_patch({"mpc_on": False}, {"scheduler_mpc_interval": 15})["scheduler_mpc_interval"] == 0
+    )
+    assert "scheduler_mpc_interval" not in _mpc_patch({"mpc_on": False})
+
+
+def test_scheduled_updates_can_be_turned_off_without_a_battery():
+    settings = {"scheduler_mpc_interval": 30}
+    patch = _mpc_patch({"mpc_on": False, "set_use_battery": False}, settings)
+    assert patch["scheduler_mpc_interval"] == 0
+    kept = _mpc_patch({"mpc_on": True, "set_use_battery": False}, settings)
+    assert kept["scheduler_mpc_interval"] == 30
+    assert "sensor_battery_state_of_charge" not in kept
+
+
+def test_the_sensors_of_several_batteries_are_left_alone():
+    patch = _mpc_patch(
+        {"mpc_on": True},
+        {"number_of_batteries": 2, "sensor_battery_state_of_charge": ["sensor.a", "sensor.b"]},
+    )
+    assert patch["scheduler_mpc_interval"] == 30
+    assert "sensor_battery_state_of_charge" not in patch
+
+
+def test_updates_are_suggested_only_without_devices_to_schedule():
+    def suggested(starter, **config):
+        return _run(
+            f"w.suggestedMpc({{starter_load: {starter}, starter_power: 2000, starter_hours: 2}}, {{...config, ...{json.dumps(config)}}})"
+        )
+
+    assert suggested("false", number_of_deferrable_loads=0) is True
+    assert suggested("true", number_of_deferrable_loads=0) is False
+    assert suggested("false") is False
+    # a choice already in the settings stays
+    assert suggested("false", scheduler_mpc_interval=15) is True
+    assert suggested("false", number_of_deferrable_loads=0, scheduler_enabled=True) is False
+
+
+def test_updates_with_a_device_to_schedule_come_with_a_warning():
+    def warning(**config):
+        return _run(
+            "w.mpcWarning({scheduler_enabled: true, set_use_battery: true}, "
+            f"{{...config, ...{json.dumps(config)}}})"
+        )
+
+    assert "3000 W for 4 h" in " ".join(warning()["lines"])
+    assert warning(number_of_deferrable_loads=0) is None
+
+
+def test_the_example_device_can_be_taken_out_of_the_plan():
+    answers = "{...w.initialAnswers(config), no_devices: true}"
+    patch = _run(f"w.buildConfigPatch({answers}, config)")
+    assert patch["number_of_deferrable_loads"] == 0
+    # the other device settings stay, for when a device is added later
+    assert "nominal_power_of_deferrable_loads" not in patch
+    rows = _run(f"w.changedRows(config, w.buildConfigPatch({answers}, config))")
+    assert {
+        "label": "Device to schedule",
+        "before": "device 0 (3000 W for 4 h)",
+        "after": "none",
+    } in rows
+    # updates during the day are then suggested, without the warning
+    assert _run(f"w.suggestedMpc({answers}, config)") is True
+    ready = answers[:-1] + ", scheduler_enabled: true, set_use_battery: true}"
+    assert _run(f"w.mpcWarning({ready}, config)") is None
+
+
+def test_no_devices_also_removes_the_groups_that_name_them():
+    config = "{...config, deferrable_load_groups: [{names: ['deferrable0'], max_power: 3000}]}"
+    patch = f"w.buildConfigPatch({{...w.initialAnswers({config}), no_devices: true}}, {config})"
+    assert _run(patch)["deferrable_load_groups"] == []
+    row = {"label": "Groups of devices with a shared limit", "before": "1", "after": "none"}
+    assert row in _run(f"w.changedRows({config}, {patch})")
+    assert "deferrable_load_groups" not in _run(
+        f"w.buildConfigPatch(w.initialAnswers({config}), {config})"
+    )
+
+
+def test_no_devices_is_asked_only_when_there_are_devices():
+    def keys(extra="", config="config"):
+        return _run(
+            "w.visibleFields(w.STEPS.find(s => s.id === 'device'), "
+            f"{{...w.initialAnswers({config}){extra}}}).map(f => f.key)"
+        )
+
+    assert keys() == ["starter_load", "no_devices"]
+    assert "no_devices" not in keys(config="{...config, number_of_deferrable_loads: 0}")
+    assert "no_devices" not in keys(", starter_load: true")
+    assert keys(", no_devices: true") == ["no_devices"]
 
 
 def test_prices_may_be_negative():
@@ -436,9 +639,7 @@ def test_same_price_sensor_with_different_attributes_is_preserved():
         f"w.changedKeys({json.dumps(same_patch)}, {config}, {fresh_config})"
     )
     # changing import attributes elsewhere after opening triggers a save clash
-    fresh_config = (
-        f"{{...{config}, load_cost_forecast_sensor_attributes: ['other_today']}}"
-    )
+    fresh_config = f"{{...{config}, load_cost_forecast_sensor_attributes: ['other_today']}}"
     assert "load_cost_forecast_sensor_attributes" in _run(
         f"w.changedKeys({json.dumps(same_patch)}, {config}, {fresh_config})"
     )

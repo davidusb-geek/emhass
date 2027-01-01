@@ -63,6 +63,7 @@ from emhass.coordinator.site import (
     site_problem,
     site_token_secret_usable,
 )
+from emhass.scheduler import schedule_faults
 
 if TYPE_CHECKING:
     from emhass.machine_learning_forecaster import MLForecaster
@@ -11490,6 +11491,7 @@ def config_value_faults(
             faults.append(str(exc))
     # The settings that size a run, held to the bounds a request is held to
     faults += bounded_value_faults(config, defaults, unchanged=current)
+    faults += schedule_faults(config)
     grid_fault = _grid_fault(config, defaults or {}, current)
     if grid_fault is not None:
         faults.append(grid_fault)

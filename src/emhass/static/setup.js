@@ -8,6 +8,11 @@ const REQUEST_TIMEOUT_MS = 15000;
 // An optimization answers when it is done, which can take minutes on a small computer
 const OPTIMIZATION_TIMEOUT_MS = 300000;
 
+// When the daily plan is made: early in the morning, or after tomorrow's dynamic prices arrive
+const DEFAULT_PLAN_TIME = "05:30";
+const DYNAMIC_PLAN_TIME = "13:30";
+const DEFAULT_MPC_MINUTES = 30;
+
 const WEATHER_OPTIONS = [
   { value: "open-meteo", label: "Open-Meteo (free, no account needed)" },
   { value: "solcast", label: "Solcast (needs an API key in the secrets)" },
@@ -15,7 +20,7 @@ const WEATHER_OPTIONS = [
   { value: "csv", label: "CSV file (your own forecast file)" },
 ];
 
-// A field is { key, label, help, type: bool | number | text | select, unit, min, max, step, scale,
+// A field is { key, label, help, type: bool | number | text | time | select, unit, min, max, step, scale,
 // visible, uiOnly }. scale: the page shows value * scale (battery limits are fractions in the
 // config, % here). visible(answers): hide the field. uiOnly: an answer that steers the wizard
 // and is not a configuration key, so it is never saved.
@@ -222,8 +227,10 @@ const STEPS = [
       "EMHASS can pick the cheapest or sunniest moments to run a device, for example a dishwasher, a heat pump or an EV charger. " +
       "Add one now and your first optimization gives you a real schedule.",
     fields: [
-      { key: "starter_load", label: "Add a device for EMHASS to schedule", type: "bool", uiOnly: true, rerender: true,
+      { key: "starter_load", label: "Add a device for EMHASS to schedule", type: "bool", uiOnly: true, rerender: true, visible: (a) => a.no_devices !== true,
         tip: "Leave this off to keep the devices already in your settings (they are listed below). You can add or change devices later on the configuration page." },
+      { key: "no_devices", label: "I have no devices for EMHASS to schedule", type: "bool", uiOnly: true, rerender: true, visible: (a) => a.has_devices === true && !starterOn(a),
+        tip: "A new installation has an example device in its settings, and EMHASS counts its power in every plan. Tick this to plan without any devices. You can add one later." },
       { key: "starter_name", label: "Name of the device", type: "text", uiOnly: true, optional: true, visible: starterOn,
         tip: "Only used in this wizard, to remind you which device you mean. EMHASS numbers its devices instead." },
       { key: "starter_power", label: "Power of the device", type: "number", uiOnly: true, unit: "W", min: 1, max: 100000, step: 1, visible: starterOn,
@@ -239,10 +246,38 @@ const STEPS = [
       summary: "How does the device switch on and off? (needs one automation)",
       info: [
         "EMHASS only makes the plan. It does not switch anything itself. After the plan is published, Home Assistant has a sensor called sensor.p_deferrable0 with the power EMHASS wants right now: 0 when the device must be off, above 0 when it must run.",
-        "To act on it, create one automation in Home Assistant that turns your device on or off when that sensor changes. Replace switch.my_device with the switch or plug of your device. This needs the emhass_dayahead and emhass_publish commands from the last step, because the sensor only exists after the first publish.",
+        "To act on it, create one automation in Home Assistant that turns your device on or off when that sensor changes. Replace switch.my_device with the switch or plug of your device. The sensor only exists after the first plan is published; the next steps show how that happens.",
       ],
       example:
         'alias: "EMHASS: switch the scheduled device"\ntrigger:\n  - platform: state\n    entity_id: sensor.p_deferrable0\naction:\n  - service: >\n      {{ \'homeassistant.turn_on\' if states(\'sensor.p_deferrable0\') | float(0) > 0.1\n         else \'homeassistant.turn_off\' }}\n    target:\n      entity_id: switch.my_device\nmode: single\n',
+    },
+  },
+  {
+    id: "schedule",
+    title: "Run by itself",
+    intro:
+      "EMHASS can make a new plan every day and share it with Home Assistant, without any commands or automations for that in Home Assistant.",
+    fields: [
+      { key: "scheduler_enabled", label: "Let EMHASS make and share a plan every day", type: "bool", rerender: true,
+        tip: "EMHASS then starts by itself at the time you choose, and keeps the values in Home Assistant up to date in between. Leave it off if you want Home Assistant to start EMHASS: the last page then shows the commands and the automation for that." },
+      { key: "scheduler_dayahead_time", label: "Time to make the plan", type: "time", visible: schedulerOn,
+        help: "With dynamic prices, choose a time after tomorrow's prices have arrived, often around 13:00.",
+        tip: "The local time at which EMHASS makes the plan, once a day. A plan is not made up for if EMHASS was not running at that time." },
+      { key: "mpc_on", label: "Also update the plan during the day (MPC)", type: "bool", uiOnly: true, rerender: true, visible: mpcAsked,
+        tip: "The daily plan assumes your battery starts at its target level. With this on, EMHASS also makes a fresh plan several times a day, from the real battery level and the latest forecasts. This is called MPC (model predictive control)." },
+      { key: "scheduler_mpc_interval", label: "Update the plan every", type: "number", integer: true, unit: "minutes", min: 1, max: 1440, step: 1, visible: mpcOn,
+        tip: "30 means at every full and half hour. Every update takes some computing time, so use a longer interval on a small computer." },
+      { key: "sensor_battery_state_of_charge", label: "Battery level sensor", type: "text", list: true, visible: (a) => mpcOn(a) && a.set_use_battery === true, entity: { domain: "sensor", unit: "%" },
+        help: "The sensor with the current level of your battery in percent. Only sensors that measure in % are listed.",
+        tip: "EMHASS starts every update from this level. If it cannot read the sensor, it skips that update and keeps the plan it has." },
+    ],
+    details: {
+      visible: schedulerOn,
+      summary: "Do you already have automations that start EMHASS?",
+      info: [
+        "Turn off the automations that start an optimization or publish-data once this is on. Otherwise both make plans, and they can replace each other's.",
+        "Keep the automations that switch your devices or battery: EMHASS only makes the plan.",
+      ],
     },
   },
   { id: "review", title: "Review and save", fields: [] },
@@ -292,6 +327,49 @@ function starterOn(answers) {
   return answers.starter_load === true;
 }
 
+function schedulerOn(answers) {
+  return answers.scheduler_enabled === true;
+}
+
+// The wizard offers updates during the day with a battery, as without one they add little, and
+// while the settings have them on, so they can be turned off.
+function mpcAsked(answers) {
+  return schedulerOn(answers) && (answers.set_use_battery === true || answers.mpc_scheduled === true);
+}
+
+function mpcOn(answers) {
+  return mpcAsked(answers) && answers.mpc_on === true;
+}
+
+// Whether to suggest updates during the day: a choice already in the settings stays. With devices
+// to schedule it is not suggested, as every update plans their full hours again.
+function suggestedMpc(answers, config) {
+  if (Number(config.scheduler_mpc_interval) > 0) return true;
+  if (config.scheduler_enabled === true) return false;
+  return plannedDevices({ ...config, ...devicePatch(answers, config) }).length === 0;
+}
+
+// The warning about updates during the day for devices EMHASS schedules, or null without devices.
+function mpcWarning(answers, config) {
+  const devices = plannedDevices({ ...config, ...devicePatch(answers, config) });
+  if (!mpcAsked(answers) || !devices.length) return null;
+  return {
+    title: "Be careful with updates during the day: your plan has a device to schedule",
+    lines: [
+      `Your settings plan ${devices.join(" and ")}. EMHASS does not know how long a device has already run today, so every update plans its full hours again. The device can then run much longer than you want.`,
+      "Leave the updates off if EMHASS switches this device. If you have no such device, go back to the step about devices and tick \"I have no devices for EMHASS to schedule\".",
+    ],
+  };
+}
+
+// The time to suggest for the daily plan. A time the user set stays; the default moves to after
+// tomorrow's prices have arrived with a dynamic contract.
+function suggestedPlanTime(answers, config) {
+  const stored = config.scheduler_dayahead_time ?? DEFAULT_PLAN_TIME;
+  if (config.scheduler_enabled === true || stored !== DEFAULT_PLAN_TIME) return stored;
+  return answers.dynamic_contract === true ? DYNAMIC_PLAN_TIME : DEFAULT_PLAN_TIME;
+}
+
 function usesPeakOffpeakPrices(answers, config) {
   if (answers.dynamic_contract === true) return false;
   return !config || ["hp_hc_periods", "sensor"].includes(config.load_cost_forecast_method);
@@ -303,7 +381,7 @@ function visibleFields(step, answers, config) {
 
 // The fields of a step that hold a value per battery, which the wizard leaves alone.
 function keptFields(step, answers) {
-  return step.fields.filter((field) => (answers.kept || []).includes(field.key));
+  return step.fields.filter((field) => (answers.kept || []).includes(field.key) && (!field.visible || field.visible(answers)));
 }
 
 function fieldByKey(key) {
@@ -473,10 +551,13 @@ function initialAnswers(config) {
   }
   // The starter device starts from the first device in the settings
   const first = (key, fallback) => (Array.isArray(config[key]) && Number.isFinite(config[key][0]) ? config[key][0] : fallback);
+  answers.has_devices = plannedDevices(config).length > 0;
   answers.starter_name = "";
   answers.starter_power = first("nominal_power_of_deferrable_loads", 3000) || 3000;
   answers.starter_hours = first("operating_hours_of_each_deferrable_load", 2) || 2;
   answers.time_step_minutes = Number(config.optimization_time_step) || 30;
+  answers.mpc_scheduled = Number(config.scheduler_mpc_interval) > 0;
+  answers.scheduler_mpc_interval = Number(config.scheduler_mpc_interval) || DEFAULT_MPC_MINUTES;
   // Open-Meteo works without an account: suggest it while the settings hold no known method
   if (!WEATHER_OPTIONS.some((option) => option.value === answers.weather_forecast_method)) {
     answers.weather_forecast_method = "open-meteo";
@@ -492,7 +573,9 @@ function initialAnswers(config) {
   // A number the settings hold per battery (a list) is kept as it is: the wizard asks for one value
   // (several roofs keep the three panel settings together, as their lists must stay the same length)
   const severalRoofs = ROOF_KEYS.some((key) => Array.isArray(config[key]) && config[key].length > 1);
+  const severalBatteries = Number(config.number_of_batteries) > 1;
   answers.kept = ALL_FIELDS.filter((field) => {
+    if (field.key === "sensor_battery_state_of_charge") return severalBatteries || (Array.isArray(config[field.key]) && config[field.key].length > 1);
     if (field.type !== "number" || field.uiOnly || !Array.isArray(config[field.key])) return false;
     return !field.list || severalRoofs;
   }).map((field) => field.key);
@@ -526,6 +609,10 @@ function validateStep(step, answers, config) {
       problems.push(`${field.label}: this cannot be empty.`);
     }
   }
+  // Without a time there is no daily plan; that is fine only when MPC runs are scheduled
+  if (step.id === "schedule" && schedulerOn(answers) && !answers.scheduler_dayahead_time && !mpcOn(answers)) {
+    problems.push("Time to make the plan: enter a time, for example 05:30.");
+  }
   if (step.id === "battery" && problems.length === 0) {
     if (answers.battery_minimum_state_of_charge >= answers.battery_maximum_state_of_charge) {
       problems.push("The lowest battery level must be below the highest one.");
@@ -546,12 +633,16 @@ function buildConfigPatch(answers, config) {
         if (field.list && Array.isArray(config[field.key])) value = [value];
       } else if (field.type === "text") {
         value = String(value).trim();
+        if (field.list && Array.isArray(config[field.key])) value = [value];
       }
       patch[field.key] = value;
     }
   }
   Object.assign(patch, priceMethodPatch(answers, config));
-  if (answers.starter_load === true) Object.assign(patch, starterPatch(answers, config));
+  Object.assign(patch, devicePatch(answers, config));
+  // Keeps the published values up to date between two plans, as nothing else publishes them
+  if (schedulerOn(answers)) patch.continual_publish = true;
+  if (mpcAsked(answers) && !mpcOn(answers) && Number(config.scheduler_mpc_interval) > 0) patch.scheduler_mpc_interval = 0;
   return patch;
 }
 
@@ -615,12 +706,24 @@ function changedKeys(patch, opened, fresh) {
   return keys.filter((key) => JSON.stringify(fresh[key]) !== JSON.stringify(opened[key]));
 }
 
-const PRICE_METHOD_LABELS = {
+// Settings the wizard writes without asking for them.
+const DERIVED_LABELS = {
+  deferrable_load_groups: "Groups of devices with a shared limit",
+  continual_publish: "Keep the values in Home Assistant up to date between plans",
   load_cost_forecast_method: "Electricity price source",
   production_price_forecast_method: "Source of the price for energy you send back",
   production_price_forecast_sensor: "Sensor for the price for energy you send back",
   production_price_forecast_sensor_attributes: "Attributes for the price for energy you send back",
 };
+
+// The device settings to change: the starter device, no devices at all, or nothing.
+function devicePatch(answers, config) {
+  if (starterOn(answers)) return starterPatch(answers, config);
+  if (answers.no_devices !== true) return {};
+  // A group of devices names its members, so without devices it would be refused on save
+  const groups = config.deferrable_load_groups;
+  return { number_of_deferrable_loads: 0, ...(Array.isArray(groups) && groups.length ? { deferrable_load_groups: [] } : {}) };
+}
 
 // The first device of the per-device lists in the settings; the other devices stay as they are
 // (EMHASS pads or trims the lists to number_of_deferrable_loads).
@@ -649,8 +752,8 @@ function starterSummary(config) {
   return power > 0 && hours > 0 ? `${power} W for ${hours} h` : "none";
 }
 
-// The devices the settings already plan, for the device step when the user adds none.
-function deviceNote(config) {
+// The devices the settings plan, in words.
+function plannedDevices(config) {
   const count = Number(config.number_of_deferrable_loads);
   const power = config.nominal_power_of_deferrable_loads || [];
   const hours = config.operating_hours_of_each_deferrable_load || [];
@@ -660,8 +763,16 @@ function deviceNote(config) {
     if (Array.isArray(power[i])) devices.push(`device ${i} (a power profile)`);
     else if (power[i] > 0 && hours[i] > 0) devices.push(`device ${i} (${power[i]} W for ${hours[i]} h)`);
   }
+  return devices;
+}
+
+const NO_DEVICES_NOTE = "EMHASS then plans without any devices. The devices in your settings are left out of the plan.";
+
+// The devices the settings already plan, for the device step when the user adds none.
+function deviceNote(config) {
+  const devices = plannedDevices(config);
   return devices.length
-    ? `Your settings already plan ${devices.join(" and ")}. Leaving this off keeps them.`
+    ? `Your settings already plan ${devices.join(" and ")}. Leave both boxes empty to keep this.`
     : "Your settings plan no devices at the moment, so the first optimization only plans the battery and the solar power.";
 }
 
@@ -669,7 +780,8 @@ function deviceNote(config) {
 function changedRows(config, patch) {
   const rows = [];
   if (STARTER_KEYS.some((key) => key in patch)) {
-    const before = starterSummary(config);
+    const none = patch.number_of_deferrable_loads === 0;
+    const before = none ? plannedDevices(config).join(", ") || "none" : starterSummary(config);
     const after = starterSummary({ ...config, ...patch });
     if (before !== after) rows.push({ label: "Device to schedule", before, after });
   }
@@ -677,13 +789,30 @@ function changedRows(config, patch) {
     .filter((key) => !STARTER_KEYS.includes(key))
     .filter((key) => JSON.stringify(config[key]) !== JSON.stringify(patch[key]))
     .map((key) => {
-      const field = fieldByKey(key) || { label: PRICE_METHOD_LABELS[key], type: "text" };
+      const field = fieldByKey(key) || { label: DERIVED_LABELS[key], type: typeof patch[key] === "boolean" ? "bool" : "text" };
       const unit = field.unit && field.type === "number" ? ` ${field.unit}` : "";
       const yesNo = (value) => (value ? "Yes" : "No");
-      const shown = (value) => (field.type === "bool" ? yesNo(value) : `${toAnswer(field, value)}${unit}`);
+      const shown = (value) => (key === "deferrable_load_groups" ? String((value || []).length || "none") : field.type === "bool" ? yesNo(value) : `${toAnswer(field, value)}${unit}`);
       return { label: field.label, before: shown(config[key]), after: shown(patch[key]) };
     });
   return [...others, ...rows];
+}
+
+// What the built-in scheduler does with these settings, for the last page.
+function scheduleSummary(config) {
+  const lines = [];
+  if (config.scheduler_dayahead_time) {
+    lines.push(`Every day at ${config.scheduler_dayahead_time} it makes a new plan and shares it with Home Assistant.`);
+  }
+  if (Number(config.scheduler_mpc_interval) > 0) {
+    const start = config.set_use_battery === true ? ", starting from the real level of your battery" : "";
+    lines.push(`It also updates the plan every ${config.scheduler_mpc_interval} minutes${start}.`);
+  }
+  lines.push(
+    "In between, it keeps the values in Home Assistant up to date. After a restart of EMHASS that starts again with the next plan, or when you run an optimization yourself.",
+    "You do not have to add anything to configuration.yaml for this. If you already have automations that start an optimization or publish-data, turn those off."
+  );
+  return lines;
 }
 
 // Where Home Assistant can reach EMHASS: the address this page was opened on, except for
@@ -715,7 +844,7 @@ function automationYaml(dynamic) {
     'alias: "EMHASS: plan and publish"',
     "trigger:",
     "  - platform: time",
-    `    at: "${dynamic ? "13:30:00" : "05:30:00"}"`,
+    `    at: "${dynamic ? DYNAMIC_PLAN_TIME : DEFAULT_PLAN_TIME}:00"`,
     "    id: plan",
     "  - platform: time_pattern",
     `    minutes: "/${dynamic ? 15 : 5}"`,
@@ -837,7 +966,7 @@ if (typeof document !== "undefined") {
   }
 
   const OTHER_ENTITY = "__other__";
-  const PLACEHOLDER_SENSORS = new Set(["sensor.power_photovoltaics", "sensor.power_load_no_var_loads"]);
+  const PLACEHOLDER_SENSORS = new Set(["sensor.power_photovoltaics", "sensor.power_load_no_var_loads", "sensor.battery_state_of_charge"]);
   const LOAD_NEGATIVE_WARNING =
     "Your settings have load_negative switched on, which means EMHASS expects this sensor to show consumption as a negative number. " +
     "A sensor that follows the advice above is positive, so switch load_negative off on the configuration page (Advanced settings) when you pick one.";
@@ -977,6 +1106,7 @@ if (typeof document !== "undefined") {
       input = el("input", { type: "checkbox", id });
       input.checked = value === true;
       input.addEventListener("change", (event) => {
+        state.typed.add(field.key);
         state.answers[field.key] = event.target.checked;
         if (field.rerender) render();
       });
@@ -993,6 +1123,13 @@ if (typeof document !== "undefined") {
       if (field.max !== undefined) input.max = String(field.max);
       input.value = value ?? "";
       input.addEventListener("input", onChange((t) => (t.value === "" ? Number.NaN : Number(t.value))));
+    } else if (field.type === "time") {
+      input = el("input", { type: "time", id });
+      input.value = value ?? "";
+      input.addEventListener("input", (event) => {
+        state.typed.add(field.key);
+        state.answers[field.key] = event.target.value;
+      });
     } else if (field.entity) {
       input = entityPicker(field, id, helpId);
     } else {
@@ -1045,6 +1182,11 @@ if (typeof document !== "undefined") {
     document.getElementById("wizard-progress").textContent = `Step ${state.index + 1} of ${steps.length}`;
     document.getElementById("wizard-bar").style.width = `${((state.index + 1) / steps.length) * 100}%`;
 
+    if (step.id === "schedule" && !state.typed.has("scheduler_dayahead_time")) {
+      state.answers.scheduler_dayahead_time = suggestedPlanTime(state.answers, state.opened);
+    }
+    if (step.id === "schedule" && !state.typed.has("mpc_on")) state.answers.mpc_on = suggestedMpc(state.answers, state.opened);
+
     const content = [el("h2", { text: step.title })];
     if (step.intro) content.push(el("p", { class: "wizard-intro", text: step.intro }));
     if (step.id === "welcome") content.push(statusBanner());
@@ -1074,12 +1216,21 @@ if (typeof document !== "undefined") {
         ])
       );
     }
+    const warning = step.id === "schedule" ? mpcWarning(state.answers, state.opened) : null;
+    if (warning) {
+      content.push(el("div", { class: "wizard-callout", role: "note" }, [el("strong", { text: warning.title }), ...warning.lines.map((line) => el("p", { text: line }))]));
+    }
     const kept = keptFields(step, state.answers);
     if (kept.length) {
       content.push(el("p", { class: "wizard-help", text: `Kept as in your settings (they hold a value per battery or per roof): ${kept.map((field) => field.label).join(", ")}. Change them on the configuration page.` }));
     }
-    if (step.id === "device" && !starterOn(state.answers)) content.push(el("p", { text: deviceNote(state.config) }));
-    const extra = (step.info || []).map((paragraph) => el("p", { text: paragraph }));
+    if (step.id === "device" && !starterOn(state.answers)) {
+      const noDevices = state.answers.no_devices === true;
+      content.push(el("p", { text: noDevices ? NO_DEVICES_NOTE : deviceNote(state.config) }));
+    }
+    // Without devices the advice about their power has nothing to say
+    const info = step.id === "device" && state.answers.no_devices === true ? [] : step.info || [];
+    const extra = info.map((paragraph) => el("p", { text: paragraph }));
     if (step.example) extra.push(copyBlock(step.example, "Example"));
     // collapse: the extra explanation stays folded until the user asks for it
     if (step.collapse && extra.length) {
@@ -1105,6 +1256,42 @@ if (typeof document !== "undefined") {
     setNavDisabled();
     showAlert([], "error");
     document.getElementById("wizard-step").querySelector("input, select")?.focus();
+  }
+
+  // The last page when EMHASS starts by itself: nothing to add to Home Assistant for that.
+  function scheduledHelp() {
+    return [
+      el("h3", { text: "EMHASS now runs by itself" }),
+      ...scheduleSummary(state.config).map((text) => el("p", { text })),
+      el("p", {}, [el("a", { href: "https://emhass.readthedocs.io/en/latest/automations.html#built-in-scheduler", target: "_blank", rel: "noopener noreferrer", text: "Read more about the built-in scheduler" })]),
+    ];
+  }
+
+  // The last page when Home Assistant starts EMHASS: the commands and the automation for it.
+  function homeAssistantHelp() {
+    return [
+      el("h3", { text: "Last step: let Home Assistant start EMHASS" }),
+      el("p", { text: "EMHASS only plans when something asks it to. Home Assistant does that with two small commands. Paste them at the end of your configuration.yaml:" }),
+      copyBlock(restCommandYaml(emhassBaseUrl(window.location)), "Rest commands for configuration.yaml"),
+      el("p", { text: "They use a secret, so add this line to your secrets.yaml and replace the text after Bearer with your EMHASS API token:" }),
+      copyBlock(SECRETS_YAML, "Line for secrets.yaml"),
+      el("p", {}, [
+        document.createTextNode("Not sure where your token is? "),
+        el("a", { href: "https://emhass.readthedocs.io/en/latest/api_authentication.html", target: "_blank", rel: "noopener noreferrer", text: "Read where to find it" }),
+        document.createTextNode("."),
+      ]),
+      el("p", { text: "Then restart Home Assistant. If Home Assistant reaches EMHASS at another address, change the address in the url lines first." }),
+      el("h3", { text: "Make it run by itself" }),
+      el("p", {
+        text: `Add this automation in Home Assistant (Settings > Automations > Create > Edit in YAML). ${
+          state.answers.dynamic_contract === true
+            ? "Prices for tomorrow arrive around 13:00, so this automation makes the plan at 13:30 and shares it with Home Assistant every 15 minutes."
+            : "It makes a new plan every morning at 05:30 and shares it with Home Assistant every 5 minutes. EMHASS plans once a day on purpose: a device then runs for exactly the hours you entered."
+        }`,
+      }),
+      copyBlock(automationYaml(state.answers.dynamic_contract === true), "Automation for Home Assistant"),
+      el("p", {}, [el("a", { href: "https://emhass.readthedocs.io/en/latest/automations.html", target: "_blank", rel: "noopener noreferrer", text: "See example automations" })]),
+    ];
   }
 
   async function save() {
@@ -1155,29 +1342,9 @@ if (typeof document !== "undefined") {
     document.getElementById("wizard-step").replaceChildren(
       el("h2", { text: "All set" }),
       el("p", { text: "Your settings are saved." }),
-      el("h3", { text: "Last step: let Home Assistant start EMHASS" }),
-      el("p", { text: "EMHASS only plans when something asks it to. Home Assistant does that with two small commands. Paste them at the end of your configuration.yaml:" }),
-      copyBlock(restCommandYaml(emhassBaseUrl(window.location)), "Rest commands for configuration.yaml"),
-      el("p", { text: "They use a secret, so add this line to your secrets.yaml and replace the text after Bearer with your EMHASS API token:" }),
-      copyBlock(SECRETS_YAML, "Line for secrets.yaml"),
-      el("p", {}, [
-        document.createTextNode("Not sure where your token is? "),
-        el("a", { href: "https://emhass.readthedocs.io/en/latest/api_authentication.html", target: "_blank", rel: "noopener noreferrer", text: "Read where to find it" }),
-        document.createTextNode("."),
-      ]),
-      el("p", { text: "Then restart Home Assistant. If Home Assistant reaches EMHASS at another address, change the address in the url lines first." }),
-      el("h3", { text: "Make it run by itself" }),
-      el("p", {
-        text: `Add this automation in Home Assistant (Settings > Automations > Create > Edit in YAML). ${
-          state.answers.dynamic_contract === true
-            ? "Prices for tomorrow arrive around 13:00, so this automation makes the plan at 13:30 and shares it with Home Assistant every 15 minutes."
-            : "It makes a new plan every morning at 05:30 and shares it with Home Assistant every 5 minutes. EMHASS plans once a day on purpose: a device then runs for exactly the hours you entered."
-        }`,
-      }),
-      copyBlock(automationYaml(state.answers.dynamic_contract === true), "Automation for Home Assistant"),
-      el("p", {}, [el("a", { href: "https://emhass.readthedocs.io/en/latest/automations.html", target: "_blank", rel: "noopener noreferrer", text: "See example automations" })]),
+      ...(schedulerOn(state.answers) ? scheduledHelp() : homeAssistantHelp()),
       ...(state.answers.starter_load === true
-        ? [el("p", { text: `${state.answers.starter_name.trim() || "Your device"} is EMHASS device 0. After emhass_publish runs, Home Assistant has its planned power as sensor.p_deferrable0: use it to switch the device on and off.` })]
+        ? [el("p", { text: `${state.answers.starter_name.trim() || "Your device"} is EMHASS device 0. After the first plan is published, Home Assistant has its planned power as sensor.p_deferrable0: use it to switch the device on and off.` })]
         : []),
       el("h3", { text: "Try it now" }),
       el("div", { class: "wizard-callout", role: "note" }, [
@@ -1303,5 +1470,5 @@ if (typeof document !== "undefined") {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { emhassBaseUrl, restCommandYaml, SECRETS_YAML, automationYaml, STEPS, visibleSteps, visibleFields, initialAnswers, validateStep, buildConfigPatch, changedKeys, changedRows, secretsHelp, haStatusMessage, starterPatch, optimizationHints, logLines, deviceNote, starterSummary, hasSeparateFeedInSensor, dryRunOutcome };
+  module.exports = { emhassBaseUrl, restCommandYaml, SECRETS_YAML, automationYaml, STEPS, visibleSteps, visibleFields, initialAnswers, validateStep, buildConfigPatch, changedKeys, changedRows, secretsHelp, haStatusMessage, suggestedPlanTime, suggestedMpc, mpcWarning, scheduleSummary, starterPatch, optimizationHints, logLines, deviceNote, starterSummary, hasSeparateFeedInSensor, dryRunOutcome };
 }

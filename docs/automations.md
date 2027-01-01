@@ -9,6 +9,38 @@ Every call to the EMHASS API needs the API token: `Authorization: Bearer <token>
 header. See [API authentication](api_authentication.md) for where to find the token and how to migrate existing automations.
 ```
 
+## Built-in scheduler
+
+The EMHASS web server (the add-on and Docker) can start the optimizations itself. You then need no `rest_command`, API token or automation to get a plan. It is off by default. Turn it on in the setup wizard (step "Run by itself"), on the configuration page or in `config.json`:
+```json
+{
+  "scheduler_enabled": true,
+  "scheduler_dayahead_time": "05:30",
+  "scheduler_mpc_interval": 0,
+  "continual_publish": true
+}
+```
+- `scheduler_dayahead_time` is the local time of the daily `dayahead-optim`. Leave it empty to turn this run off.
+- `scheduler_mpc_interval` is the number of minutes between two `naive-mpc-optim` runs. They run on multiples of the interval: 30 runs at every full and half hour. 0 turns them off.
+- After each run EMHASS publishes the result. Keep `continual_publish` on to also update the published values between runs.
+
+A saved change is used within half a minute, without a restart.
+
+The setup wizard asks for the day-ahead time and turns `continual_publish` on for you. With a battery it also offers the MPC runs and asks for the battery level sensor. It suggests them only if no deferrable loads are planned, because of the operating hours described below. A new installation has an example load in its settings: tick "I have no devices for EMHASS to schedule" in the wizard to take it out. Without a battery, set `scheduler_mpc_interval` on the configuration page.
+
+What a scheduled run does:
+
+- **Settings**: it uses the saved configuration only. To pass other [runtime parameters](passing_data.md), start the run through the API as described below. Prices can be read from a Home Assistant sensor, see `load_cost_forecast_method` and `production_price_forecast_method`.
+- **MPC**: it plans the whole forecast window (`delta_forecast_daily`), up to 5760 time steps (four days at 1-minute steps). With a battery it starts from the charge that `sensor_battery_state_of_charge` reports, one sensor per battery. If that cannot be read, the run is skipped. It does not know how long a deferrable load has already run today: every run plans the full `operating_hours_of_each_deferrable_load` again. Start MPC through the API if you need to pass the remaining hours.
+- **Both runs are due together**: the MPC run starts directly after the day-ahead run, so the plan soon starts from the measured charge of the battery.
+- **Another optimization is running**: an MPC run is skipped, and the day-ahead run waits for up to two hours. If you turn the run off meanwhile, it is dropped. An API call during a scheduled run gets the usual 429 answer.
+- **A run fails**: the reason is in the log, nothing is published for that run, and the next run starts at its normal time.
+- **EMHASS was not running**: a missed run is not made up for. After a restart, `continual_publish` starts again with the next run, scheduled or not.
+- **Starting charge of the battery**: the day-ahead run assumes the target charge (`battery_target_state_of_charge`), as it does through the API. Only the MPC run reads the battery's sensor, so schedule MPC runs too if you have a battery.
+- **Daylight saving time**: the day-ahead run starts once per calendar day. A time that the clock skips in spring runs an hour later.
+
+If you turn the scheduler on, remove the automations that start the same optimizations. Keep the ones that switch your devices or battery: EMHASS only makes the plan.
+
 ## Dayahead Optimization - Method 1) Add-on and docker standalone
 
 We can use the `shell_command` integration in `configuration.yaml`:
