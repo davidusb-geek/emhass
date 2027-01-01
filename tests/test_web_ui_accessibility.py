@@ -1,5 +1,7 @@
 """Static accessibility checks for the web UI templates and stylesheet (#1278)."""
 
+import csv
+import json
 import re
 from html.parser import HTMLParser
 from pathlib import Path
@@ -183,3 +185,57 @@ def test_configuration_ui_handles_empty_load_peak_hour_periods_without_freezing(
     assert "if (!Array.isArray(value))" in js
     assert "listViewRenderFailed = true" in js
     assert 'typeof listViewRenderFailed !== "undefined" && listViewRenderFailed' in js
+
+
+def test_advanced_ui_info_tooltips_and_action_form_controls_are_accessible():
+    """Every info-tip badge must be an interactive <button type="button"> (Sonar Web:S6845)
+    and every control ID wired in ACTION_FORM_CONTROL_IDS must exist in advanced.html."""
+    page = _parse(UI_ROOT / "static" / "advanced.html")
+    html_ids = {attrs["id"] for _, attrs, _ in page.elements if "id" in attrs}
+
+    info_tips = [
+        (tag, attrs)
+        for tag, attrs, _ in page.elements
+        if "info-tip" in (attrs.get("class") or "").split()
+    ]
+    assert info_tips
+    for tag, attrs in info_tips:
+        assert tag == "button", f"info-tip must be a <button>, got <{tag}>: {attrs}"
+        assert attrs.get("type") == "button", attrs
+        assert (attrs.get("aria-label") or "").strip(), attrs
+        assert (attrs.get("data-tip") or "").strip(), attrs
+
+    non_interactive_tabindex = [
+        (tag, attrs)
+        for tag, attrs, _ in page.elements
+        if "tabindex" in attrs and tag not in ("button", "a", "input", "select", "textarea")
+    ]
+    assert not non_interactive_tabindex, non_interactive_tabindex
+
+    js = (UI_ROOT / "static" / "script.js").read_text(encoding="utf-8")
+    arr_match = re.search(r"const ACTION_FORM_CONTROL_IDS\s*=\s*\[([\s\S]*?)\];", js)
+    assert arr_match is not None
+    expected_ids = re.findall(r'"([^"]+)"', arr_match.group(1))
+    assert expected_ids
+    missing = set(expected_ids) - html_ids
+    assert not missing, f"Controls missing from advanced.html: {sorted(missing)}"
+
+
+def test_legacy_runtime_aliases_in_script_match_associations_csv():
+    """LEGACY_RUNTIME_ALIASES in script.js must stay in sync with every legacy alias in associations.csv."""
+    assoc_path = UI_ROOT / "data" / "associations.csv"
+    expected: dict[str, list[str]] = {}
+    with assoc_path.open(encoding="utf-8", newline="") as handle:
+        reader = csv.reader(handle)
+        next(reader)  # header
+        for row in reader:
+            if len(row) >= 3 and row[1] and row[2] and row[1] != row[2]:
+                expected.setdefault(row[2], []).append(row[1])
+
+    js = (UI_ROOT / "static" / "script.js").read_text(encoding="utf-8")
+    map_match = re.search(r"const LEGACY_RUNTIME_ALIASES\s*=\s*\{([\s\S]*?)\};", js)
+    assert map_match is not None
+    json_like = "{" + re.sub(r"(?m)^\s*([A-Za-z0-9_]+)\s*:", r'"\1":', map_match.group(1)) + "}"
+    json_like = re.sub(r",\s*\}", "}", json_like)
+    actual = json.loads(json_like)
+    assert actual == expected
