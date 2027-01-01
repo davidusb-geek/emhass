@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.22.0 - 2027-01-01
+
+This release brings major usability upgrades, including a guided setup wizard for first-time users, an optional built-in scheduler for day-ahead and MPC runs, and a new home battery sizing and ROI analysis tool. It also expands thermal modeling (`heat_topology` passive flows, internal gains, and configurable heat-pump temperatures), adds battery active power loss and tax corrections, and enhances load forecasting with a `week_mean` method and ML daily lags. Rounding out the update are timestamped price maps for per-load overrides, OpenAPI schema improvements, and key fixes for sequence load startup penalties and self-consumption cost reporting.
+
+### Improvement
+- feat: support configurable heat-pump source temperature (@lutorm)
+- feat: passive storage-to-storage flows in heat_topology (#1521) (@vds00718)
+- feat: internal gains and stoves on a heat_topology zone (@vds00718)
+- feat: optional names for deferrable loads (#1500) (@smarthomejunkie)
+- Show the effective ML and naive load forecast durations in results (@lucpo1)
+- feat: optional built-in scheduler for day-ahead and MPC runs (@smarthomejunkie)
+- feat: support timestamped price maps in cost_forecast_per_deferrable_load (@meks007)
+- feat(ui): preserve separate tariff sensors and clarify live vs dry-run in setup wizard (@davidusb-geek)
+- feat: add battery_active_power_loss, a fixed loss while a battery charges or discharges (@thijsdortmann)
+- feat(ui): add pre-filled runtime parameter forms for all Advanced actions (@davidusb-geek)
+- feat: allow ML load forecasts to switch to persistence after a cutoff (@lucpo1)
+- Add optional battery energy tax correction to profit optimization (@jrswgtr)
+- build(deps): bump google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml from 2.7.1 to 2.8.1 in the github-actions group (@dependabot[bot])
+- build(deps): update cvxpy requirement from <1.10.0,>=1.6.0 to >=1.6.0,<1.11.0 (@dependabot[bot])
+- feat: per-timestep supply_temperature on heat_topology heat pump sources (@vds00718)
+- feat: add generated_at attribute and post optim_status last (@Blizzeq)
+- feat: add action_name enum and RuntimeParams schema to OpenAPI (@Blizzeq)
+- feat: add publish routing keys to runtime_params.json (@Blizzeq)
+- feat: support power-change cost for modulating thermal_config loads (#1497) (@meks007)
+- feat: daily lags in the ML forecaster with 30 days of training data or more (@JavierEscobarOrtiz)
+- feat: mean bias error (MBE) in the load forecast calibration report (@JavierEscobarOrtiz)
+- feat: add home battery sizing & techno-economic ROI analysis tool (@davidusb-geek)
+- feat: week_mean load forecast method (mean of the last 7 days) (@JavierEscobarOrtiz)
+- test: make WebSocket history tests independent of the current date (@MMicieli)
+- feat(ui): guided setup wizard for first-time users (@smarthomejunkie)
+- build(deps): bump SonarSource/sonarqube-scan-action from 8.5.1 to 9.0.0 (@dependabot[bot])
+
+### Documentation
+- docs: add a two-EMHASS walkthrough and simplify the coordinated backend page (@ameetdesh)
+- docs: record live Sonar PR verification (#1401) (@MMicieli)
+
+### Fix
+- fix: replace orjson with meteorjson (#1522) (@timvink)
+- fix: allow a regressor fit without timestamp (@mekkyz)
+- fix(optimization): support a startup penalty on sequence loads (@OptimalNothing90)
+- fix(optimization): report the net energy cost in cost_fun_selfcons (@OptimalNothing90)
+
 ## 0.21.0 - 2026-12-20
 
 EMHASS v0.21.0 refreshes the user experience with a new dark theme and README video tutorials, while expanding core modeling and forecasting capabilities through finer MPC timestep control, more realistic battery and deferrable load physics, periodic ML features, and an upgrade to `skforecast` 0.28 with pandas 3 support. Under the hood, this release strengthens security and reliability across the participant API, TLS configuration, and CI test infrastructure, while fixing key issues in historical data retrieval, SOC recovery, coordinator load limits, configuration-page error handling, battery identification logging, and mobile Plotly chart rendering. 
