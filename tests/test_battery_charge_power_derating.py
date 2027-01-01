@@ -17,8 +17,8 @@ import json
 import logging
 import pathlib
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 import pytest
 

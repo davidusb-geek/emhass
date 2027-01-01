@@ -23,8 +23,8 @@ from typing import Any, Self
 from urllib.parse import quote
 
 import aiohttp
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 
 from emhass import server_pins, state_files

@@ -651,6 +651,9 @@ class Optimization:
         # warm-started re-solves. See SOC_FINAL_DEVIATION_PENALTY_FACTOR.
         self.param_soc_final_penalty = cp.Parameter(nonneg=True, name="soc_final_penalty")
         self.param_soc_final_reward = cp.Parameter(nonneg=False, name="soc_final_reward")
+        self.param_active_loss_price = cp.Parameter(
+            self.num_timesteps, nonneg=True, name="active_loss_price"
+        )
         self.param_prod_price = cp.Parameter(self.num_timesteps, name="prod_price")
         # One PV Parameter per inverter that carries PV (empty at one inverter). The
         # horizon-shaped ones are re-created on resize by the same helper.
@@ -2711,6 +2714,18 @@ class Optimization:
             return list(value)
         return [value] * self.n_batt
 
+    def _batt_watts_list(self, key: str) -> list:
+        """Read an optional per-battery power (W, default 0) and reject invalid values."""
+        values = [
+            0 if value is None else value
+            for value in self._batt_list(self.plant_conf, key, default=0)
+        ]
+        for k, value in enumerate(values):
+            if not utils._is_real_number(value) or value < 0:
+                label = f"{key}[{k}]" if self.n_batt > 1 else key
+                raise ValueError(f"{label} must be a finite number of Watts >= 0, got {value!r}")
+        return values
+
     def _battery_conf_as_lists(self) -> dict:
         """
         Read every per-battery plant_conf/optim_conf value as a length
@@ -2719,17 +2734,6 @@ class Optimization:
         caller stays in lockstep on the same normalised view. Read-only:
         never mutates self.plant_conf/self.optim_conf.
         """
-        self_discharge_power = self._batt_list(
-            self.plant_conf, "battery_self_discharge_power", default=0
-        )
-        self_discharge_power = [0 if value is None else value for value in self_discharge_power]
-        for k, value in enumerate(self_discharge_power):
-            if not utils._is_real_number(value) or value < 0:
-                label = "battery_self_discharge_power"
-                if self.n_batt > 1:
-                    label = f"{label}[{k}]"
-                raise ValueError(f"{label} must be a finite number of Watts >= 0, got {value!r}")
-
         return {
             "charge_power_max": self._batt_list(
                 self.plant_conf, "battery_charge_power_max", default=0
@@ -2737,7 +2741,8 @@ class Optimization:
             "discharge_power_max": self._batt_list(
                 self.plant_conf, "battery_discharge_power_max", default=0
             ),
-            "self_discharge_power": self_discharge_power,
+            "self_discharge_power": self._batt_watts_list("battery_self_discharge_power"),
+            "active_power_loss": self._batt_watts_list("battery_active_power_loss"),
             "cap": self._batt_list(
                 self.plant_conf, "battery_nominal_energy_capacity", required=True
             ),
@@ -5807,6 +5812,14 @@ class Optimization:
                 )
             objective_terms.append(-energy_cost(sum(cycle_cost_terms)))
 
+            # A negative price would reward paying battery_active_power_loss, also with
+            # an idle battery, so the loss is priced like spilled PV: it always costs.
+            loss = self._battery_active_loss()
+            if loss is not None:
+                objective_terms.append(
+                    -energy_cost(cp.multiply(self.param_active_loss_price, loss))
+                )
+
             # Multi-battery symmetry-breaking tie-break (#610). Skipped at
             # n_batt == 1, where the k==0 term would be an exact-zero no-op.
             # p_sto_neg is negative-signed, so (p_sto_pos - p_sto_neg) is total
@@ -6124,6 +6137,11 @@ class Optimization:
                 p_hybrid_inverter - p_def_sum - p_load + p_grid_neg + p_grid_pos == 0
             )
         else:
+            # A non-hybrid battery's power is AC, so its battery_active_power_loss
+            # is one more draw on the AC bus.
+            loss = self._battery_active_loss()
+            if loss is not None:
+                p_load = p_load + loss
             if self.plant_conf["compute_curtailment"]:
                 constraints.append(
                     p_pv
@@ -6271,6 +6289,44 @@ class Optimization:
 
         return p_nom_inverter_output, p_nom_inverter_input
 
+    def _battery_active_loss(self, batteries=None):
+        """battery_active_power_loss of ``batteries`` (all if None) as one expression.
+
+        None when none of them has a loss, so a balance without the option is
+        built exactly as before.
+        """
+        batt_active = self.vars.get("batt_active")
+        if batt_active is None:
+            return None
+        losses = self._battery_conf_as_lists()["active_power_loss"]
+        if batteries is None:
+            batteries = range(self.n_batt)
+        terms = [losses[k] * batt_active[k] for k in batteries if batt_active[k] is not None]
+        return sum(terms) if terms else None
+
+    def _active_loss_min_efficiency(self) -> float:
+        """Lowest AC-to-DC efficiency battery_active_power_loss can be fed through.
+
+        A loss on the DC bus takes ``loss / efficiency`` from the AC side, so its price
+        is divided by this. For a curve that is its least efficient segment; a flat one
+        (AC in, no DC out) does not feed the loss.
+        """
+        if self.n_inv > 1:
+            specs = [s for s in self.inverter_specs if s["batteries"]]
+            inputs = [(s["curve_ac_dc"], s["eff_ac_dc"]) for s in specs]
+        elif self.plant_conf["inverter_is_hybrid"]:
+            curve = self._inverter_power_curve("inverter_power_curve_ac_dc", "ac_dc")
+            inputs = [(curve, self.plant_conf.get("inverter_efficiency_ac_dc", 1.0))]
+        else:
+            inputs = []
+        lowest = 1.0
+        for curve, efficiency in inputs:
+            if curve is not None:
+                slopes = np.diff(curve[1]) / np.diff(curve[0])
+                efficiency = float(slopes[slopes > 0].min(initial=1.0))
+            lowest = min(lowest, efficiency)
+        return lowest
+
     def _add_hybrid_inverter_constraints(self, constraints, inv_stress_conf):
         """Add the inverter constraints (Vectorized).
 
@@ -6332,6 +6388,13 @@ class Optimization:
             )
         else:
             e_dc_balance = (p_pv + p_sto_pos_total + p_sto_neg_total) - (p_dc_ac - p_ac_dc)
+
+        # battery_active_power_loss comes off the DC bus, outside the inverter
+        # curve: the curve only sees the net DC power, so it cannot tell PV alone
+        # from PV plus a little battery.
+        loss = self._battery_active_loss()
+        if loss is not None:
+            e_dc_balance = e_dc_balance - loss
 
         constraints.append(e_dc_balance == 0)
 
@@ -6418,8 +6481,11 @@ class Optimization:
             if has_batt:
                 p_ac_dc = cp.Variable(n, nonneg=True, name=f"p_ac_dc_{i}")
                 store["p_ac_dc"] = p_ac_dc
+            loss = self._battery_active_loss(spec["batteries"])
             gate = None
-            if spec["binary"] == "own":
+            # A battery discharging less than its battery_active_power_loss draws from the
+            # AC side, so with a loss E[k] no longer tells the direction of the inverter.
+            if spec["binary"] == "own" or loss is not None:
                 gate = cp.Variable(n, boolean=True, name=f"is_dc_sourcing_{i}")
                 store["is_dc_sourcing"] = gate
             elif spec["binary"] == "battery":
@@ -6429,6 +6495,8 @@ class Optimization:
 
             # DC bus: PV (less curtailment) and the batteries on this inverter
             dc_in = sum(p_sto_pos[k] + p_sto_neg[k] for k in spec["batteries"])
+            if loss is not None:
+                dc_in = dc_in - loss
             if spec["has_pv"]:
                 dc_in = dc_in + self.param_pv_inv[i]
             if curt is not None:
@@ -6843,11 +6911,11 @@ class Optimization:
         The load above the most AC power PV and every battery at full discharge can
         put on the bus: ``max(0, load - reach)``. Battery k reaches
         ``eff_dis * min(discharge_power_max, availability ceiling)``, the bounds its
-        discharge has in the model. That reach goes straight to the bus on an
-        AC-coupled system, joins the PV on the DC bus of the one hybrid inverter
-        (converted, then capped at ``inverter_ac_output_max``), and above one inverter
-        joins the PV of the inverter it sits on, each inverter converted and capped on
-        its own.
+        discharge has in the model, less its battery_active_power_loss. That reach goes
+        straight to the bus on an AC-coupled system, joins the PV on the DC bus of the one
+        hybrid inverter (converted, then capped at ``inverter_ac_output_max``), and above
+        one inverter joins the PV of the inverter it sits on, each inverter converted and
+        capped on its own.
 
         Every term is an upper bound on what the plant can deliver, so the floor
         never exceeds the import the step needs and the penalty still prices any
@@ -6861,10 +6929,14 @@ class Optimization:
         n = self.num_timesteps
         batt_conf = self._battery_conf_as_lists()
         reach = [
-            batt_conf["eff_dis"][k]
-            * np.minimum(
-                float(self.param_battery_discharge_power_max[k].value),
-                np.asarray(self.param_batt_discharge_ceiling[k].value, dtype=float),
+            np.maximum(
+                batt_conf["eff_dis"][k]
+                * np.minimum(
+                    float(self.param_battery_discharge_power_max[k].value),
+                    np.asarray(self.param_batt_discharge_ceiling[k].value, dtype=float),
+                )
+                - batt_conf["active_power_loss"][k],
+                0.0,
             )
             for k in range(self.n_batt)
         ]
@@ -7019,6 +7091,13 @@ class Optimization:
                 diff_neg = p_sto_neg[k][1:] - p_sto_neg[k][:-1]
                 constraints.append(diff_neg <= ramp_up_limit_neg)
                 constraints.append(diff_neg >= ramp_down_limit_neg)
+
+            # battery_active_power_loss: battery k only charges or discharges in a
+            # step where batt_active[k] is 1, and pays the loss in those steps.
+            batt_active_k = self.vars.get("batt_active", [None] * self.n_batt)[k]
+            if batt_active_k is not None:
+                constraints.append(p_sto_pos[k] <= cp.multiply(max_dis, batt_active_k))
+                constraints.append(-p_sto_neg[k] <= cp.multiply(max_chg, batt_active_k))
 
             # Power & Binary Constraints
             # Discharge limit based on binary E[k]
@@ -10900,6 +10979,15 @@ class Optimization:
                     terms.append(charge if charge_weight == 1 else charge_weight * charge)
                     if discharge_weight != 0:
                         terms.append(discharge_weight * self.vars["p_sto_pos"][idx])
+                    loss = self._battery_active_loss([idx])
+                    if loss is not None:
+                        # The loss adds to a charge and is missing from a discharge, so it
+                        # counts at the weight of the direction the battery runs in. Convex,
+                        # since the discharge weight is never larger than the charge weight.
+                        loss_w = self._battery_conf_as_lists()["active_power_loss"][idx]
+                        charge_loss = cp.pos(loss - loss_w * self.vars["E"][idx])
+                        terms.append((charge_weight + discharge_weight) * charge_loss)
+                        terms.append(-discharge_weight * loss)
                 group_power_sum = sum(terms)
                 limit = self.param_group_max_power.get(gi)
                 constraints.append(group_power_sum <= (max_power if limit is None else limit))
@@ -11005,7 +11093,8 @@ class Optimization:
                     elif idx < len(self.param_battery_charge_power_max):
                         charge_weight = (weight or {}).get("charge", 1)
                         charge_max = self.param_battery_charge_power_max[idx].value
-                        ceiling += max(1.0, float(charge_weight)) * float(charge_max or 0)
+                        loss = self._battery_conf_as_lists()["active_power_loss"][idx]
+                        ceiling += max(1.0, float(charge_weight)) * (float(charge_max or 0) + loss)
                 values[no_limit] = 2.0 * ceiling + 1.0
             per_step[gi] = values
         for gi in list(self.param_group_max_power):
@@ -11754,6 +11843,9 @@ class Optimization:
             )
             if self.n_inv > 1:
                 self.param_spill_price = cp.Parameter(current_n, nonneg=True, name="spill_price")
+            self.param_active_loss_price = cp.Parameter(
+                current_n, nonneg=True, name="active_loss_price"
+            )
             self.param_prod_price = cp.Parameter(current_n, name="prod_price")
             self._init_pv_inverter_params()
             self.param_cost_per_load = [
@@ -12199,29 +12291,31 @@ class Optimization:
                 )
             )
         self.param_prod_price.value = unit_prod_price
+        # Price of spilled PV and of battery_active_power_loss.
+        # Spill only competes with a negative price, so in each step the base is the
+        # size of that step's more negative price (see SPILL_PRICE_FACTOR), each taken
+        # as the objective weighs it: under self-consumption import is scaled by the
+        # big-M and export is not, and the cost objective has no export term, so a
+        # negative export price does not count there. The floor is a tie-break and is
+        # not scaled: scaled, it would price spill far above the battery weights on
+        # every self-consumption clipping day. With set_total_pv_sell, profit and cost
+        # charge the load at the tariff and never price grid import, so a negative
+        # import price does not count either. The inverter stress rate is a plain cost
+        # and is added unscaled.
+        n_steps = len(unit_load_cost)
+        if self.costfun in ("profit", "cost") and self.optim_conf["set_total_pv_sell"]:
+            import_neg = np.zeros(n_steps)
+        else:
+            import_neg = -np.asarray(unit_load_cost, dtype=float) * penalty_scale
+        if self.costfun == "cost":
+            export_neg = np.zeros(n_steps)
+        else:
+            export_neg = -np.asarray(unit_prod_price, dtype=float)
+        negative = np.maximum.reduce([import_neg, export_neg, np.full(n_steps, SPILL_PRICE_FLOOR)])
+        self.param_active_loss_price.value = (
+            SPILL_PRICE_FACTOR * negative / self._active_loss_min_efficiency()
+        )
         if self.n_inv > 1:
-            # Spill only competes with a negative price, so in each step the base is the
-            # size of that step's more negative price (see SPILL_PRICE_FACTOR), each taken
-            # as the objective weighs it: under self-consumption import is scaled by the
-            # big-M and export is not, and the cost objective has no export term, so a
-            # negative export price does not count there. The floor is a tie-break and is
-            # not scaled: scaled, it would price spill far above the battery weights on
-            # every self-consumption clipping day. With set_total_pv_sell, profit and cost
-            # charge the load at the tariff and never price grid import, so a negative
-            # import price does not count either. The inverter stress rate is a plain cost
-            # and is added unscaled.
-            n_steps = len(unit_load_cost)
-            if self.costfun in ("profit", "cost") and self.optim_conf["set_total_pv_sell"]:
-                import_neg = np.zeros(n_steps)
-            else:
-                import_neg = -np.asarray(unit_load_cost, dtype=float) * penalty_scale
-            if self.costfun == "cost":
-                export_neg = np.zeros(n_steps)
-            else:
-                export_neg = -np.asarray(unit_prod_price, dtype=float)
-            negative = np.maximum.reduce(
-                [import_neg, export_neg, np.full(n_steps, SPILL_PRICE_FLOOR)]
-            )
             self.param_spill_price.value = SPILL_PRICE_FACTOR * negative + self._spill_stress_rate()
 
         # Per-load cost forecast overrides. Default each load's per-timestep cost
@@ -12408,14 +12502,26 @@ class Optimization:
                     def_avail_list,
                 )
                 # The joint estimate assumes equal steps: leave a shortened plan's floors to
-                # the main solver, which relaxes them only if they prove infeasible.
-                if scalar_load_requirements is None or self._shortened_hours is not None:
+                # the main solver, which relaxes them only if they prove infeasible. The same
+                # goes for battery_active_power_loss, which the estimate does not model.
+                has_active_loss = any(loss > 0 for loss in batt_conf["active_power_loss"])
+                if (
+                    scalar_load_requirements is None
+                    or self._shortened_hours is not None
+                    or has_active_loss
+                ):
                     soc_low_unverified_batteries.extend(individually_reachable)
                     for k in individually_reachable:
                         if self._shortened_hours is not None:
                             self.logger.warning(
                                 f"Battery {k}: the PV recovery estimate assumes equal step "
                                 "durations; the main optimizer will check recovery feasibility."
+                            )
+                        elif has_active_loss:
+                            self.logger.warning(
+                                f"Battery {k}: the PV recovery estimate does not model "
+                                "battery_active_power_loss; the main optimizer will check "
+                                "recovery feasibility."
                             )
                         else:
                             self.logger.warning(
@@ -13167,6 +13273,23 @@ class Optimization:
                 ]
             else:
                 self.vars.pop("soc_floor_shortfall", None)
+
+            # battery_active_power_loss: one on/off binary per step for each battery
+            # with a loss, none at all without one.
+            active_loss = (
+                self._battery_conf_as_lists()["active_power_loss"]
+                if self.optim_conf["set_use_battery"]
+                else []
+            )
+            if any(loss > 0 for loss in active_loss):
+                self.vars["batt_active"] = [
+                    cp.Variable(self.num_timesteps, boolean=True, name=f"batt_active_{k}")
+                    if loss > 0
+                    else None
+                    for k, loss in enumerate(active_loss)
+                ]
+            else:
+                self.vars.pop("batt_active", None)
 
             # Add Constraints
             self._add_main_power_balance_constraints(constraints)

@@ -141,7 +141,7 @@
     },
     "sensor_battery_state_of_charge": {
       "friendly_name": "Sensor battery state of charge",
-      "Description": "The name of the measured battery state of charge sensor in percent from Home Assistant, used by battery self-identification. Only retrieved when set_use_battery_identification is true. For example: ‘sensor.battery_state_of_charge’. With number_of_batteries > 1, provide a list of exactly number_of_batteries entity ids, one per battery, index-matched to the battery config lists; a single sensor is never broadcast to more than one battery.",
+      "Description": "The name of the measured battery state of charge sensor in percent from Home Assistant, used by the scheduled MPC runs (scheduler_mpc_interval) and by battery self-identification. Its history is only retrieved when set_use_battery_identification is true. For example: ‘sensor.battery_state_of_charge’. With number_of_batteries > 1, provide a list of exactly number_of_batteries entity ids, one per battery, index-matched to the battery config lists; a single sensor is never broadcast to more than one battery.",
       "input": "array.string",
       "default_value": "sensor.battery_state_of_charge",
       "unit": "none"
@@ -299,6 +299,35 @@
       "input": "boolean",
       "default_value": false,
       "unit": "none"
+    },
+    "scheduler_enabled": {
+      "friendly_name": "Enable the built-in scheduler",
+      "Description": "Let EMHASS start its own optimizations and publish each result, so no Home Assistant automation or rest_command is needed. Off by default. Turn on continual_publish as well to keep the published values up to date between runs.",
+      "input": "boolean",
+      "default_value": false,
+      "unit": "none"
+    },
+    "scheduler_dayahead_time": {
+      "friendly_name": "Day-ahead optimization time",
+      "Description": "The local time (HH:MM, in your configured time zone) at which the scheduler runs the day-ahead optimization once a day. Leave it empty for no scheduled day-ahead run. A run missed while EMHASS was not running is not made up for.",
+      "input": "time",
+      "default_value": "05:30",
+      "unit": "none",
+      "requires": {
+        "scheduler_enabled": true
+      }
+    },
+    "scheduler_mpc_interval": {
+      "friendly_name": "MPC optimization interval",
+      "Description": "The scheduler runs the MPC optimization every this many minutes, for example every 30 minutes at :00 and :30. 0 (the default) means no scheduled MPC run. The run covers the whole forecast window. With a battery, sensor_battery_state_of_charge must name its sensor, or the run is skipped.",
+      "input": "int",
+      "default_value": 0,
+      "minimum": 0,
+      "maximum": 1440,
+      "unit": "min",
+      "requires": {
+        "scheduler_enabled": true
+      }
     },
     "publish_horizon_attributes": {
       "friendly_name": "Publish full-horizon Home Assistant attributes",
@@ -1060,6 +1089,13 @@
     "battery_self_discharge_power": {
       "friendly_name": "Battery self-discharge power",
       "Description": "Constant battery-side DC power lost to self-discharge in Watts. Defaults to 0 (disabled). The optimizer accounts for this drain in the battery state of charge, stops drawing when stored energy reaches 0 Wh, and recharges to respect the minimum state of charge when it can. With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries.",
+      "input": "array.float",
+      "default_value": 0,
+      "unit": "W"
+    },
+    "battery_active_power_loss": {
+      "friendly_name": "Battery active power loss",
+      "Description": "Fixed power lost in Watts while the battery charges or discharges, whatever the power (the draw of its DC/DC stage and BMS while they run). Paid only in timesteps where the battery moves, so the optimizer avoids long low-power battery use. Defaults to 0 (disabled). Taken from the DC side of the inverter the battery is on, or from the AC balance with a single non-hybrid inverter. Adds one binary variable per timestep per battery. With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries.",
       "input": "array.float",
       "default_value": 0,
       "unit": "W"

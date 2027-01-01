@@ -28,8 +28,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

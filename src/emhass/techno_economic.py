@@ -18,8 +18,8 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 import plotly.graph_objects as go
 import pytz

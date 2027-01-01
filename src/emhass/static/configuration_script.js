@@ -1781,6 +1781,9 @@ const BASIC_PARAM_IDS = new Set([
   "start_timesteps_of_each_deferrable_load",
   "end_timesteps_of_each_deferrable_load",
   "continual_publish",
+  "scheduler_enabled",
+  "scheduler_dayahead_time",
+  "scheduler_mpc_interval",
   "logging_level",
 ]);
 
@@ -1874,6 +1877,11 @@ function setupDynamicVisibility() {
         "perform_backtest",
       ],
       when: (el) => el.value === "mlforecaster",
+    },
+    {
+      controller: "scheduler_enabled",
+      targets: ["scheduler_dayahead_time", "scheduler_mpc_interval"],
+      when: (el) => Boolean(el.checked),
     },
     {
       controller: "optimization_backend",

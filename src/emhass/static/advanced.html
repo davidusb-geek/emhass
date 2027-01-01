@@ -24,51 +24,352 @@
 
   <div class="action-tab-panels">
     <div class="action-tab-panel active" data-action-panel="optim">
-      <div class="action-btn-grid">
-        <button type="button" id="dayahead-optim" class="action-btn primary-action">
-          Day-ahead Optimization
-        </button>
-        <button type="button" id="naive-mpc-optim" class="action-btn">
-          MPC Optimization
-        </button>
-        <button type="button" id="perfect-optim" class="action-btn">
-          Perfect Optimization
-        </button>
-        <button type="button" id="publish-data" class="action-btn accent-action">
-          Publish Data
-        </button>
+      <div class="action-param-stack">
+        <div class="tool-callout-box">
+          <span class="tool-callout-badge" aria-hidden="true">i</span>
+          <div class="tool-callout-body">
+            <strong>Optimization &amp; Publish:</strong> Run Day-ahead or Perfect-forecast optimization and publish
+            sensors directly from your saved configuration, or run receding-horizon <strong>MPC Optimization</strong>
+            with pre-filled horizon and battery SoC parameters below. Any custom keys entered in
+            <em>Runtime Parameters Override</em> at the bottom take precedence.
+          </div>
+        </div>
+
+        <div class="thermal-load-card action-param-card">
+          <div class="thermal-load-card-head">
+            <strong>Standard Optimization &amp; Publish</strong>
+            <span class="card-subhint">Uses saved configuration; optional prefix &amp; entity persistence</span>
+          </div>
+          <div class="thermal-fields-grid">
+            <label>
+              <span class="field-label-row">Publish Prefix (optional) <button type="button" class="info-tip" aria-label="Optional prefix prepended to published Home Assistant sensor IDs" data-tip="Optional prefix prepended to published sensor entity IDs (e.g. 'mpc_' or 'dh_') or 'all' when publishing all saved entity sets. Leave blank for default entity IDs.">i</button></span>
+              <input id="optim-publish-prefix" type="text" placeholder="Leave blank for default (e.g. mpc_)" aria-label="Optional publish entity prefix" />
+            </label>
+          </div>
+          <div class="battery-roi-toggles">
+            <label class="battery-roi-checkbox">
+              <input id="optim-entity-save" type="checkbox" aria-label="Save optimization entities to disk for continual or delayed publish" />
+              Save Entities to Disk (<code>entity_save</code>)
+              <button type="button" class="info-tip" aria-label="Explain saving entities to disk" data-tip="Persists optimized forecast series to data/entities/ so Publish Data or continual_publish can publish them later.">i</button>
+            </label>
+          </div>
+          <div class="action-btn-grid">
+            <button type="button" id="dayahead-optim" class="action-btn primary-action">
+              Day-ahead Optimization
+            </button>
+            <button type="button" id="perfect-optim" class="action-btn">
+              Perfect Optimization
+            </button>
+            <button type="button" id="publish-data" class="action-btn accent-action">
+              Publish Data
+            </button>
+          </div>
+        </div>
+
+        <div class="thermal-load-card action-param-card">
+          <div class="thermal-load-card-head">
+            <strong>Model Predictive Control (MPC)</strong>
+            <span class="card-subhint">Pre-filled from your saved battery &amp; deferrable load configuration</span>
+          </div>
+          <div class="thermal-fields-grid">
+            <label>
+              <span class="field-label-row">Prediction Horizon (steps)<span class="req-mark" aria-hidden="true">*</span> <button type="button" class="info-tip" aria-label="Number of optimization timesteps MPC looks ahead" data-tip="Number of optimization timesteps to plan ahead (minimum 2, at least 5 recommended; e.g. 10 steps = 5 hours at 30-min timesteps).">i</button></span>
+              <input id="mpc-prediction-horizon" type="number" min="2" max="5760" step="1" value="10" aria-label="MPC prediction horizon in timesteps" />
+            </label>
+            <label>
+              <span class="field-label-row">Initial SoC (0–1)<span class="req-mark" aria-hidden="true">*</span> <button type="button" class="info-tip" aria-label="Battery state of charge at horizon start as a 0 to 1 fraction" data-tip="Battery State of Charge at the start of the MPC horizon as a fraction in [0, 1] (e.g. 0.50 = 50%, NOT 50). For multiple batteries, pass a comma list or JSON array like [0.5, 0.6].">i</button></span>
+              <input id="mpc-soc-init" type="text" value="0.5" placeholder="0.5 or [0.5, 0.6]" aria-label="Initial battery state of charge fraction between 0 and 1" />
+            </label>
+            <label>
+              <span class="field-label-row">Final SoC (0–1)<span class="req-mark" aria-hidden="true">*</span> <button type="button" class="info-tip" aria-label="Target battery state of charge at horizon end as a 0 to 1 fraction" data-tip="Target battery State of Charge at the end of the MPC horizon as a fraction in [0, 1] (e.g. 0.50 = 50%).">i</button></span>
+              <input id="mpc-soc-final" type="text" value="0.5" placeholder="0.5 or [0.5, 0.6]" aria-label="Final target battery state of charge fraction between 0 and 1" />
+            </label>
+            <label>
+              <span class="field-label-row">Deferrable Operating Hours <button type="button" class="info-tip" aria-label="Operating hours for each deferrable load over the MPC horizon" data-tip="Optional list of operating hours per deferrable load over this MPC horizon (e.g. [2, 3]). Leave blank to use your saved configuration.">i</button></span>
+              <input id="mpc-def-operating-hours" type="text" placeholder="From config, e.g. [2, 3]" aria-label="Operating hours of each deferrable load" />
+            </label>
+            <label>
+              <span class="field-label-row">Deferrable Start Timesteps <button type="button" class="info-tip" aria-label="Earliest allowed start timestep index for each deferrable load" data-tip="Optional 0-based start timestep index for each deferrable load (e.g. [0, 2]). Leave blank to use saved configuration.">i</button></span>
+              <input id="mpc-def-start-timesteps" type="text" placeholder="Optional, e.g. [0, 0]" aria-label="Start timesteps of each deferrable load" />
+            </label>
+            <label>
+              <span class="field-label-row">Deferrable End Timesteps <button type="button" class="info-tip" aria-label="Latest allowed end timestep index for each deferrable load" data-tip="Optional 0-based end timestep index for each deferrable load (e.g. [10, 10]). Leave blank to use saved configuration.">i</button></span>
+              <input id="mpc-def-end-timesteps" type="text" placeholder="Optional, e.g. [10, 10]" aria-label="End timesteps of each deferrable load" />
+            </label>
+          </div>
+          <div class="thermal-tuning-actions">
+            <button type="button" id="naive-mpc-optim" class="action-btn primary-action">
+              MPC Optimization
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 
     <div class="action-tab-panel" data-action-panel="forecast" style="display: none">
-      <div class="action-btn-grid">
-        <button type="button" id="forecast-model-fit" class="action-btn">
-          ML Forecast Model Fit
-        </button>
-        <button type="button" id="forecast-model-predict" class="action-btn">
-          ML Forecast Model Predict
-        </button>
-        <button type="button" id="forecast-model-tune" class="action-btn">
-          ML Forecast Model Tune
-        </button>
-        <button type="button" id="forecast-calibration" class="action-btn">
-          Forecast Calibration
-        </button>
+      <div class="action-param-stack">
+        <div class="tool-callout-box">
+          <span class="tool-callout-badge" aria-hidden="true">i</span>
+          <div class="tool-callout-body">
+            <strong>Load Forecasting &amp; Calibration:</strong> Train (<em>Fit</em>), Bayesian-optimize (<em>Tune</em>),
+            and run (<em>Predict</em>) custom autoregressive <code>skforecast</code> load models, or benchmark all
+            built-in load forecast methods on your historical sensor data with <strong>Forecast Calibration</strong>.
+          </div>
+        </div>
+
+        <div class="thermal-load-card action-param-card">
+          <div class="thermal-load-card-head">
+            <strong>Custom ML Load Forecaster (Fit, Tune &amp; Predict)</strong>
+            <span class="card-subhint">Pre-filled from your configured load sensor &amp; ML settings</span>
+          </div>
+          <div class="thermal-fields-grid">
+            <label>
+              <span class="field-label-row">Model Type<span class="req-mark" aria-hidden="true">*</span> <button type="button" class="info-tip" aria-label="Unique name used to save and reload the trained forecaster file" data-tip="Identifier used to name the saved model file (<model_type>_mlf.pkl) in your EMHASS data folder. Fit, Tune, and Predict use this same identifier.">i</button></span>
+              <input id="mlf-model-type" type="text" value="long_train_data" aria-label="ML forecaster model type identifier" />
+            </label>
+            <label>
+              <span class="field-label-row">Target Sensor (<code>var_model</code>)<span class="req-mark" aria-hidden="true">*</span> <button type="button" class="info-tip" aria-label="Home Assistant sensor entity ID to train and forecast" data-tip="Home Assistant entity ID whose history is retrieved to train and forecast (auto-filled from your configured load sensor).">i</button></span>
+              <input id="mlf-var-model" type="text" value="sensor.power_load_no_var_loads" aria-label="Target Home Assistant load sensor entity ID" />
+            </label>
+            <label>
+              <span class="field-label-row">Sklearn Model<span class="req-mark" aria-hidden="true">*</span> <button type="button" class="info-tip" aria-label="Scikit-learn estimator used inside skforecast" data-tip="Base scikit-learn regression estimator wrapped by skforecast's autoregressive forecaster.">i</button></span>
+              <select id="mlf-sklearn-model" aria-label="Scikit-learn regression algorithm for load forecaster">
+                <option value="KNeighborsRegressor" selected>KNeighborsRegressor</option>
+                <option value="LinearRegression">LinearRegression</option>
+                <option value="RidgeRegression">RidgeRegression</option>
+                <option value="LassoRegression">LassoRegression</option>
+                <option value="ElasticNet">ElasticNet</option>
+                <option value="DecisionTreeRegressor">DecisionTreeRegressor</option>
+                <option value="SVR">SVR</option>
+                <option value="RandomForestRegressor">RandomForestRegressor</option>
+                <option value="ExtraTreesRegressor">ExtraTreesRegressor</option>
+                <option value="GradientBoostingRegressor">GradientBoostingRegressor</option>
+                <option value="AdaBoostRegressor">AdaBoostRegressor</option>
+                <option value="MLPRegressor">MLPRegressor</option>
+              </select>
+            </label>
+            <label>
+              <span class="field-label-row">Autoregressive Lags<span class="req-mark" aria-hidden="true">*</span> <button type="button" class="info-tip" aria-label="Number of past timesteps fed as lag features" data-tip="Number of past timesteps used as lag inputs (1 full day is recommended: 48 lags for 30-min steps, 24 lags for 1-hour steps).">i</button></span>
+              <input id="mlf-num-lags" type="number" min="1" step="1" value="48" aria-label="Number of autoregressive lag steps" />
+            </label>
+            <label>
+              <span class="field-label-row">Historic Days (≥ 9)<span class="req-mark" aria-hidden="true">*</span> <button type="button" class="info-tip" aria-label="Days of history retrieved for model training" data-tip="Number of historical days retrieved for training. ML Forecast Model Fit requires at least 9 days of history.">i</button></span>
+              <input id="mlf-historic-days" type="number" min="9" step="1" value="20" aria-label="Historic training days to retrieve" />
+            </label>
+            <label>
+              <span class="field-label-row">Test Split Window<span class="req-mark" aria-hidden="true">*</span> <button type="button" class="info-tip" aria-label="Duration held out at the end of history for test evaluation" data-tip="Pandas duration string held out at the end of the training window for evaluation during Fit and Tune (e.g. '48h' or '72h').">i</button></span>
+              <input id="mlf-split-date-delta" type="text" value="48h" aria-label="Train-test split duration delta" />
+            </label>
+            <label>
+              <span class="field-label-row">Tune Trials (<code>n_trials</code>) <button type="button" class="info-tip" aria-label="Number of Bayesian search trials for ML Forecast Model Tune" data-tip="Number of Optuna Bayesian hyperparameter search trials run by ML Forecast Model Tune.">i</button></span>
+              <input id="mlf-n-trials" type="number" min="1" step="1" value="10" aria-label="Number of Bayesian optimization tuning trials" />
+            </label>
+            <label>
+              <span class="field-label-row">Predict Entity ID</span>
+              <input id="mlf-predict-entity-id" type="text" value="sensor.p_load_forecast_custom_model" aria-label="Entity ID for published load forecast prediction" />
+            </label>
+            <label>
+              <span class="field-label-row">Predict Unit</span>
+              <input id="mlf-predict-unit" type="text" value="W" aria-label="Unit of measurement for published load forecast prediction" />
+            </label>
+            <label>
+              <span class="field-label-row">Predict Friendly Name</span>
+              <input id="mlf-predict-friendly-name" type="text" value="Load Power Forecast custom ML model" aria-label="Friendly name for published load forecast prediction" />
+            </label>
+          </div>
+          <div class="battery-roi-toggles">
+            <label class="battery-roi-checkbox">
+              <input id="mlf-perform-backtest" type="checkbox" aria-label="Run full out-of-sample backtest during ML forecast fit" />
+              Run Backtest on Fit (<code>perform_backtest</code>)
+            </label>
+            <label class="battery-roi-checkbox">
+              <input id="mlf-predict-publish" type="checkbox" aria-label="Publish ML forecast prediction directly to Home Assistant" />
+              Publish Prediction to Home Assistant (<code>model_predict_publish</code>)
+            </label>
+          </div>
+          <div class="action-btn-grid">
+            <button type="button" id="forecast-model-fit" class="action-btn primary-action">
+              ML Forecast Model Fit
+            </button>
+            <button type="button" id="forecast-model-tune" class="action-btn">
+              ML Forecast Model Tune
+            </button>
+            <button type="button" id="forecast-model-predict" class="action-btn">
+              ML Forecast Model Predict
+            </button>
+          </div>
+        </div>
+
+        <div class="thermal-load-card action-param-card">
+          <div class="thermal-load-card-head">
+            <strong>On-Demand Load Forecast Calibration</strong>
+            <span class="card-subhint">Compares naive, week_mean, typical &amp; mlforecaster accuracy (read-only report)</span>
+          </div>
+          <div class="thermal-fields-grid">
+            <label>
+              <span class="field-label-row">Load Sensor (<code>var_model</code>)<span class="req-mark" aria-hidden="true">*</span></span>
+              <input id="calib-var-model" type="text" value="sensor.power_load_no_var_loads" aria-label="Load sensor entity ID for forecast calibration" />
+            </label>
+            <label>
+              <span class="field-label-row">History Days <button type="button" class="info-tip" aria-label="Total historical days retrieved for forecast calibration" data-tip="Total days of load history retrieved to benchmark forecast methods (default 90 days).">i</button></span>
+              <input id="calib-days-to-retrieve" type="number" min="14" step="1" value="90" aria-label="Calibration history days to retrieve" />
+            </label>
+            <label>
+              <span class="field-label-row">Test Window (days)</span>
+              <input id="calib-test-days" type="number" min="1" step="1" value="14" aria-label="Calibration held-out test window in days" />
+            </label>
+            <label>
+              <span class="field-label-row">Validation Window (days)</span>
+              <input id="calib-val-days" type="number" min="1" step="1" value="14" aria-label="Calibration validation window in days" />
+            </label>
+          </div>
+          <div class="thermal-tuning-actions">
+            <button type="button" id="forecast-calibration" class="action-btn">
+              Forecast Calibration
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 
     <div class="action-tab-panel" data-action-panel="ml-export" style="display: none">
-      <div class="action-btn-grid">
-        <button type="button" id="regressor-model-fit" class="action-btn">
-          ML Regressor Model Fit
-        </button>
-        <button type="button" id="regressor-model-predict" class="action-btn">
-          ML Regressor Model Predict
-        </button>
-        <div id="export-influxdb-section" class="inline-action-group">
-          <button type="button" id="export-influxdb-to-csv" class="action-btn">
-            Export InfluxDB to CSV
-          </button>
+      <div class="action-param-stack">
+        <div class="tool-callout-box">
+          <span class="tool-callout-badge" aria-hidden="true">i</span>
+          <div class="tool-callout-body">
+            <strong>ML Regressor &amp; Data Export:</strong> Train and query custom CSV-based scikit-learn regressors
+            (pre-filled with EMHASS's bundled <code>heating_prediction.csv</code> schema, e.g. predicting heating hours
+            from degree-days) or export historical InfluxDB sensor series directly to a clean CSV file in your
+            EMHASS <code>data/</code> directory.
+          </div>
+        </div>
+
+        <div class="thermal-load-card action-param-card">
+          <div class="thermal-load-card-head">
+            <strong>ML Regressor (Fit &amp; Predict from CSV)</strong>
+            <span class="card-subhint">Fields marked * are required by the regressor pipeline</span>
+          </div>
+          <div class="thermal-fields-grid">
+            <label>
+              <span class="field-label-row">CSV Filename<span class="req-mark" aria-hidden="true">*</span> <button type="button" class="info-tip" aria-label="CSV file inside EMHASS data directory used for training" data-tip="Name of the CSV file inside your EMHASS data/ folder (e.g. 'heating_prediction.csv' or a file created by Export InfluxDB to CSV).">i</button></span>
+              <input id="mlr-csv-file" type="text" value="heating_prediction.csv" aria-label="Training CSV filename in EMHASS data directory" />
+            </label>
+            <label>
+              <span class="field-label-row">Model Type<span class="req-mark" aria-hidden="true">*</span> <button type="button" class="info-tip" aria-label="Unique identifier for saving and loading the regressor pickle" data-tip="Unique model name saved as <model_type>_mlr.pkl. Use the same Model Type for Fit and Predict.">i</button></span>
+              <input id="mlr-model-type" type="text" value="heating_hours_degreeday" aria-label="ML regressor model type identifier" />
+            </label>
+            <label>
+              <span class="field-label-row">Regression Model<span class="req-mark" aria-hidden="true">*</span></span>
+              <select id="mlr-regression-model" aria-label="Scikit-learn regression model for CSV regressor">
+                <option value="AdaBoostRegressor" selected>AdaBoostRegressor</option>
+                <option value="RandomForestRegressor">RandomForestRegressor</option>
+                <option value="GradientBoostingRegressor">GradientBoostingRegressor</option>
+                <option value="ExtraTreesRegressor">ExtraTreesRegressor</option>
+                <option value="LinearRegression">LinearRegression</option>
+                <option value="RidgeRegression">RidgeRegression</option>
+                <option value="LassoRegression">LassoRegression</option>
+                <option value="ElasticNet">ElasticNet</option>
+                <option value="KNeighborsRegressor">KNeighborsRegressor</option>
+                <option value="DecisionTreeRegressor">DecisionTreeRegressor</option>
+                <option value="SVR">SVR</option>
+                <option value="MLPRegressor">MLPRegressor</option>
+              </select>
+            </label>
+            <label>
+              <span class="field-label-row">Feature Columns<span class="req-mark" aria-hidden="true">*</span> <button type="button" class="info-tip" aria-label="Input feature column names in the CSV file" data-tip="Comma-separated list (or JSON array) of input feature columns in the CSV file, e.g. 'degreeday, solar'.">i</button></span>
+              <input id="mlr-features" type="text" value="degreeday, solar" placeholder="degreeday, solar" aria-label="Comma-separated feature column names in CSV" />
+            </label>
+            <label>
+              <span class="field-label-row">Target Column<span class="req-mark" aria-hidden="true">*</span> <button type="button" class="info-tip" aria-label="Target column name in the CSV file to predict" data-tip="Name of the column in the CSV file that the regressor learns to predict (e.g. 'hour').">i</button></span>
+              <input id="mlr-target" type="text" value="hour" aria-label="Target column name to predict in CSV" />
+            </label>
+            <label>
+              <span class="field-label-row">Timestamp Column <button type="button" class="info-tip" aria-label="Optional timestamp column used to extract date features" data-tip="Column containing timestamps in the CSV (required when Date Features are specified; leave blank if none).">i</button></span>
+              <input id="mlr-timestamp" type="text" value="timestamp" placeholder="Optional, e.g. timestamp" aria-label="Optional timestamp column name in CSV" />
+            </label>
+            <label>
+              <span class="field-label-row">Date Features <button type="button" class="info-tip" aria-label="Calendar features extracted from the timestamp column" data-tip="Optional comma-separated calendar features extracted from Timestamp Column (supported: year, month, day_of_week, day_of_year, day, hour). Regardless of input order, EMHASS always appends selected calendar features in that fixed canonical order. Leave blank for none.">i</button></span>
+              <input id="mlr-date-features" type="text" value="month, day_of_week" placeholder="month, day_of_week" aria-label="Comma-separated date features extracted from timestamp" />
+            </label>
+            <label>
+              <span class="field-label-row">Predict Values (<code>new_values</code>)<span class="req-mark" aria-hidden="true">*</span> <button type="button" class="info-tip" aria-label="Numeric input vector for ML Regressor Model Predict" data-tip="Comma-separated numeric values (or JSON array) matching Feature Columns first, followed by any selected Date Features in EMHASS's fixed calendar order: year, month, day_of_week, day_of_year, day, hour (not the order typed in Date Features; e.g. '12.79, 4.766, 1, 2' for degreeday, solar, month, day_of_week).">i</button></span>
+              <input id="mlr-new-values" type="text" value="12.79, 4.766, 1, 2" placeholder="12.79, 4.766, 1, 2" aria-label="Comma-separated numeric feature values for regressor prediction" />
+              <small id="mlr-effective-order-hint" class="field-order-hint">Effective order: degreeday, solar, month, day_of_week</small>
+            </label>
+            <label>
+              <span class="field-label-row">Predict Entity ID</span>
+              <input id="mlr-predict-entity-id" type="text" value="sensor.mlr_predict" aria-label="Home Assistant entity ID for regressor prediction" />
+            </label>
+            <label>
+              <span class="field-label-row">Predict Unit</span>
+              <input id="mlr-predict-unit" type="text" value="h" aria-label="Unit of measurement for regressor prediction" />
+            </label>
+            <label>
+              <span class="field-label-row">Predict Friendly Name</span>
+              <input id="mlr-predict-friendly-name" type="text" value="mlr predictor" aria-label="Friendly name for regressor prediction sensor" />
+            </label>
+          </div>
+          <div class="action-btn-grid">
+            <button type="button" id="regressor-model-fit" class="action-btn primary-action">
+              ML Regressor Model Fit
+            </button>
+            <button type="button" id="regressor-model-predict" class="action-btn">
+              ML Regressor Model Predict
+            </button>
+          </div>
+        </div>
+
+        <div id="export-influxdb-section" class="thermal-load-card action-param-card" style="display: none">
+          <div class="thermal-load-card-head">
+            <strong>Export InfluxDB History to CSV</strong>
+            <span class="card-subhint">Pre-filled with your configured sensors; saves CSV inside EMHASS <code>data/</code></span>
+          </div>
+          <div class="thermal-fields-grid">
+            <label class="field-span-2">
+              <span class="field-label-row">Sensors List<span class="req-mark" aria-hidden="true">*</span> <button type="button" class="info-tip" aria-label="List of sensor entities to export from InfluxDB" data-tip="Comma-separated list (or JSON array) of Home Assistant / InfluxDB entity names to export, e.g. 'sensor.power_load_no_var_loads, sensor.power_photovoltaics'.">i</button></span>
+              <input id="export-sensor-list" type="text" value="sensor.power_load_no_var_loads, sensor.power_photovoltaics" placeholder="sensor.power_load_no_var_loads, sensor.power_photovoltaics" aria-label="Comma-separated sensor entity names to export from InfluxDB" />
+            </label>
+            <label>
+              <span class="field-label-row">CSV Filename<span class="req-mark" aria-hidden="true">*</span> <button type="button" class="info-tip" aria-label="Output CSV filename written to EMHASS data folder" data-tip="Output filename ending in .csv (saved inside your EMHASS data/ directory, ready for ML Regressor or analysis).">i</button></span>
+              <input id="export-csv-filename" type="text" value="influxdb_export.csv" placeholder="influxdb_export.csv" aria-label="Output CSV filename saved in EMHASS data folder" />
+            </label>
+            <label>
+              <span class="field-label-row">Start Time<span class="req-mark" aria-hidden="true">*</span> <button type="button" class="info-tip" aria-label="Start timestamp in ISO format" data-tip="Export window start timestamp in ISO format (e.g. '2026-01-01' or '2026-01-01 00:00:00', interpreted in your configured EMHASS timezone).">i</button></span>
+              <input id="export-start-time" type="text" value="2026-01-01 00:00:00" placeholder="YYYY-MM-DD HH:MM:SS" aria-label="Export start timestamp in ISO format" />
+            </label>
+            <label>
+              <span class="field-label-row">End Time (optional) <button type="button" class="info-tip" aria-label="Optional end timestamp in ISO format" data-tip="Export window end timestamp in ISO format. Leave blank to export up to the current time (now).">i</button></span>
+              <input id="export-end-time" type="text" placeholder="Leave blank for now" aria-label="Optional export end timestamp in ISO format" />
+            </label>
+            <label>
+              <span class="field-label-row">Resample Freq <button type="button" class="info-tip" aria-label="Pandas time resampling frequency" data-tip="Pandas time-bucket resampling interval (e.g. '1h', '30min', '15min', '1D').">i</button></span>
+              <input id="export-resample-freq" type="text" value="1h" placeholder="1h, 30min, 15min" aria-label="Pandas resampling frequency for exported CSV" />
+            </label>
+            <label>
+              <span class="field-label-row">Missing Values (NaN) <button type="button" class="info-tip" aria-label="How missing NaN data points are handled" data-tip="Strategy applied when resampled buckets contain missing (NaN) sensor readings.">i</button></span>
+              <select id="export-handle-nan" aria-label="Strategy for handling missing NaN values">
+                <option value="keep" selected>keep (leave NaN)</option>
+                <option value="interpolate">interpolate (linear)</option>
+                <option value="forward_fill">forward_fill (ffill)</option>
+                <option value="backward_fill">backward_fill (bfill)</option>
+                <option value="fill_zero">fill_zero (0)</option>
+                <option value="drop">drop (remove rows)</option>
+              </select>
+            </label>
+            <label>
+              <span class="field-label-row">Timestamp Column</span>
+              <input id="export-timestamp-col" type="text" value="timestamp" aria-label="Timestamp column name in exported CSV" />
+            </label>
+            <label>
+              <span class="field-label-row">Decimal Places</span>
+              <input id="export-decimal-places" type="number" min="0" max="10" step="1" value="2" aria-label="Rounding decimal places for exported numeric values" />
+            </label>
+          </div>
+          <div class="thermal-tuning-actions">
+            <button type="button" id="export-influxdb-to-csv" class="action-btn primary-action">
+              Export InfluxDB to CSV
+            </button>
+          </div>
         </div>
       </div>
     </div>

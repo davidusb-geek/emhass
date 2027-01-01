@@ -28,7 +28,7 @@ from functools import partial
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiofiles
-import orjson
+import meteorjson as orjson
 import pandas as pd
 import pytest
 import time_machine

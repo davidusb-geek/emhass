@@ -28,8 +28,8 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import aiofiles
 import aiohttp
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
@@ -63,6 +63,7 @@ from emhass.coordinator.site import (
     site_problem,
     site_token_secret_usable,
 )
+from emhass.scheduler import schedule_faults
 
 if TYPE_CHECKING:
     from emhass.machine_learning_forecaster import MLForecaster
@@ -2750,14 +2751,14 @@ def _per_inverter_shape_fault(
     return None
 
 
-def _align_one_inverter_pv_series(
+def _align_runtime_forecast_entry(
     label: str,
     entry,
     forecast_dates: list[str],
     optimization_time_step: int,
     time_zone,
 ) -> tuple[list | None, str | None]:
-    """Check one inverter's list or mapping and return it on the forecast grid."""
+    """Check one forecast list or mapping and return it on the forecast grid."""
     horizon = len(forecast_dates)
     if isinstance(entry, dict):
         invalid = describe_invalid_forecast_value(label, entry.items())
@@ -2779,6 +2780,47 @@ def _align_one_inverter_pv_series(
     if invalid is not None:
         return None, invalid
     return entry[:horizon], None
+
+
+def _align_per_load_cost_maps(optim_conf, forecast_dates, optimization_time_step, time_zone):
+    """Resolve timestamped overrides on the shared tariff grid, leaving lists and nulls alone."""
+    key = "cost_forecast_per_deferrable_load"
+    overrides = optim_conf.get(key)
+    if not isinstance(overrides, list) or not any(isinstance(v, dict) for v in overrides):
+        return
+
+    # The association loop can share the outer list with the caller. A later
+    # MPC request must align the original timestamps, not reuse this grid.
+    aligned = overrides.copy()
+    for index, entry in enumerate(overrides):
+        if not isinstance(entry, dict):
+            continue
+        label = f"{key}[{index}]"
+        if not entry:
+            raise RuntimeParamError(f"{label} must not be an empty timestamp map")
+        # Pandas silently drops NaT and resamples the entire source span
+        # before selecting the requested grid. Bound that work even for a
+        # short MPC horizon, without changing the shared tariff pipeline.
+        try:
+            times = pd.to_datetime(list(entry), format="ISO8601", utc=True)
+            if times.hasnans:
+                raise ValueError
+            span = times.max().value - times.min().value
+        except (TypeError, ValueError, OverflowError):
+            raise RuntimeParamError(f"{label} has an invalid timestamp") from None
+        step = pd.to_timedelta(optimization_time_step, "minutes").value
+        if span >= MAX_SAVED_TIME_STEPS * step:
+            raise RuntimeParamError(f"{label} spans too many time steps")
+        try:
+            values, fault = _align_runtime_forecast_entry(
+                label, entry, forecast_dates, optimization_time_step, time_zone
+            )
+        except OverflowError:
+            raise RuntimeParamError(f"{label} has an invalid timestamp") from None
+        if fault is not None:
+            raise RuntimeParamError(f"{label} requires ISO timestamps and finite numeric prices")
+        aligned[index] = values
+    optim_conf[key] = aligned
 
 
 def validate_and_align_per_inverter_pv_forecast(
@@ -2816,7 +2858,7 @@ def validate_and_align_per_inverter_pv_forecast(
         if inverter not in pv_set:
             aligned.append([])
             continue
-        values, fault = _align_one_inverter_pv_series(
+        values, fault = _align_runtime_forecast_entry(
             f"{forecast_key}[{inverter}]",
             entry,
             forecast_dates,
@@ -3974,6 +4016,10 @@ async def treat_runtimeparams(
                     type(tanks).__name__,
                 )
                 _restore_configured_shared_tanks(params, configured_shared_tanks)
+
+        _align_per_load_cost_maps(
+            params["optim_conf"], forecast_dates, optimization_time_step, time_zone
+        )
 
         # Treat passed forecast data lists. When an external P10
         # companion is supplied, P50/P10 are validated and aligned together below
@@ -5316,6 +5362,11 @@ def _add_pv_quantile_traces(
         )
 
 
+def _load_method_label(conf: dict) -> str:
+    method = conf.get("effective_load_forecast_method") or conf.get("load_forecast_method")
+    return {"naive": "Naive", "mlforecaster": "ML Forecaster"}.get(str(method), str(method or ""))
+
+
 def _build_forecast_method_badges(
     has_pv: bool,
     has_load: bool,
@@ -5346,7 +5397,7 @@ def _build_forecast_method_badges(
     if has_load and conf.get("load_forecast_method"):
         badge_items.append(
             f'<span class="method-badge method-load">Load Forecast Method: '
-            f"<strong>{html.escape(str(conf['load_forecast_method']))}</strong></span>"
+            f"<strong>{html.escape(_load_method_label(conf))}</strong></span>"
         )
     if conf.get("costfun"):
         badge_items.append(
@@ -5803,7 +5854,7 @@ def _build_load_effectiveness_figure(df: pd.DataFrame, ui_meta: dict) -> str | N
         return None
 
     optim_conf = ui_meta.get("optim_conf") or {}
-    method = str(optim_conf.get("load_forecast_method") or "configured")
+    method = _load_method_label(optim_conf) or "configured"
     hist_raw = ui_meta.get("load_history_series")
 
     fig = go.Figure()
@@ -9439,6 +9490,7 @@ BATT_ARRAY_PARAMS_PLANT_CONF: dict[str, bool | int | float] = {
     "battery_discharge_power_max": 1000,
     "battery_charge_power_max": 1000,
     "battery_self_discharge_power": 0,
+    "battery_active_power_loss": 0,
     "battery_discharge_efficiency": 0.95,
     "battery_charge_efficiency": 0.95,
     "battery_nominal_energy_capacity": 5000,
@@ -11607,6 +11659,7 @@ def config_value_faults(
             faults.append(str(exc))
     # The settings that size a run, held to the bounds a request is held to
     faults += bounded_value_faults(config, defaults, unchanged=current)
+    faults += schedule_faults(config)
     grid_fault = _grid_fault(config, defaults or {}, current)
     if grid_fault is not None:
         faults.append(grid_fault)

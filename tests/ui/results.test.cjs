@@ -47,3 +47,37 @@ test('invalid runtime input does not submit', async () => {
   assert.equal(s.ctx.fetchCalls, 0);
   assert.equal(s.classes.has('loading'), false);
 });
+
+test('load badge follows the displayed run and resets when results are cleared', () => {
+  const { ctx } = setup();
+  const badge = { dataset: { configured: 'Load: naive' } };
+  let result = { textContent: 'ML (24h) + Naive (24h)' };
+  ctx.document.querySelector = selector => ({
+    '#system-overview-badges .sys-load': badge,
+    '#template [data-plot-key="figure_pv_forecast"] .method-load strong': result,
+  })[selector];
+  ctx.syncLoadMethodBadge();
+  assert.equal(badge.textContent, 'Load: ML (24h) + Naive (24h)');
+  result = { textContent: 'ML Forecaster' };
+  ctx.syncLoadMethodBadge();
+  assert.equal(badge.textContent, 'Load: ML Forecaster');
+  result = null;
+  ctx.syncLoadMethodBadge();
+  assert.equal(badge.textContent, 'Load: naive');
+});
+
+for (const value of ['0.5 °C/h', 'Home Assistant Recorder History']) {
+  test(`load badge ignores unrelated report value ${value}`, () => {
+    const { ctx } = setup();
+    const badge = {
+      textContent: 'Load: ML (24h) + Naive (24h)',
+      dataset: { configured: 'Load: naive' },
+    };
+    ctx.document.querySelector = selector => ({
+      '#system-overview-badges .sys-load': badge,
+      '#template .method-load strong': { textContent: value },
+    })[selector];
+    ctx.syncLoadMethodBadge();
+    assert.equal(badge.textContent, 'Load: naive');
+  });
+}

@@ -32,7 +32,7 @@ import threading
 import time
 from datetime import UTC, datetime, timedelta
 
-import orjson
+import meteorjson as orjson
 import pandas as pd
 import pytest
 
