@@ -8658,6 +8658,38 @@ class Optimization:
             )
         return below_min
 
+    @staticmethod
+    def _has_building_demand(tank):
+        """Whether the tank carries the fields of the physics building demand."""
+        return all(
+            key in tank for key in ("u_value", "envelope_area", "ventilation_rate", "heated_volume")
+        )
+
+    def _zone_internal_gains(self, tank, tank_id, p_load, required_len):
+        """Internal gains of a building zone (kWh/step): the share of the household
+        load forecast (W) that ends up as heat inside. Zero without a factor, and for
+        a building_demand tank, which already gets them inside its physics demand.
+
+        heat_topology already checks the range; a shared_thermal_tanks list sent at
+        runtime does not go through it, so the factor is checked here too.
+        """
+        raw = tank.get("internal_gains_factor")
+        if tank.get("loss_coefficient") is None or raw is None:
+            return np.zeros(required_len)
+        try:
+            factor = np.nan if isinstance(raw, bool) else float(raw)
+        except (TypeError, ValueError, OverflowError):
+            factor = np.nan
+        if not 0 <= factor <= 1:  # also refuses NaN
+            raise ValueError(
+                f"Shared tank {tank_id}: internal_gains_factor must be a number "
+                f"between 0 and 1, got {raw!r}"
+            )
+        if factor == 0 or self._has_building_demand(tank):
+            return np.zeros(required_len)
+        load_w = np.asarray(p_load, dtype=float).reshape(-1)[:required_len]
+        return load_w * factor / 1000.0 * self.time_step
+
     def _add_shared_thermal_tank_constraints(
         self, constraints, tank_idx, data_opt, p_load, transfer_vars=None
     ):
@@ -8782,9 +8814,7 @@ class Optimization:
                     )[:required_len]
                 )
             )
-        if all(
-            key in tank for key in ["u_value", "envelope_area", "ventilation_rate", "heated_volume"]
-        ):
+        if self._has_building_demand(tank):
             # Without an explicit target, a building-only store is assumed to be
             # the room itself (its floor is the indoor target). A combi tank with
             # a draw-off profile is a hot-water store, whose floor is far above
@@ -8873,6 +8903,11 @@ class Optimization:
             dt_h = self.freq.total_seconds() / 3600.0
             window_gain = ghi * float(tank["window_area"]) * shgc / 1000.0 * dt_h
             thermal_balance = thermal_balance - window_gain
+
+        # Internal gains of a building zone, as for the windows above.
+        thermal_balance = thermal_balance - self._zone_internal_gains(
+            tank, tank_id, p_load, required_len
+        )
 
         tank_sense_norm = utils.normalize_heat_cool_mode(
             tank.get("sense") or "heat",
@@ -9603,6 +9638,9 @@ class Optimization:
                         "q_var": rq,
                         "loss_coefficient": float(rtgt.get("loss_coefficient") or 0.0),
                         "desired": rdes_v,
+                        "internal_gains": self._zone_internal_gains(
+                            rtgt, tr["to"], p_load, required_len
+                        ),
                     }
                 )
             if coupled is not None and dp_hp_info.get("sense") == "cool":
@@ -9799,9 +9837,10 @@ class Optimization:
                     realised = np.asarray(rcv["q_var"].value, dtype=float) * dt
                     mb = min(len(ext), len(realised))
                     ext[:mb] -= realised[:mb]  # back out the banking-inflated realised flow
-                    need = (
-                        np.maximum(rcv["loss_coefficient"] * (rcv["desired"] - outdoor_full), 0.0)
-                        * dt
+                    need = np.maximum(
+                        rcv["loss_coefficient"] * (rcv["desired"] - outdoor_full) * dt
+                        - rcv["internal_gains"][: len(outdoor_full)],
+                        0.0,
                     )
                     mn = min(len(ext), len(need))
                     ext[:mn] += need[:mn]  # add the receiver's true comfort demand

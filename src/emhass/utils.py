@@ -1518,6 +1518,7 @@ def compile_heat_topology(topology: dict) -> dict:
         #   loss_coefficient (kW/K)  - state-dependent loss UA*(T-outdoor)
         #   thermal_inertia  (h)     - lag between heat input and temperature
         #   window_area (m2) + shgc - solar gain through glazing (offsets heating)
+        #   internal_gains_factor   - share of the load forecast released as heat inside
         # Each field must be a finite number in its physical range: a bad value
         # would otherwise pass the save and fail every optimization run.
         for _zone_key, _is_valid, _range in (
@@ -1526,6 +1527,7 @@ def compile_heat_topology(topology: dict) -> dict:
             ("thermal_inertia", lambda v: v >= 0, ">= 0 h"),
             ("window_area", lambda v: v >= 0, ">= 0 m2"),
             ("shgc", lambda v: 0 <= v <= 1, "between 0 and 1"),
+            ("internal_gains_factor", lambda v: 0 <= v <= 1, "between 0 and 1"),
         ):
             raw = s.get(_zone_key)
             if raw is None:

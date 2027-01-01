@@ -301,6 +301,7 @@ are optional; without them a storage is a water tank as before.
 | `thermal_inertia` | hours | Delay between the storage's own source heat and the temperature response, as in the thermal model. Applied in whole timesteps (rounded down) and capped at the horizon. Transfers are not lagged, so on a storage fed only by transfers it is ignored (with a warning). Over the first lagged steps only heat already in flight (`prior_heat`) arrives, so the minimum temperature there is priced rather than hard. |
 | `prior_heat` | kWh per step | Heat the storage's sources already produced that is still in flight because of `thermal_inertia`, oldest first. Usually sent per run with `shared_tank_prior_heat` instead; see [Rolling MPC](#rolling-mpc). |
 | `window_area`, `shgc` | m2, fraction | Solar gain through glazing from the GHI forecast (`window_area * shgc * GHI`), which offsets the zone's heating need. `shgc` defaults to `0.6`. Applied only to a zone with `loss_coefficient`, and only when the weather data has GHI (open-meteo); otherwise it is zero. |
+| `internal_gains_factor` | fraction | Share of the household load forecast (0 to 1) that ends up as heat inside the zone (appliances, lighting, cooking), which offsets its heating need: `internal_gains_factor * load`. Default `0`. Applied only to a zone with `loss_coefficient`. The load forecast does not include the deferrable loads. Leave out the share used outside the heated space, and do not send the same gains again in a `profile` consumer. |
 
 For example, a house held between 19.5 and 21.5 degrees Celsius, with a
 soft target of 20.5, on a 48-step horizon (Python notation; convert it to JSON
@@ -335,7 +336,8 @@ its final value, but a maximum-temperature array is not currently extended.
 Consumers are folded into their target storage:
 
 - `type: "profile"` supplies `profile`, a daily draw-off profile in kWh per
-  timestep. EMHASS repeats it to fill a longer horizon.
+  timestep. EMHASS repeats it to fill a longer horizon. A negative value is a
+  heat gain; see [Internal gains and stoves](#internal-gains-and-stoves).
 - `type: "building_demand"` supplies the building-physics or degree-day fields
   described in [Thermal battery](thermal_battery.md). With the physics model
   (`u_value`, `envelope_area`, `ventilation_rate`, `heated_volume`), the
@@ -356,6 +358,82 @@ standing loss is counted once: the flat `thermal_loss` when a draw-off profile
 is present, otherwise the indoor/outdoor loss. Set `indoor_target_temperature`
 on the `building_demand` consumer; without it, a combi tank computes the
 building demand against 20 degrees Celsius.
+
+### Internal gains and stoves
+
+On a building zone (`loss_coefficient`), how to model heat that does not come
+from the main heating depends on who decides when it is produced:
+
+| Heat | Who decides | Model it as |
+| --- | --- | --- |
+| Appliances, lighting, cooking | nobody, EMHASS forecasts the load | `internal_gains_factor` on the zone |
+| Occupants | nobody, it can only be estimated | a `profile` consumer with negative values |
+| Log stove lit by hand | you, EMHASS cannot start it | a `profile` consumer with negative values, over the hours you plan to burn |
+| Pellet stove that can be started remotely | EMHASS | a source with its own `cost_track` |
+
+A gain is heat the sources then do not have to make, and the zone's loss stays
+`UA * (T - outdoor)`. Values are in kWh per timestep: a stove giving 5 kW to the
+room is `-2.5` per 30-minute step. Use one consumer per kind of gain; they are
+added together:
+
+```json
+"consumers": [
+  {"id": "occupants", "type": "profile", "target": "house", "profile": [-0.1, -0.1, "..."]},
+  {"id": "wood_stove", "type": "profile", "target": "house", "profile": [0, 0, "...", -2.5, -2.5, 0]}
+]
+```
+
+The first value is the first timestep of the horizon, not midnight, so rebuild
+the profile for each run. Make it cover the whole horizon, with zeros when the
+stove is out: a shorter one is repeated, and the stove would burn again the next
+day. Only send a fire you are sure of, because the plan heats less before it.
+
+`internal_gains_factor` and a `profile` add up, so do not put the heat of the
+household load in the profile as well.
+
+Many stoves only report on or off (a status, a smart plug, a flue temperature
+above a threshold). That is enough: when the stove is on, assume its average
+heat output for the hours a fire usually still lasts. This Home Assistant
+template returns the profile for a 30-minute step and a 48-step horizon; the
+entity and the first four values are yours to adapt:
+
+```jinja
+{% set heat_kw = 5 %}
+{% set hours_left = 2 %}
+{% set step_h = 0.5 %}
+{% set horizon = 48 %}
+{% set burning = is_state('binary_sensor.stove', 'on') %}
+{% set n = [(hours_left / step_h) | round(0, 'ceil') | int, horizon] | min if burning else 0 %}
+{{ [-heat_kw * step_h] * n + [0] * (horizon - n) }}
+```
+
+With re-planning on every run, the gain appears when the stove is lit and is
+gone once it reports off. A sensor that is unavailable counts as off, so the
+plan never relies on a fire that is not confirmed.
+
+A pellet stove that EMHASS may start is a source like a boiler. Its power is
+the fuel input in W, `efficiency` converts it to heat, `electric: false` keeps
+the fuel out of the electric balance, and the cost track is the pellet price
+per kWh of fuel:
+
+```json
+"sources": [
+  {"id": "pellet_stove", "type": "constant_efficiency", "electric": false,
+   "efficiency": 0.9, "nominal_power": 8000, "min_power": 2500,
+   "treat_as_semi_cont": false, "cost_track": "pellets"}
+],
+"flows": [{"from": "pellet_stove", "to": "house"}],
+"cost_tracks": {"pellets": [0.07, 0.07, "..."]}
+```
+
+The plan then uses the stove when its heat is cheaper than the heat pump's, or
+when the heat pump alone is too small. A pellet stove that runs on its own
+thermostat, outside EMHASS, is a gain, like the log stove. Do not model the same
+stove both ways.
+
+On a storage with a `building_demand` consumer, set `internal_gains_factor` on
+that consumer, and avoid a negative `profile`: a `profile` there switches the
+standing loss to the flat `thermal_loss`.
 
 ### Cost tracks
 
