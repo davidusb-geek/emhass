@@ -5,7 +5,7 @@ import asyncio
 import logging
 import pathlib
 
-import orjson
+import meteorjson as orjson
 import pytest
 
 from emhass import utils
