@@ -323,6 +323,7 @@ async function getTemplate() {
   clearStickyTables();
   resultsTemplateVersion += 1;
   templateDiv.innerHTML = htmlTemplateData; //override container inner html with new data
+  syncLoadMethodBadge();
   let scripts = Array.from(templateDiv.getElementsByTagName("script")); //replace script tags manually
   for (const script of scripts) {
     let TempScript = document.createElement("script");
@@ -1424,6 +1425,16 @@ function updateOptimStatusFromDom(templateDiv) {
   }
 }
 
+// Results and configuration load independently. Prefer the displayed run on either refresh.
+function syncLoadMethodBadge() {
+  const badge = document.querySelector?.("#system-overview-badges .sys-load");
+  if (!badge) return;
+  const method = document.querySelector(
+    '#template [data-plot-key="figure_pv_forecast"] .method-load strong'
+  )?.textContent;
+  badge.textContent = method ? "Load: " + method : badge.dataset.configured;
+}
+
 function renderSystemOverviewBadges(config) {
   const strip = document.getElementById("system-overview-badges");
   if (!strip || !config || typeof config !== "object") {
@@ -1500,8 +1511,10 @@ function renderSystemOverviewBadges(config) {
     const span = document.createElement("span");
     span.className = "sys-badge " + badge.cls;
     span.textContent = badge.text;
+    if (badge.cls === "sys-load") span.dataset.configured = badge.text;
     strip.appendChild(span);
   }
+  syncLoadMethodBadge();
 }
 
 async function loadSystemOverviewBadges() {

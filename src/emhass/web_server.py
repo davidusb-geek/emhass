@@ -2114,6 +2114,17 @@ def _attach_ui_metadata(
     elif isinstance(raw_step, int | float) and raw_step > 0:
         step_hours = float(raw_step) / 60.0
 
+    # Report the actual split, including cutoffs between steps and truncated MPC plans.
+    load = input_data_dict.get("p_load_forecast")
+    ml_steps = load.attrs.get("ml_steps") if isinstance(load, pd.Series) else None
+    if ml_steps is not None and step_hours and 0 < ml_steps < len(opt_res):
+        ml_hours = ml_steps * step_hours
+        naive_hours = (len(opt_res) - ml_steps) * step_hours
+        optim_conf = {
+            **optim_conf,
+            "effective_load_forecast_method": f"ML ({ml_hours:g}h) + Naive ({naive_hours:g}h)",
+        }
+
     opt_res.attrs["emhass_ui_meta"] = {
         "emhass_version": last_run.emhass_version(),
         "last_run": last_run_snap,
@@ -2127,6 +2138,7 @@ def _attach_ui_metadata(
                 "is_electric_load",
                 "number_of_deferrable_loads",
                 "load_forecast_method",
+                "effective_load_forecast_method",
                 "weather_forecast_method",
                 "weather_forecast_pv_quantile_bias",
                 "optimization_backend",

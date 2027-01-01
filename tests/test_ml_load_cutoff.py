@@ -42,6 +42,7 @@ def test_elapsed_cutoff(tmp_path, start, step, count, cutoff, split):
     fc, history = forecast(tmp_path, start, step, count, cutoff)
     naive = fc._get_load_forecast_naive(history)["yhat"]
     result = asyncio.run(fc.get_load_forecast(method="mlforecaster"))
+    assert result.attrs["ml_steps"] == split
     assert result.index.equals(fc.forecast_dates)
     assert (result.iloc[:split] == 500).all()
     pd.testing.assert_series_equal(result.iloc[split:], naive.iloc[split:], check_names=False)
@@ -53,6 +54,7 @@ def test_no_naive_when_disabled_or_outside_horizon(tmp_path, cutoff):
     fc, _ = forecast(tmp_path, "2026-01-10", 15, 96, cutoff)
     fc._get_load_forecast_naive = Mock(side_effect=AssertionError)
     result = asyncio.run(fc.get_load_forecast(method="mlforecaster"))
+    assert "ml_steps" not in result.attrs
     assert (result == 500).all()
 
 
