@@ -9057,7 +9057,9 @@ class Optimization:
                 xfer_net = xfer_net - q_var[:-1] * self.time_step
                 xfer_last = xfer_last - q_var[-1] * self.time_step
             if tank_id in (tr["to"], tr["from"]):
-                xfer_last_span += float(tr["max_transfer_power"]) / 1000 * self.time_step
+                # A passive flow has no power limit: bound it as an unset limit is.
+                max_w = 1e6 if tr.get("passive") else float(tr["max_transfer_power"])
+                xfer_last_span += max_w / 1000 * self.time_step
 
         # First-order thermal dynamics: T[t+1] = T[t] + conversion*(heat - demand - loss).
         # sense_coeff flips the SOURCE term so a cool-sense tank's sources remove heat
@@ -9216,6 +9218,40 @@ class Optimization:
                     breach,
                     "minimum" if is_cool else "maximum",
                 )
+
+        # A passive flow cannot be switched off, so the storage it feeds has no say
+        # in the heat it gets: a cold slab can let the room fall below its minimum
+        # and a hot one push it past its maximum, whatever the plan does. Price the
+        # receiver's bounds instead of making the run infeasible; the penalty
+        # dominates energy prices, so they hold wherever a plan can hold them. The
+        # hard limit moves out by THERMAL_FREE_GAIN_RELIEF to keep big-M terms finite.
+        # A storage that passes the heat on through a passive flow of its own (a slab
+        # between the heating water and the room) keeps its hard bounds. The DP COP
+        # refinement knows nothing of the priced bounds: it keeps the configured band.
+        dp_min_temperatures, dp_max_temperatures = min_temperatures_list, max_temperatures_list
+        bound_penalty = SHARED_TANK_START_RECOVERY_PENALTY
+        passive_flows = [tr for tr in self._get_tank_transfers() if tr.get("passive")]
+        passive_receiver = any(tr["to"] == tank_id for tr in passive_flows) and not any(
+            tr["from"] == tank_id for tr in passive_flows
+        )
+        if passive_receiver:
+            # Under self-consumption grid import costs SELF_CONSUMPTION_BIGM times the
+            # tariff: scale the penalty alike, so the bounds still win against it.
+            if self.costfun == "self-consumption":
+                bound_penalty *= SELF_CONSUMPTION_BIGM
+            min_temperatures_list = list(min_temperatures_list)
+            max_temperatures_list = list(max_temperatures_list)
+            for t in range(1, required_len):
+                low = min_temperatures_list[t] if t < len(min_temperatures_list) else None
+                if low is not None and not np.isnan(low):
+                    recovery_idx.append(t)
+                    recovery_floor.append(low)
+                    min_temperatures_list[t] = low - THERMAL_FREE_GAIN_RELIEF
+                high = max_temperatures_list[t] if t < len(max_temperatures_list) else None
+                if high is not None and not np.isnan(high):
+                    relief_idx.append(t)
+                    relief_limit.append(high)
+                    max_temperatures_list[t] = high + THERMAL_FREE_GAIN_RELIEF
 
         # Hard min/max temperature bounds (shared helper; index 0 already pinned).
         self._add_temp_bound(
@@ -9510,11 +9546,15 @@ class Optimization:
         # degree below it so the tank recovers as fast as its sources allow.
         if recovery_idx:
             shortfall = cp.pos(np.array(recovery_floor) - predicted_temp[recovery_idx])
-            recovery_term = -SHARED_TANK_START_RECOVERY_PENALTY * cp.sum(shortfall)
+            recovery_term = -bound_penalty * cp.sum(shortfall)
+            if passive_receiver:
+                self._passive_bound_misses.append(cp.sum(shortfall))
             penalty_term = recovery_term if penalty_term is None else penalty_term + recovery_term
         if relief_idx:
             excess = cp.pos(predicted_temp[relief_idx] - np.array(relief_limit))
-            relief_term = -SHARED_TANK_START_RECOVERY_PENALTY * cp.sum(excess)
+            relief_term = -bound_penalty * cp.sum(excess)
+            if passive_receiver:
+                self._passive_bound_misses.append(cp.sum(excess))
             penalty_term = relief_term if penalty_term is None else penalty_term + relief_term
 
         # Register a heat-pump tank for the post-solve DP COP refinement. We capture
@@ -9674,10 +9714,10 @@ class Optimization:
                         "outdoor": np.asarray(outdoor_temp_arr, dtype=float),
                         "start_temperature": float(start_temperature),
                         "min_temp": min(
-                            (v for v in min_temperatures_list if v is not None), default=20.0
+                            (v for v in dp_min_temperatures if v is not None), default=20.0
                         ),
                         "max_temp": max(
-                            (v for v in max_temperatures_list if v is not None), default=65.0
+                            (v for v in dp_max_temperatures if v is not None), default=65.0
                         ),
                         "hp": dp_hp_info,
                         "backup": backup,
@@ -10019,6 +10059,8 @@ class Optimization:
         # would then be None: a silently corrupted/empty plan. Snapshot the good static
         # values and restore them whenever the re-solve is rejected.
         saved_values = [(v, v.value) for v in self.prob.variables()]
+        bound_misses = getattr(self, "_passive_bound_misses", [])
+        static_miss = sum(float(m.value) for m in bound_misses)
         try:
             # Half the time budget: the main solve may already have spent the full
             # limit. prob2 is a new cp.Problem, so the solver starts cold; the
@@ -10035,6 +10077,16 @@ class Optimization:
                 prob2.value,
                 prob2.status == "user_limit" and self._has_feasible_incumbent(prob2),
             ):
+                # The temperature cap from the DP can starve a room fed by a passive
+                # flow. Hard bounds would make that re-solve infeasible; the priced
+                # ones let it through, so reject it here.
+                if sum(float(m.value) for m in bound_misses) > static_miss + 0.1:
+                    _restore_static_solve(saved_values)
+                    self.logger.warning(
+                        "DP COP refinement would push a passively fed storage further past "
+                        "its temperature bounds; keeping static solve"
+                    )
+                    return
                 return prob2  # hand it to the caller; never replace the cached self.prob (#1048)
             else:
                 _restore_static_solve(saved_values)
@@ -10848,10 +10900,14 @@ class Optimization:
         transfers = self._get_tank_transfers()
         transfer_vars = {}
         for tr in transfers:
-            q_var = cp.Variable(
-                self.num_timesteps, nonneg=True, name=f"xfer_{tr['from']}_{tr['to']}"
-            )
-            constraints.append(q_var <= tr["max_transfer_power"] / 1000.0)
+            if tr.get("passive"):
+                # Signed: a passive flow runs backwards when the receiver is warmer.
+                q_var = cp.Variable(self.num_timesteps, name=f"xfer_{tr['from']}_{tr['to']}")
+            else:
+                q_var = cp.Variable(
+                    self.num_timesteps, nonneg=True, name=f"xfer_{tr['from']}_{tr['to']}"
+                )
+                constraints.append(q_var <= tr["max_transfer_power"] / 1000.0)
             transfer_vars[(tr["from"], tr["to"])] = q_var
 
         # Process shared thermal tanks once each, after the per-load loop. Each
@@ -10860,6 +10916,8 @@ class Optimization:
         tank_temp_by_id = {}
         self._shared_tank_end = {}
         self._shared_tank_reach = {}
+        # Degrees past the priced bounds of passive receivers, summed over the steps.
+        self._passive_bound_misses = []
         # Delivered-heat terms of the capped flows, by source (see the joint cap below).
         self._thermal_cap_flows = {}
         self._dp_tank_entries = []  # reset the DP COP-refinement registry for this build
@@ -10904,7 +10962,21 @@ class Optimization:
             q_var = transfer_vars[(tr["from"], tr["to"])]
             t_from = tank_temp_by_id.get(tr["from"])
             t_to = tank_temp_by_id.get(tr["to"])
-            if t_from is not None and t_to is not None:
+            if t_from is not None and t_to is not None and tr.get("passive"):
+                # Passive: q = k * (T_from - T_to), taken at the END of each step
+                # (implicit Euler). Unlike the start-of-step gradient, this cannot
+                # overshoot: one step never moves more heat than it takes to
+                # equalise the two storages, however large k * dt is. The last
+                # step ends past the horizon: use both modelled end temperatures.
+                k_xfer = tr["transfer_coefficient"]
+                constraints.append(q_var[:-1] == k_xfer * (t_from[1:] - t_to[1:]))
+                end_from = self._shared_tank_end.get(tr["from"])
+                end_to = self._shared_tank_end.get(tr["to"])
+                if end_from is not None and end_to is not None:
+                    constraints.append(q_var[-1] == k_xfer * (end_from[0] - end_to[0]))
+                else:
+                    constraints.append(q_var[-1] == k_xfer * (t_from[-1] - t_to[-1]))
+            elif t_from is not None and t_to is not None:
                 k_xfer = tr["transfer_coefficient"]
                 qmax = tr["max_transfer_power"] / 1000.0
                 xfer_on = cp.Variable(
@@ -13830,6 +13902,7 @@ class Optimization:
             }
             original_transfer_vars = getattr(self, "transfer_vars", {})
             original_dp_tank_entries = self._dp_tank_entries
+            original_passive_bound_misses = self._passive_bound_misses
             original_semi_cont_on_level = self._semi_cont_on_level
             original_semi_cont_remainder = self._semi_cont_remainder
 
@@ -13951,6 +14024,7 @@ class Optimization:
                         self.vars.pop(key, None)
                 self.transfer_vars = original_transfer_vars
                 self._dp_tank_entries = original_dp_tank_entries
+                self._passive_bound_misses = original_passive_bound_misses
                 self._semi_cont_on_level = original_semi_cont_on_level
                 self._semi_cont_remainder = original_semi_cont_remainder
                 for k, params in self.param_thermal.items():

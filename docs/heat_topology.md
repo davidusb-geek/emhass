@@ -565,14 +565,40 @@ buffer feeding a room through its emitters:
 
 | Field | Units | Description |
 | --- | --- | --- |
-| `transfer_coefficient` | kW/K | Emitter conductance, positive; default `1.0`. The transfer is at most `transfer_coefficient * (T_from - T_to)`, both at the start and at the end of the step. |
-| `max_transfer_power` | W | Maximum transferred heat power, positive; default unlimited. |
+| `transfer_coefficient` | kW/K | Emitter conductance, positive; default `1.0`. A pumped transfer is at most `transfer_coefficient * (T_from - T_to)`, both at the start and at the end of the step. |
+| `max_transfer_power` | W | Maximum transferred heat power, positive; default unlimited. Not allowed on a passive flow. |
+| `passive` | true/false | Default `false`. A passive flow has no pump: it always carries `transfer_coefficient * (T_from - T_to)`, taken at the end of the step, in either direction. |
 
-Heat only flows from the hotter storage to the cooler one: when the receiver is
-as warm as the feeder or warmer, the transfer is zero, and a step never ends
-with the receiver warmer than its feeder. A storage that is only fed by a
-transfer (no source flow) still gets a temperature state, but no
-`min_temp_heater` / `max_temp_heater` / `target_temp_heater` columns.
+A transfer is pumped unless it is marked `passive`. A pumped transfer only
+flows from the hotter storage to the cooler one: when the receiver is as warm as
+the feeder or warmer, the transfer is zero, and a step never ends with the
+receiver warmer than its feeder. A storage that is only fed by a transfer (no
+source flow) still gets a temperature state, but no `min_temp_heater` /
+`max_temp_heater` / `target_temp_heater` columns.
+
+A pumped transfer may carry anything between zero and that limit, so the plan
+can hold heat back in the feeder. That fits a buffer behind a circulator, not a
+floor slab, which gives its heat to the room air whether the plan wants it or
+not. For a slab, set `passive: true` on the slab-to-air flow: the transfer then
+always equals `transfer_coefficient * (T_from - T_to)` and runs backwards
+(a negative `P_transfer_*`) when the air is warmer than the slab. With two
+storages (slab heated by the source, air losing to outdoor through its
+`loss_coefficient`) this is a two-node (2R2C) floor-heating model. The transfer
+uses the temperatures at the end of the step, so a large coefficient cannot make
+it overshoot.
+
+Nothing can stop a passive flow, so the bounds of the storage it feeds depend on
+the slab: a cold slab can let the room drop below its minimum, a hot one can push
+it past its maximum, whatever the plan does. The minimums and maximums of that
+storage are therefore priced instead of hard, with the penalty used for a storage
+that starts below its minimum. They hold wherever a plan can hold them; otherwise
+the plan gets as close as it can. The bounds of a storage that feeds a passive
+flow (a slab maximum, for example) stay hard, also when another passive flow
+feeds it.
+
+```json
+{"from": "slab", "to": "air", "transfer_coefficient": 1.0, "passive": true}
+```
 
 ## Publishing results
 
@@ -600,11 +626,12 @@ A storage fed only by a transfer has no load of its own; its temperature is in
 `predicted_temp_heater{k}` with `k` equal to the number of deferrable loads plus
 its position in the tank list (its position in `storage`, after any manual
 `shared_thermal_tanks` in extend mode). Each transfer adds a `P_transfer_{from}_{to}` column
-to the result (delivered heat, W): the schedule to drive the circulation pump
-with. Both the transfer-only storage's temperature and the `P_transfer_*`
-columns are in the result CSV and the `/api/v1/plan` output, but they are not
-published as Home Assistant sensors, because neither belongs to a deferrable
-load.
+to the result (delivered heat, W). For a pumped transfer it is the schedule to
+drive the circulation pump with. For a `passive` one it only predicts the heat
+that flows by itself, negative when it flows back. Both the transfer-only
+storage's temperature and the `P_transfer_*` columns are in the result CSV and
+the `/api/v1/plan` output, but they are not published as Home Assistant sensors,
+because neither belongs to a deferrable load.
 
 ### Rolling MPC
 

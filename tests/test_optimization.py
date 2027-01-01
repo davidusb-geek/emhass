@@ -17352,6 +17352,170 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(temp[1:].min(), 19.5 - 0.01)
         self.assertLessEqual(temp[-1], 21.5 + 0.01)
 
+    def _slab_and_air(self, passive, slab_start=24.0, air_start=20.0, outdoor=5.0):
+        """A heated slab (load 0) giving heat to the room air through a
+        transfer; the air loses to outdoor. A 2R2C floor-heating model."""
+        slab = self._zone("slab", slab_start, [0], mass=8.0, ua=0.0, lo=15.0, hi=29.0)
+        air = self._zone("air", air_start, [], mass=1.5, ua=0.25, lo=19.5, hi=26.0)
+        transfer = {"from": "slab", "to": "air", "transfer_coefficient": 1.0}
+        if passive:
+            transfer["passive"] = True
+        else:
+            transfer["max_transfer_power"] = 1e6
+        return self._solve_tanks(
+            [slab, air], transfers=[transfer], outdoor=outdoor, price=0.25, nominal=6000
+        )
+
+    def test_passive_transfer_follows_the_temperature_difference(self):
+        """A passive transfer always carries k * (T_from - T_to) (end of step):
+        the optimizer cannot hold heat back in the slab, as it can with a pumped
+        transfer, where anything from 0 up to k * (T_from - T_to) is allowed."""
+        opt, res = self._slab_and_air(passive=True)
+        self.assertEqual(opt.optim_status, "Optimal")
+        q = res["P_transfer_slab_air"].to_numpy(dtype=float)  # W
+        t_slab = res["predicted_temp_heater0"].to_numpy(dtype=float)
+        t_air = res["predicted_temp_heater2"].to_numpy(dtype=float)
+        # Temperatures are rounded to 0.01 degrees in the results: 1 kW/K * 0.01 K.
+        np.testing.assert_allclose(q[:-1], 1000.0 * (t_slab[1:] - t_air[1:]), atol=12.0)
+
+    def test_passive_transfer_runs_backwards_when_the_receiver_is_warmer(self):
+        """Air warmer than the slab on a mild day: a passive transfer carries
+        heat back into the slab (negative), where a pumped transfer would only
+        stop."""
+        opt, res = self._slab_and_air(passive=True, slab_start=22.0, air_start=25.5, outdoor=20.0)
+        self.assertEqual(opt.optim_status, "Optimal")
+        q = res["P_transfer_slab_air"].to_numpy(dtype=float)
+        self.assertLess(q[0], -100.0)
+        opt, res = self._slab_and_air(passive=False, slab_start=22.0, air_start=25.5, outdoor=20.0)
+        self.assertGreaterEqual(res["P_transfer_slab_air"].to_numpy(dtype=float)[0], -1e-6)
+
+    def test_passive_transfer_from_a_cold_slab_prices_the_air_minimum(self):
+        """The air starts inside its band but the slab is too cold to keep it
+        there, and nothing can hold the heat back: the minimum is priced, the
+        source runs flat out, and the air recovers instead of the run being
+        infeasible."""
+        opt, res = self._slab_and_air(passive=True, slab_start=18.5)
+        self.assertEqual(opt.optim_status, "Optimal")
+        t_air = res["predicted_temp_heater2"].to_numpy(dtype=float)
+        self.assertLess(t_air.min(), 19.5 - 0.5)
+        np.testing.assert_allclose(res["P_deferrable0"].to_numpy(dtype=float)[:6], 6000.0, atol=1.0)
+        self.assertGreaterEqual(t_air[-1], 19.5 - 0.01)
+
+    def test_passive_transfer_from_a_hot_slab_prices_the_air_maximum(self):
+        """A slab that is already too hot carries the air past its maximum with
+        the source off: the maximum is priced and nothing is heated meanwhile."""
+        opt, res = self._slab_and_air(passive=True, slab_start=28.9, air_start=25.5, outdoor=20.0)
+        self.assertEqual(opt.optim_status, "Optimal")
+        t_air = res["predicted_temp_heater2"].to_numpy(dtype=float)
+        self.assertGreater(t_air.max(), 26.0 + 0.5)
+        # A step that ends above the maximum had no heating.
+        ends_above = np.where(t_air[1:] > 26.0 + 0.01)[0]
+        self.assertLess(res["P_deferrable0"].to_numpy(dtype=float)[ends_above].max(), 1.0)
+
+    def test_passive_receiver_bounds_hold_under_self_consumption(self):
+        """Self-consumption prices grid import SELF_CONSUMPTION_BIGM times the
+        tariff. The priced bounds scale alike: a minimum the plan can hold is not
+        given up to import less."""
+        self.costfun = "self-consumption"
+        slab = self._zone("slab", 24.0, [0], mass=8.0, ua=0.0, lo=15.0, hi=29.0)
+        air = self._zone("air", 20.0, [], mass=8.0, ua=0.25, lo=19.5, hi=26.0)
+        flow = {"from": "slab", "to": "air", "transfer_coefficient": 1.0, "passive": True}
+        opt, res = self._solve_tanks(
+            [slab, air], transfers=[flow], outdoor=5.0, price=0.25, nominal=6000
+        )
+        self.assertEqual(opt.optim_status, "Optimal")
+        self.assertGreaterEqual(res["predicted_temp_heater2"].min(), 19.5 - 0.01)
+
+    def test_passive_receiver_keeps_its_configured_band_in_the_dp(self):
+        """Pricing the receiver's bounds must not widen the temperature range the DP
+        COP refinement works in: it would then value the COP on a temperature the
+        plan never goes to."""
+        self.optim_conf["cop_solver"] = "auto"
+        slab = self._zone("slab", 24.0, [], mass=8.0, ua=0.0, lo=15.0, hi=29.0)
+        air = self._zone("air", 20.5, [0], mass=1.5, ua=0.25, lo=19.5, hi=26.0)
+        flow = {"from": "slab", "to": "air", "transfer_coefficient": 1.0, "passive": True}
+        curve = {"slope": 0.7, "offset": 30, "min_supply": 25, "max_supply": 40}
+        source = {"efficiency": None, "heating_curve": curve, "carnot_efficiency": 0.45}
+        opt, _ = self._solve_tanks(
+            [slab, air], transfers=[flow], outdoor=5.0, price=0.25, source=source
+        )
+        self.assertEqual(opt.optim_status, "Optimal")
+        entry = next(e for e in opt._dp_tank_entries if e["tank_id"] == "air")
+        self.assertEqual((entry["min_temp"], entry["max_temp"]), (19.5, 26.0))
+
+    def test_relaxed_retry_keeps_the_passive_bound_check_of_the_cached_problem(self):
+        """The relaxed retry builds its own expressions for the priced bounds. The
+        next run solves the cached problem again, so it needs that problem's own."""
+        opt, _ = self._slab_and_air(passive=True)
+        cached, misses = opt.prob, opt._passive_bound_misses
+        self.assertTrue(misses)
+        with mock.patch.object(Optimization, "_needs_relaxed_retry", return_value=True):
+            opt.perform_optimization(
+                self.df_input_data_dayahead,
+                self.p_pv_forecast.values.ravel(),
+                self.p_load_forecast.values.ravel(),
+                np.full(48, 0.25),
+                self.df_input_data_dayahead[opt.var_prod_price].values,
+            )
+        self.assertIn("Relaxed", opt.optim_status)
+        self.assertIs(opt.prob, cached)
+        self.assertIs(opt._passive_bound_misses, misses)
+
+    def test_dp_refinement_does_not_starve_a_passively_fed_room(self):
+        """The DP caps the heating water near the temperature it planned. When that
+        cap would leave the room cold, the plan of the first solve is kept, as with
+        hard bounds."""
+        self.optim_conf["cop_solver"] = "auto"
+        water = self._zone("water", 24.0, [0], mass=0.3, lo=5.0, hi=45.0)
+        slab = self._zone("slab", 23.5, [], mass=8.0, lo=15.0, hi=29.0)
+        air = self._zone("air", 20.0, [], mass=1.5, ua=0.25, lo=19.5, hi=26.0)
+        flows = [
+            {"from": "water", "to": "slab", "transfer_coefficient": 1.0, "passive": True},
+            {"from": "slab", "to": "air", "transfer_coefficient": 1.0, "passive": True},
+        ]
+        curve = {"slope": 0.7, "offset": 30, "min_supply": 25, "max_supply": 40}
+        source = {"efficiency": None, "heating_curve": curve, "carnot_efficiency": 0.45}
+        opt, res = self._solve_tanks(
+            [water, slab, air],
+            transfers=flows,
+            outdoor=-2.0,
+            price=0.25,
+            nominal=6000,
+            source=source,
+        )
+        self.assertEqual(opt.optim_status, "Optimal")
+        self.assertGreaterEqual(res["predicted_temp_heater3"].min(), 19.5 - 0.05)
+
+    def test_passive_chain_lends_slab_heat_to_a_pumped_flow(self):
+        """Heating water, slab and room linked by passive flows, and a garage on a
+        pumped flow from the water. While the source is off, the slab gives heat
+        back to the water, which keeps the garage at its minimum. The cold start
+        lets the room drop below its minimum; the slab stays inside its band."""
+        water = self._zone("water", 20.0, [0], mass=0.3, ua=0.0, lo=5.0, hi=45.0)
+        slab = self._zone("slab", 19.0, [], mass=10.0, ua=0.0, lo=15.0, hi=22.0)
+        air = self._zone("air", 20.0, [], mass=4.0, ua=0.2, lo=19.5, hi=23.0)
+        garage = self._zone("garage", 14.0, [], mass=1.5, ua=0.08, lo=14.0, hi=18.0)
+        flows = [
+            {"from": "water", "to": "slab", "transfer_coefficient": 1.0, "passive": True},
+            {"from": "slab", "to": "air", "transfer_coefficient": 1.0, "passive": True},
+            {
+                "from": "water",
+                "to": "garage",
+                "transfer_coefficient": 0.3,
+                "max_transfer_power": 3000,
+            },
+        ]
+        opt, res = self._solve_tanks(
+            [water, slab, air, garage], transfers=flows, outdoor=10.0, price=0.25, nominal=10000
+        )
+        self.assertEqual(opt.optim_status, "Optimal")
+        self.assertLessEqual(res["predicted_temp_heater2"].max(), 22.0 + 0.01)
+        self.assertLess(res["predicted_temp_heater3"].min(), 19.5 - 0.1)
+        # Without a source the garage lives on slab heat that flows back.
+        off = res["P_deferrable0"].to_numpy(dtype=float) < 1.0
+        back = res["P_transfer_water_slab"].to_numpy(dtype=float) < -100.0
+        self.assertTrue((off & back).any())
+
     def test_heat_already_in_flight_past_the_maximum_is_priced(self):
         """Heat committed by earlier runs (prior_heat) still arrives in the lag's
         dead zone whatever this run decides. When it alone carries the zone past
