@@ -1851,6 +1851,10 @@ def _extend_optim_conf_with_compiled_topology(
         if existing is not None:
             existing = _per_user_load_list(existing, offset)[:offset]
             optim_conf[key] = existing + [0] * (offset - len(existing)) + [0] * n_compiled
+    names = optim_conf.get("deferrable_load_names")
+    if names is not None:
+        names = _per_user_load_list(names, offset)[:offset]
+        optim_conf["deferrable_load_names"] = names + [""] * (offset - len(names) + n_compiled)
     # Runtime state for the user's loads: the appended topology loads get the
     # defaults the optimizer would assume (off, no elapsed time, no power), so
     # every array matches the final load count. An array that already covers
@@ -2920,10 +2924,85 @@ _LOAD_PUBLISH_ID_KEYS = (
 )
 
 
-def _default_load_publish_ids(k: int, temperature_unit: str = "°C") -> dict[str, dict]:
+# Keeps every id built from a load name a usable Home Assistant entity id
+MAX_LOAD_NAME_LENGTH = 64
+_DEFAULT_LOAD_SLUG_RE = re.compile(r"deferrable(\d+)(_state)?")
+# The slugs of the per-battery and per-inverter sensors, whose number is not known here
+_RESERVED_LOAD_SLUG_RE = re.compile(
+    r"batt_forecast_battery.*"
+    r"|(pv_forecast|pv_curtailment|pv_spill|hybrid_inverter)_inverter\d+"
+)
+
+
+def load_name_slug(name: str) -> str:
+    """A load name as the object id part of an entity id: accents dropped, lowercase,
+    every run of other characters an underscore."""
+    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "_", ascii_name.lower()).strip("_")
+
+
+def deferrable_load_slugs(optim_conf: dict, num_loads: int) -> list[str | None]:
+    """The entity id slug of each deferrable load from ``deferrable_load_names``, None
+    for a load without a name.
+
+    :raises ValueError: The list or a name is unusable, or two loads (or a load and
+        another EMHASS sensor) would publish to the same entity. The message gives load
+        positions and never a name.
+    """
+    names = optim_conf.get("deferrable_load_names")
+    if names is None:
+        return [None] * num_loads
+    if not isinstance(names, list):
+        raise ValueError("deferrable_load_names must be a list with one name per load")
+    slugs: list[str | None] = [None] * num_loads
+    for k, name in enumerate(names[:num_loads]):
+        if name is None or (isinstance(name, str) and not name.strip()):
+            continue
+        if not isinstance(name, str) or len(name) > MAX_LOAD_NAME_LENGTH:
+            raise ValueError(
+                f"deferrable_load_names: the name of load {k} must be a text of at most "
+                f"{MAX_LOAD_NAME_LENGTH} characters"
+            )
+        slug = load_name_slug(name)
+        if not slug:
+            raise ValueError(f"deferrable_load_names: the name of load {k} has no letter or digit")
+        match = _DEFAULT_LOAD_SLUG_RE.fullmatch(slug)
+        if match and slug != f"deferrable{k}":
+            raise ValueError(
+                f"deferrable_load_names: the name of load {k} is reserved for the default "
+                "name of another load"
+            )
+        slugs[k] = slug
+    # The ids the built-in sensors and the loads before this one publish to
+    taken = {
+        "sensor.p_pv_forecast",
+        "sensor.p_load_forecast",
+        "sensor.p_load_forecast_custom_model",
+        "sensor.p_pv_curtailment",
+        "sensor.p_hybrid_inverter",
+        "sensor.p_batt_forecast",
+        "sensor.p_grid_forecast",
+    }
+    for k, slug in enumerate(slugs):
+        if slug is None:
+            continue
+        ids = {entry["entity_id"] for entry in _default_load_publish_ids(k, slug=slug).values()}
+        if ids & taken or _RESERVED_LOAD_SLUG_RE.fullmatch(slug):
+            raise ValueError(
+                f"deferrable_load_names: the name of load {k} gives the same sensor as "
+                "another load or another EMHASS sensor"
+            )
+        taken |= ids
+    return slugs
+
+
+def _default_load_publish_ids(
+    k: int, temperature_unit: str = "°C", slug: str | None = None, name: str | None = None
+) -> dict[str, dict]:
     """Default Home Assistant entities for deferrable load ``k``, keyed by the
-    passed_data id list each belongs to."""
-    return {
+    passed_data id list each belongs to. A named load (``slug`` from
+    deferrable_load_slugs) takes its name in place of its position."""
+    ids = {
         "custom_deferrable_forecast_id": {
             "entity_id": f"sensor.p_deferrable{k}",
             "device_class": "power",
@@ -2949,6 +3028,56 @@ def _default_load_publish_ids(k: int, temperature_unit: str = "°C") -> dict[str
             "friendly_name": f"Heating demand {k}",
         },
     }
+    if slug is None:
+        return ids
+    label = name.strip() if name else slug
+    for key, entity_id, friendly_name in (
+        ("custom_deferrable_forecast_id", f"sensor.p_{slug}", label),
+        ("custom_deferrable_state_id", f"sensor.p_{slug}_state", f"{label} Command"),
+        (
+            "custom_predicted_temperature_id",
+            f"sensor.temp_predicted_{slug}",
+            f"Predicted temperature {label}",
+        ),
+        ("custom_heating_demand_id", f"sensor.heating_demand_{slug}", f"Heating demand {label}"),
+    ):
+        ids[key].update(entity_id=entity_id, friendly_name=friendly_name)
+    return ids
+
+
+def deferrable_load_name_faults(request: dict, defaults: dict) -> list[str]:
+    """The faults of a configuration save's ``deferrable_load_names``."""
+    if request.get("deferrable_load_names") is None:
+        return []
+    count = request.get("number_of_deferrable_loads", request.get("num_def_loads"))
+    if count is None:
+        count = defaults.get("number_of_deferrable_loads")
+    count = _exact_whole(count)
+    if count is None or not 0 <= count <= MAX_DEFERRABLE_LOADS:
+        return []  # the count has its own fault
+    try:
+        deferrable_load_slugs(request, count)
+    except ValueError as exc:
+        return [str(exc)]
+    return []
+
+
+def _apply_load_names(
+    passed_data: dict, optim_conf: dict, runtimeparams: dict, temperature_unit: str
+) -> None:
+    """Give the named loads their default ids; an id list the request sends is kept."""
+    num_loads = int(optim_conf.get("number_of_deferrable_loads") or 0)
+    slugs = deferrable_load_slugs(optim_conf, num_loads)
+    for k, slug in enumerate(slugs):
+        if slug is None:
+            continue
+        named = _default_load_publish_ids(
+            k, temperature_unit, slug, optim_conf["deferrable_load_names"][k]
+        )
+        for key in _LOAD_PUBLISH_ID_KEYS:
+            ids = passed_data.get(key)
+            if key not in runtimeparams and isinstance(ids, list) and k < len(ids):
+                ids[k] = named[key]
 
 
 async def treat_runtimeparams(
@@ -4876,6 +5005,16 @@ async def treat_runtimeparams(
     check_deferrable_load_groups(
         optim_conf, plant_conf, config_file=False, error_cls=RuntimeParamError, logger=logger
     )
+    # Named loads publish under their name. A bad name stops the actions that would
+    # publish or plan with it; the others keep the numbered ids.
+    try:
+        _apply_load_names(
+            params["passed_data"], optim_conf, runtimeparams or {}, default_temperature_unit
+        )
+    except ValueError as exc:
+        if optimizing or set_type == "publish-data":
+            raise RuntimeParamError(str(exc)) from None
+        logger.warning("%s", exc)
 
     # Serialize the final params
     params = orjson.dumps(params, default=str).decode()
@@ -6921,12 +7060,29 @@ def _parse_thermal_time_window(
     return False, end_utc - pd.Timedelta(hours=lookback_hours), end_utc
 
 
-def _parse_thermal_entities(rt: dict, load_index: int) -> dict[str, str]:
+def _calibration_load_slug(optim_conf: dict, load_index: int) -> str | None:
+    """The slug of the load a calibration reads, None without a usable name."""
+    names = optim_conf.get("deferrable_load_names")
+    # The index comes from the request: it sizes the list below, so bound it first
+    if not isinstance(names, list) or not 0 <= load_index < len(names):
+        return None
+    try:
+        slugs = deferrable_load_slugs(optim_conf, load_index + 1)
+    except ValueError:
+        return None
+    return slugs[load_index]
+
+
+def _parse_thermal_entities(
+    rt: dict, load_index: int, load_slug: str | None = None
+) -> dict[str, str]:
     """Resolve Home Assistant / InfluxDB entity IDs for thermal calibration."""
     return {
         "entity_t_in": str(rt.get("entity_t_in") or "sensor.temp_air_in").strip(),
         "entity_t_out": str(rt.get("entity_t_out") or "sensor.outdoor_temperature").strip(),
-        "entity_power": str(rt.get("entity_power") or f"sensor.p_deferrable{load_index}").strip(),
+        "entity_power": str(
+            rt.get("entity_power") or f"sensor.p_{load_slug or f'deferrable{load_index}'}"
+        ).strip(),
         "entity_t_pred": str(
             rt.get("entity_t_pred") or f"sensor.temp_predicted_{load_index}_proxy"
         ).strip(),
@@ -7024,7 +7180,7 @@ def _parse_thermal_calibration_config(
         "has_explicit_window": has_explicit_window,
         "start_utc": start_utc,
         "end_utc": end_utc,
-        **_parse_thermal_entities(rt, load_index),
+        **_parse_thermal_entities(rt, load_index, _calibration_load_slug(optim_conf, load_index)),
     }
 
 
@@ -9085,7 +9241,8 @@ async def build_params(
 # runtime override may have replaced one of these arrays with a raw,
 # potentially short, value (the per-battery arrays already get an equivalent
 # pass via check_batt_params, #610).
-DEF_LOAD_ARRAY_PARAMS: dict[str, bool | int | float] = {
+DEF_LOAD_ARRAY_PARAMS: dict[str, bool | int | float | str] = {
+    "deferrable_load_names": "",
     "start_timesteps_of_each_deferrable_load": 0,
     "end_timesteps_of_each_deferrable_load": 0,
     "set_deferrable_load_single_constant": False,
@@ -10617,6 +10774,12 @@ def stored_config_faults(
             )
     current_shape = None if current is None else config_shape(current, None, current_compiled)
     faults += save_shape_faults(config_shape(stored, None, compiled), current_shape)
+    # The names, over the loads a run has: a topology in replace mode brings its own
+    # count, one that extends leaves the added loads unnamed
+    named = stored
+    if compiled is not None and not stored["heat_topology"].get("extend_deferrable_loads"):
+        named = {**stored, "number_of_deferrable_loads": len(compiled["def_load_config"])}
+    faults += deferrable_load_name_faults(named, {})
     return faults
 
 

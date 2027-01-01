@@ -48,6 +48,7 @@ const BATTERY_ARRAY_PARAMS = [
 //a per-load array.* value, so it must stay exactly one input regardless of
 //number_of_deferrable_loads.
 const DEFERRABLE_ARRAY_PARAMS = [
+  "deferrable_load_names",
   "nominal_power_of_deferrable_loads",
   "minimum_power_of_deferrable_loads",
   "cost_forecast_per_deferrable_load",
@@ -989,28 +990,23 @@ function headerElement(element, param_definitions, config) {
         );
         return 1;
       }
-      //calculate how much off the first deferrable-load array param's input elements amount to is, comparing to the number_of_deferrable_loads value
-      difference =
-        Number.parseInt(element.value) -
-        param_list[0].querySelectorAll("input").length;
-      //add elements based on how many elements are missing
-      if (difference > 0) {
+      //each array is measured on its own inputs: the stored lists can differ in
+      //length (names, powers, hours), so one param cannot speak for the others
+      for (const param of param_list) {
+        difference =
+          Number.parseInt(element.value) -
+          param.querySelectorAll("input").length;
+        //add elements based on how many elements are missing
         for (let i = difference; i >= 1; i--) {
-          for (const param of param_list) {
-            //append element, do not pass config to obtain default parameter from definitions file
-            plusElements(param.id, param_definitions, "Deferrable Loads", {});
-          }
+          //append element, do not pass config to obtain default parameter from definitions file
+          plusElements(param.id, param_definitions, "Deferrable Loads", {});
         }
-      }
-      //subtract elements based how many elements its over
-      //#1116: pass minimum 0 - number_of_deferrable_loads may reach 0 (EMHASS
-      //accepts num_def_loads=0), unlike the generic/battery paths below which
-      //keep the default minimum-1 floor.
-      if (difference < 0) {
+        //subtract elements based how many elements its over
+        //#1116: pass minimum 0 - number_of_deferrable_loads may reach 0 (EMHASS
+        //accepts num_def_loads=0), unlike the generic/battery paths below which
+        //keep the default minimum-1 floor.
         for (let i = difference; i <= -1; i++) {
-          for (const param of param_list) {
-            minusElements(param.id, 0);
-          }
+          minusElements(param.id, 0);
         }
       }
       break;
@@ -1779,6 +1775,7 @@ const BASIC_PARAM_IDS = new Set([
   "battery_maximum_state_of_charge",
   "battery_target_state_of_charge",
   "number_of_deferrable_loads",
+  "deferrable_load_names",
   "nominal_power_of_deferrable_loads",
   "operating_hours_of_each_deferrable_load",
   "start_timesteps_of_each_deferrable_load",
