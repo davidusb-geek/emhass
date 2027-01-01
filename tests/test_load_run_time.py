@@ -71,6 +71,19 @@ def test_time_without_a_reading_does_not_count():
     assert _hours(*states) == 1.5
     assert _hours(("10:00", "unavailable"), ("12:00", "unknown"), ("13:00", "nan")) is None
     assert _hours() is None
+    # known before the reset, not since
+    assert _hours(("09:00", "on"), ("10:00", "unavailable")) is None
+
+
+def test_a_reset_later_in_the_first_step_needs_no_state_after_it():
+    states = [(START, "on")]
+    assert load_run_time.hours_run(states, END, END, 2000.0, True) == 0
+    assert load_run_time.hours_run([(START, "unknown")], END, END, 2000.0, True) is None
+
+
+def test_the_overhead_of_a_load_with_variable_power_is_no_energy():
+    states = [(START, "6000"), (_utc("2026-06-01 12:00"), "200")]
+    assert load_run_time.hours_run(states, START, END, 11000.0, False, 1000.0) == 1
 
 
 def test_whole_steps_go_to_the_nearest():
@@ -79,8 +92,8 @@ def test_whole_steps_go_to_the_nearest():
 
 
 def test_steps_needed_round_up():
-    hours = (0, 0.25, 0.5, 1.1, 3.0000001)
-    assert [load_run_time.steps_needed(h, STEP) for h in hours] == [0, 1, 1, 3, 6]
+    hours = (0, 0.25, 0.5, 0.5002, 1.1, 3.0000001)
+    assert [load_run_time.steps_needed(h, STEP) for h in hours] == [0, 1, 1, 2, 3, 6]
 
 
 def test_hours_of_steps_are_never_a_step_more():
@@ -311,6 +324,36 @@ def test_the_run_uses_the_clock_reading_of_its_steps(home):
     optimize, publish = home.run_params
     assert datetime.fromisoformat(optimize["passed_data"]["request_now"]) == home.now
     assert "passed_data" not in publish
+
+
+@pytest.mark.parametrize(("flag", "steps"), [(0, 3), (False, 3), (1, 6), (True, 6)])
+def test_a_semi_continuous_flag_can_be_a_number(home, flag, steps):
+    home.states["switch.pump"] = "1500"  # half the nominal power for 3 hours
+    home.optim_conf["treat_deferrable_load_as_semi_cont"] = [flag, True]
+    assert home.run() == [steps, 4]
+
+
+def test_an_overhead_counts_only_where_the_optimizer_applies_it(home):
+    home.states["switch.pump"] = "1500"
+    home.optim_conf["treat_deferrable_load_as_semi_cont"] = [False, True]
+    home.optim_conf["overhead_power_of_deferrable_loads"] = [1000]
+    home.optim_conf["minimum_power_of_deferrable_loads"] = [1200, 0]
+    assert home.run() == [2, 4]  # (1500 - 1000) / (3000 - 1000) of 3 hours is 0.75 h
+    home.optim_conf["minimum_power_of_deferrable_loads"] = [0, 0]
+    assert home.run() == [3, 4]
+
+
+def test_a_single_value_is_that_of_the_first_load(home):
+    home.optim_conf.update(
+        number_of_deferrable_loads=1,
+        nominal_power_of_deferrable_loads=3000.0,
+        treat_deferrable_load_as_semi_cont=True,
+        operating_hours_of_each_deferrable_load=4,
+        end_timesteps_of_each_deferrable_load=8,
+    )
+    assert home.run() == [6]
+    assert home.ends() == [8]
+    assert home.hours() == [4]
 
 
 def test_a_load_without_a_sensor_keeps_its_full_hours(home):

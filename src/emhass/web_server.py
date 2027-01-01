@@ -3219,8 +3219,8 @@ async def _hours_left_today(params: dict, now: datetime, plan_start: datetime) -
     count = int(optim_conf.get("number_of_deferrable_loads") or 0)
     sensors = conf.get("sensor_deferrable_loads") or []
     resets = conf.get("deferrable_load_reset_time") or []
-    powers = optim_conf.get("nominal_power_of_deferrable_loads") or []
-    on_off = optim_conf.get("treat_deferrable_load_as_semi_cont") or []
+    powers = _per_load(optim_conf, "nominal_power_of_deferrable_loads", count)
+    on_off = _per_load(optim_conf, "treat_deferrable_load_as_semi_cont", count, True)
     models = optim_conf.get("def_load_config") or []
 
     def is_thermal(k: int) -> bool:
@@ -3251,7 +3251,9 @@ async def _hours_left_today(params: dict, now: datetime, plan_start: datetime) -
         states = await rh.get_states_between(sensors[k], min(start, now - step), now)
         if states is None:
             return None
-        return load_run_time.hours_run(states, start, now, float(powers[k]), on_off[k] is not False)
+        return load_run_time.hours_run(
+            states, start, now, float(powers[k]), bool(on_off[k]), _overhead(optim_conf, k, count)
+        )
 
     async with RetrieveHass(
         conf.get("hass_url", ""),
@@ -3287,7 +3289,9 @@ async def _hours_left_today(params: dict, now: datetime, plan_start: datetime) -
             ran,
             steps[k],
         )
-        left = load_run_time.steps_needed(needed[k], step) - steps[k]
+        whole = load_run_time.steps_needed(needed[k], step)
+        needed[k] = min(needed[k], load_run_time.hours_of_steps(whole, step))
+        left = whole - steps[k]
         if left <= 0:
             continue
         # After the reset the count starts again, so hours planned there would not be today's.
@@ -3297,7 +3301,6 @@ async def _hours_left_today(params: dict, now: datetime, plan_start: datetime) -
         end = min(ends[k], to_reset) if ends[k] >= max(1, start) else to_reset
         ends[k] = max(start, end)
         room = ends[k] - start
-        needed[k] = min(needed[k], load_run_time.hours_of_steps(steps[k] + min(left, room), step))
         if left > room:
             app.logger.warning(
                 "Scheduled %s: load %d has %d time steps left, but only %d fit in its "
@@ -3307,6 +3310,7 @@ async def _hours_left_today(params: dict, now: datetime, plan_start: datetime) -
                 left,
                 room,
             )
+            needed[k] = load_run_time.hours_of_steps(steps[k] + room, step)
     return {
         "def_current_operating_timesteps": steps,
         "end_timesteps_of_each_deferrable_load": ends,
@@ -3314,10 +3318,30 @@ async def _hours_left_today(params: dict, now: datetime, plan_start: datetime) -
     }
 
 
-def _per_load(optim_conf: dict, key: str, count: int) -> list:
-    """A per-load setting with an entry for each of ``count`` loads: 0 where it has none."""
-    values = list(optim_conf.get(key) or [])[:count]
-    return [value or 0 for value in values] + [0] * (count - len(values))
+def _per_load(optim_conf: dict, key: str, count: int, default=0) -> list:
+    """A per-load setting with an entry for each of ``count`` loads: ``default`` where it has
+    none. A hand-written single value is that of the first load."""
+    values = optim_conf.get(key)
+    values = values[:count] if isinstance(values, list) else [values][:count]
+    values = [default if value is None else value for value in values]
+    return values + [default] * (count - len(values))
+
+
+def _overhead(optim_conf: dict, k: int, count: int) -> float:
+    """The overhead of load ``k`` that the optimizer leaves out of its energy, in W: 0 where
+    it ignores the setting, see Optimization._resolve_deferrable_overheads."""
+    overheads = optim_conf.get("overhead_power_of_deferrable_loads")
+    overhead = overheads[k] if isinstance(overheads, list) and k < len(overheads) else None
+    if not isinstance(overhead, int | float) or isinstance(overhead, bool):
+        return 0.0
+    applies = (
+        not _per_load(optim_conf, "treat_deferrable_load_as_semi_cont", count, True)[k]
+        and not _per_load(optim_conf, "set_deferrable_load_single_constant", count, False)[k]
+        and _per_load(optim_conf, "is_electric_load", count, True)[k]
+        and 0 < overhead < _per_load(optim_conf, "nominal_power_of_deferrable_loads", count)[k]
+        and overhead < _per_load(optim_conf, "minimum_power_of_deferrable_loads", count)[k]
+    )
+    return float(overhead) if applies else 0.0
 
 
 async def _setup_paths() -> tuple[Path, Path, Path, Path, Path, Path]:

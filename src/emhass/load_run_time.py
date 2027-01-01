@@ -37,27 +37,30 @@ def hours_run(
     end: datetime,
     nominal_power: float,
     on_off: bool,
+    overhead: float = 0.0,
 ) -> float | None:
-    """The hours a load ran from ``start`` to ``end``, or None without one usable state.
+    """The hours a load ran from ``start`` to ``end``, or None without one usable state in
+    that time; a ``start`` that is not before ``end`` only needs a usable state before it.
 
     :param states: (time, state) in order; each state holds until the next. A state is
         "on", "off" or a power in W. Any other (unavailable, unknown) counts as not running.
     :param on_off: The load runs at its nominal power or not at all. Else a power sensor
         counts its energy, as hours at the nominal power: that is what the optimizer plans.
+    :param overhead: The part of that power that does not count as energy for the load, in W.
     """
     usable, hours = False, 0.0
     for i, (moment, state) in enumerate(states):
-        share = _share_on(state, nominal_power, on_off)
+        share = _share_on(state, nominal_power, on_off, overhead)
         if share is None:
             continue
-        usable = True
         until = states[i + 1][0] if i + 1 < len(states) else end
-        seconds = (min(until, end) - max(moment, start)).total_seconds()
-        hours += share * max(0.0, seconds) / 3600
+        seconds = max(0.0, (min(until, end) - max(moment, start)).total_seconds())
+        usable = usable or seconds > 0 or start >= end
+        hours += share * seconds / 3600
     return hours if usable else None
 
 
-def _share_on(state: object, nominal_power: float, on_off: bool) -> float | None:
+def _share_on(state: object, nominal_power: float, on_off: bool, overhead: float) -> float | None:
     if state in ("on", "off"):
         return float(state == "on")
     try:
@@ -68,7 +71,7 @@ def _share_on(state: object, nominal_power: float, on_off: bool) -> float | None
         return None
     if on_off or nominal_power <= 0:
         return float(power > ON_SHARE * nominal_power)
-    return max(0.0, power) / nominal_power
+    return max(0.0, power - overhead) / (nominal_power - overhead)
 
 
 def whole_steps(hours: float, step: timedelta) -> int:
@@ -77,8 +80,9 @@ def whole_steps(hours: float, step: timedelta) -> int:
 
 
 def steps_needed(hours: float, step: timedelta) -> int:
-    """The time steps the optimizer plans for ``hours``: part of a step takes a whole one."""
-    return math.ceil(round(hours * 3600 / step.total_seconds(), 3))
+    """The time steps the optimizer plans for ``hours``: part of a step takes a whole one,
+    from FRACTIONAL_STEP_RESOLUTION of a step in emhass.optimization on."""
+    return math.ceil(hours * 3600 / step.total_seconds() - 1e-5)
 
 
 def hours_of_steps(steps: int, step: timedelta) -> float:
