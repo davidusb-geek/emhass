@@ -2844,31 +2844,56 @@ _PRICE_SENSORS = (
 
 _PRICE_START_KEYS = ("start", "start_date", "startsAt", "start_time", "from", "datetime")
 _PRICE_VALUE_KEYS = ("value", "price", "electricity_price", "total", "price_per_kwh")
+# Zonneplan's quarter-hourly sensor nests the purchase price (1e-7 euro, like electricity_price)
+# and gives the feed-in price in currency per kWh as return_price.
+_PURCHASE_VALUE_KEYS = _PRICE_VALUE_KEYS + ("price_tax_included.amount",)
+_FEED_IN_VALUE_KEYS = ("return_price",) + _PRICE_VALUE_KEYS
 # A price above this is not currency per kWh (Zonneplan lists 1e-7 euro)
 _PRICE_PLAUSIBLE_MAX = 1000
 
 
-def _price_series(attributes: dict, names: list) -> dict:
-    """``{start: price}`` from the price lists in a sensor's attributes.
+def _has_price_key(entry: dict, key: str) -> bool:
+    for part in key.split("."):
+        if not isinstance(entry, dict) or part not in entry:
+            return False
+        entry = entry[part]
+    return True
+
+
+def _price_value(entry: dict, key: str):
+    value = entry
+    for part in key.split("."):
+        value = value[part]
+    return value
+
+
+def _price_series(
+    attributes: dict, names: list, value_keys: tuple = _PRICE_VALUE_KEYS
+) -> tuple[dict, bool]:
+    """``({start: price}, per_kwh)`` from the price lists in a sensor's attributes.
 
     The configured attributes are read first. When they hold no prices, any attribute that is a
     list of objects with a known start key and price key is used (Nordpool, Zonneplan, ...).
+    ``per_kwh`` is True when the selected price is already in currency per kWh, so it must not be
+    rescaled to the sensor's state.
     """
     for candidates in (names, list(attributes)):
         prices = {}
+        per_kwh = False
         for name in candidates:
             entries = attributes.get(name)
             for entry in entries if isinstance(entries, list) else []:
                 if not isinstance(entry, dict):
                     continue
                 start = next((entry[k] for k in _PRICE_START_KEYS if k in entry), None)
-                price_key = next((k for k in _PRICE_VALUE_KEYS if k in entry), None)
+                price_key = next((k for k in value_keys if _has_price_key(entry, k)), None)
                 # an explicit null price is kept: the validity check then stops the run
                 if start is not None and price_key is not None:
-                    prices[start] = entry[price_key]
+                    prices[start] = _price_value(entry, price_key)
+                    per_kwh = per_kwh or price_key == "return_price"
         if prices:
-            return prices
-    return {}
+            return prices, per_kwh
+    return {}, False
 
 
 def _scale_to_state(prices: dict, state) -> dict | None:
@@ -2913,7 +2938,11 @@ async def _apply_sensor_prices(ctx: SetupContext) -> bool:
                 f"{method_key} is 'sensor' but {sensor_key} {entity_id!r} is unreadable"
             )
             return False
-        prices = _price_series(live.get("attributes") or {}, names)
+        prices, per_kwh = _price_series(
+            live.get("attributes") or {},
+            names,
+            _FEED_IN_VALUE_KEYS if key == "prod_price_forecast" else _PURCHASE_VALUE_KEYS,
+        )
         invalid = utils.describe_invalid_forecast_value(key, prices.items())
         if not prices or invalid:
             ctx.logger.error(
@@ -2922,13 +2951,14 @@ async def _apply_sensor_prices(ctx: SetupContext) -> bool:
                 "with a start time and a price"
             )
             return False
-        prices = _scale_to_state(prices, live.get("state"))
-        if prices is None:
-            ctx.logger.error(
-                f"The scale of the prices of {entity_id} cannot be told from its state "
-                f"{live.get('state')!r}, and they are not plausible prices per kWh"
-            )
-            return False
+        if not per_kwh:
+            prices = _scale_to_state(prices, live.get("state"))
+            if prices is None:
+                ctx.logger.error(
+                    f"The scale of the prices of {entity_id} cannot be told from its state "
+                    f"{live.get('state')!r}, and they are not plausible prices per kWh"
+                )
+                return False
         try:
             fcst.params["passed_data"][key] = utils._align_sensor_prices(
                 prices,

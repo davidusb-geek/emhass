@@ -476,6 +476,7 @@ These integrations are known to work as they are:
 |---|---|
 | [Nordpool](https://github.com/custom-components/nordpool) | `raw_today`, `raw_tomorrow` (the defaults) |
 | Zonneplan | `forecast`, listed in 1e-7 euro and rescaled to the sensor state. When the current state is zero the scale cannot be told, and the optimization stops if the prices are too high to be prices per kWh |
+| Zonneplan (quarter-hourly) | `forecast`, purchase prices in `price_tax_included.amount` (1e-7 euro, rescaled to the sensor state) and feed-in prices in `return_price` (already in currency per kWh, used when the same sensor supplies the production price) |
 
 ## PV production selling price forecast
 
