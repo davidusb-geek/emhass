@@ -63,7 +63,7 @@ from emhass.coordinator.site import (
     site_problem,
     site_token_secret_usable,
 )
-from emhass.scheduler import schedule_faults
+from emhass.scheduler import is_time_or_empty, schedule_faults
 
 if TYPE_CHECKING:
     from emhass.machine_learning_forecaster import MLForecaster
@@ -3282,6 +3282,8 @@ async def treat_runtimeparams(
     # Request-specific: params saved from a shortened request must not shorten this one.
     params["passed_data"].pop("first_time_step_effective_time", None)
     params["passed_data"].pop("first_time_step_elapsed_import", None)
+    # The clock reading of a scheduled run, which has counted steps from it already (#1536)
+    scheduled_now = params["passed_data"].pop("request_now", None)
 
     # Capture defaults for power limits before association loop
     power_limit_defaults = {
@@ -3613,7 +3615,7 @@ async def treat_runtimeparams(
         # Forecast reuses the captured start instead of reading the clock again, so the
         # runtime forecasts and the optimizer share one grid even when the request crosses a
         # time-step boundary.
-        request_now = _get_now()
+        request_now = datetime.fromisoformat(scheduled_now) if scheduled_now else _get_now()
         forecast_dates = get_forecast_dates(
             optimization_time_step,
             delta_forecast,
@@ -11653,6 +11655,26 @@ def is_valid_db_port(value) -> bool:
     return isinstance(value, int) and 1 <= value <= 65535
 
 
+def load_sensor_faults(config: dict) -> list[str]:
+    """Faults in the sensors and daily reset times of the deferrable loads, which the
+    scheduled MPC runs read. An entry, or a whole key, that is left out is not one."""
+    faults = []
+    for key, is_valid, what in (
+        (
+            "sensor_deferrable_loads",
+            lambda value: value in (None, "") or is_valid_entity_id(value),
+            "an entity id like sensor.my_name",
+        ),
+        ("deferrable_load_reset_time", is_time_or_empty, "a time as HH:MM"),
+    ):
+        values = config.get(key)
+        if values is None:
+            continue
+        if not isinstance(values, list) or not all(is_valid(value) for value in values):
+            faults.append(f"{key} must be a list with {what}, or empty text, for each load")
+    return faults
+
+
 def config_value_faults(
     config: dict,
     defaults: dict | None = None,
@@ -11708,6 +11730,7 @@ def config_value_faults(
     # The settings that size a run, held to the bounds a request is held to
     faults += bounded_value_faults(config, defaults, unchanged=current)
     faults += schedule_faults(config)
+    faults += load_sensor_faults(config)
     grid_fault = _grid_fault(config, defaults or {}, current)
     if grid_fault is not None:
         faults.append(grid_fault)

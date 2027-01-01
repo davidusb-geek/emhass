@@ -175,6 +175,20 @@ def test_growing_load_count_touches_only_managed_fields():
 
 
 @pytest.mark.skipif(_NODE is None, reason="node not in PATH")
+def test_a_list_shorter_than_the_others_is_filled_up_on_its_own():
+    """A configuration of three loads saved before sensor_deferrable_loads existed gets
+    the two default entries of that list, next to three of every other one (#1536)."""
+    script = _header_probe_script("3").replace(
+        "expectedPerLoad.map((name) => [name, 2])",
+        'expectedPerLoad.map((name) => [name, name === "sensor_deferrable_loads" ? 2 : 3])',
+    )
+    script = script[: script.index("const touched")] + "console.log(JSON.stringify(calls));"
+    proc = _run_node(script)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == [["plus", "sensor_deferrable_loads", None]]
+
+
+@pytest.mark.skipif(_NODE is None, reason="node not in PATH")
 def test_shrinking_to_zero_touches_only_managed_fields_with_zero_minimum():
     """Starting from 2 rows, dropping to 0 must call minusElements(name, 0) for
     every managed per-load field (not the default minimum-1 floor)."""

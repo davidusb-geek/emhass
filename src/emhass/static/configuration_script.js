@@ -54,6 +54,8 @@ const DEFERRABLE_ARRAY_PARAMS = [
   "cost_forecast_per_deferrable_load",
   "is_electric_load",
   "operating_hours_of_each_deferrable_load",
+  "sensor_deferrable_loads",
+  "deferrable_load_reset_time",
   "treat_deferrable_load_as_semi_cont",
   "set_deferrable_load_single_constant",
   "set_deferrable_startup_penalty",
@@ -801,6 +803,8 @@ function buildParamElement(
     else {
       let inputs = "";
       for (let param of value) {
+        //a load without a sensor can be stored as null: an empty input, not the text "null"
+        if (param === null && parameter_definition_name === "sensor_deferrable_loads") param = "";
         //#1116: same as the single-value branch above - set checked directly
         //so a freshly-created array.boolean row (e.g. adding a deferrable
         //load) starts in the correct state without a separate normalisation pass.
@@ -1335,7 +1339,7 @@ async function saveConfiguration(param_definitions) {
 
           // If time with 2 sets (load_peak_hour_periods)
           if (
-            parameter_definition_object["input"] == "array.time" &&
+            parameter_definition_name === "load_peak_hour_periods" &&
             param_values.length % 2 === 0
           ) {
             config[parameter_definition_name] = {};

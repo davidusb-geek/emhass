@@ -60,6 +60,8 @@
   "set_zero_min": true,
   "number_of_deferrable_loads": 2,
   "deferrable_load_names": ["", ""],
+  "sensor_deferrable_loads": ["", ""],
+  "deferrable_load_reset_time": ["00:00", "00:00"],
   "nominal_power_of_deferrable_loads": [3000.0, 750.0],
   "minimum_power_of_deferrable_loads": [0.0, 0.0],
   "cost_forecast_per_deferrable_load": [null, null],

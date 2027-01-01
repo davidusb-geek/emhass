@@ -10,7 +10,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, time, timedelta, tzinfo
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 
 import pytz
 
@@ -22,7 +22,7 @@ SETTING_KEYS = ("scheduler_enabled", "scheduler_dayahead_time", "scheduler_mpc_i
 # The saved configuration is read again this often, so every web worker sees a change
 POLL_S = 30.0
 MAX_MPC_INTERVAL = 1440
-_TIME_OF_DAY = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
+_TIME_OF_DAY = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
 
 
 @dataclass(frozen=True)
@@ -54,13 +54,19 @@ def is_on(conf: dict, action: str) -> bool:
     return bool(schedule.mpc_minutes) if action == MPC else schedule.dayahead_at is not None
 
 
+def is_time_or_empty(value: object) -> bool:
+    """Whether ``value`` is a local time as HH:MM, or not set."""
+    return value in (None, "") or (
+        isinstance(value, str) and _TIME_OF_DAY.fullmatch(value) is not None
+    )
+
+
 def schedule_faults(config: dict) -> list[str]:
     """Faults in the scheduler settings of ``config``; a key it leaves out is not one."""
     faults = []
     if not isinstance(config.get("scheduler_enabled"), bool | None):
         faults.append("scheduler_enabled must be true or false")
-    at = config.get("scheduler_dayahead_time")
-    if at not in (None, "") and not (isinstance(at, str) and _TIME_OF_DAY.fullmatch(at)):
+    if not is_time_or_empty(config.get("scheduler_dayahead_time")):
         faults.append("scheduler_dayahead_time must be a time as HH:MM, or empty for no run")
     minutes = config.get("scheduler_mpc_interval")
     if minutes is not None and not (
@@ -100,13 +106,16 @@ def next_dayahead(now: datetime, at: time, time_zone: tzinfo) -> datetime:
     A time skipped by the change to summer time falls as much later as the clock moved
     (02:30 becomes 03:30); a time that comes twice in autumn is taken the second time."""
     day = now.astimezone(time_zone).date()
-    while True:
-        # The later of both readings, not is_dst=False: Dublin's winter time is its "DST"
-        local = datetime.combine(day, at)
-        due = max(time_zone.localize(local, is_dst=dst).astimezone(UTC) for dst in (True, False))
-        if due > now:
-            return due
+    while (due := local_moment(day, at, time_zone)) <= now:
         day += timedelta(days=1)
+    return due
+
+
+def local_moment(day: date, at: time, time_zone: tzinfo) -> datetime:
+    """The local time ``at`` on ``day``, in UTC; see next_dayahead for the clock changes."""
+    # The later of both readings, not is_dst=False: Dublin's winter time is its "DST"
+    local = datetime.combine(day, at)
+    return max(time_zone.localize(local, is_dst=dst).astimezone(UTC) for dst in (True, False))
 
 
 def next_mpc(now: datetime, minutes: int) -> datetime:

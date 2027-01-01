@@ -14,7 +14,7 @@ import re
 import time
 import weakref
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -36,6 +36,7 @@ from emhass import (
     api_auth,
     browser_guard,
     last_run,
+    load_run_time,
     plan_store,
     scheduler,
     server_pins,
@@ -3135,13 +3136,18 @@ async def _optimize_and_publish(action_name: str) -> None:
         # Turned off since it fell due: a day-ahead run can wait for hours for its turn
         app.logger.info("Scheduled %s dropped: it was turned off", action_name)
         return
-    runtime = {}
+    runtime, run_params = {}, params
     if action_name == scheduler.MPC:
-        runtime = await _scheduled_mpc_params(saved)
+        now = datetime.now(UTC)
+        runtime = await _scheduled_mpc_params(saved, now)
         if runtime is None:
             return  # logged
+        # The run builds its grid from the same clock reading, as the steps in runtime count
+        # from its start: reading the sensors can take it past a step boundary
+        saved.setdefault("passed_data", {})["request_now"] = now.isoformat()
+        run_params = orjson.dumps(saved).decode()
     outcome = {}
-    await _run_action(action_name, params, costfun, orjson.dumps(runtime).decode(), outcome)
+    await _run_action(action_name, run_params, costfun, orjson.dumps(runtime).decode(), outcome)
     # Not the response: that is a 400 for any error line, one the run recovered from too.
     # Nor last_run.json: another action or the command line can write it meanwhile
     if not outcome.get("made_plan"):
@@ -3151,7 +3157,7 @@ async def _optimize_and_publish(action_name: str) -> None:
     app.logger.info("Scheduled %s finished", action_name)
 
 
-async def _scheduled_mpc_params(params: dict) -> dict | None:
+async def _scheduled_mpc_params(params: dict, now: datetime) -> dict | None:
     """The runtime parameters of a scheduled MPC run, or None (logged) when it cannot run.
 
     The horizon is the configured forecast window, up to utils.MAX_TIME_STEPS. The battery's charge is read from
@@ -3165,9 +3171,14 @@ async def _scheduled_mpc_params(params: dict) -> dict | None:
         optim_conf["delta_forecast_daily"],
         pytz.timezone(conf["time_zone"]),
         method_ts_round=conf.get("method_ts_round", "nearest"),
+        now=now,
     )
     # A saved grid may be longer than a horizon may be: then the horizon is as long as it may
     runtime = {"prediction_horizon": min(max(2, len(dates)), utils.MAX_TIME_STEPS)}
+    hours_left = await _hours_left_today(params, now, datetime.fromisoformat(dates[0]))
+    if hours_left is None:
+        return None  # logged
+    runtime.update(hours_left)
     if not optim_conf.get("set_use_battery"):
         return runtime
     sensors = conf.get("sensor_battery_state_of_charge")
@@ -3190,6 +3201,150 @@ async def _scheduled_mpc_params(params: dict) -> dict | None:
         return None
     runtime["soc_init"] = charges if count > 1 else charges[0]
     return runtime
+
+
+async def _hours_left_today(params: dict, now: datetime, plan_start: datetime) -> dict | None:
+    """The runtime parameters that plan only the hours each load has left today, before its
+    daily reset: the whole time steps it has run, as its sensor_deferrable_loads entity
+    recorded them, the end of its window, and its hours, fewer if they do not fit. Empty when no load has a sensor. None (logged)
+    when a history cannot be read: the run would plan hours the load has already run."""
+    conf, optim_conf = params["retrieve_hass_conf"], params["optim_conf"]
+    faults = utils.load_sensor_faults(conf)
+    if faults:
+        app.logger.error("Scheduled %s skipped: %s", scheduler.MPC, "; ".join(faults))
+        return None
+    topology = optim_conf.get("heat_topology")
+    if topology and not topology.get("extend_deferrable_loads"):
+        return {}  # its own loads replace the configured ones
+    count = int(optim_conf.get("number_of_deferrable_loads") or 0)
+    sensors = conf.get("sensor_deferrable_loads") or []
+    resets = conf.get("deferrable_load_reset_time") or []
+    powers = _per_load(optim_conf, "nominal_power_of_deferrable_loads", count)
+    on_off = _per_load(optim_conf, "treat_deferrable_load_as_semi_cont", count, True)
+    models = optim_conf.get("def_load_config") or []
+
+    def is_thermal(k: int) -> bool:
+        model = models[k] if k < len(models) else None
+        return any(key.startswith("thermal") for key in model or {})
+
+    # Not a load with a power sequence, for which the parameter means something else, nor
+    # a thermal one, which has no operating hours
+    measured = [
+        k
+        for k, sensor in enumerate(sensors[:count])
+        if sensor and not isinstance(powers[k], list) and not is_thermal(k)
+    ]
+    if not measured:
+        return {}
+    time_zone = pytz.timezone(conf["time_zone"])
+    step = timedelta(minutes=int(conf["optimization_time_step"]))
+    days = {
+        k: load_run_time.day_of_plan(
+            plan_start, step, resets[k] if k < len(resets) and resets[k] else "00:00", time_zone
+        )
+        for k in measured
+    }
+
+    async def hours_run(rh: RetrieveHass, k: int) -> float | None:
+        start = days[k][0]
+        # At least a step of history: the reset can be just now, or later in the first step
+        states = await rh.get_states_between(sensors[k], min(start, now - step), now)
+        if states is None:
+            return None
+        return load_run_time.hours_run(
+            states, start, now, float(powers[k]), bool(on_off[k]), _overhead(optim_conf, k, count)
+        )
+
+    async with RetrieveHass(
+        conf.get("hass_url", ""),
+        conf.get("long_lived_token", ""),
+        pd.Timedelta(step),
+        time_zone,
+        # Home Assistant's own history, also when the forecasts read a database
+        {"retrieve_hass_conf": {"ssl_no_verify": conf.get("ssl_no_verify") is True}},
+        emhass_conf,
+        app.logger,
+    ) as rh:
+        hours = await asyncio.gather(*(hours_run(rh, k) for k in measured))
+    unread = [sensors[k] for k, ran in zip(measured, hours, strict=True) if ran is None]
+    if unread:
+        app.logger.error(
+            "Scheduled %s skipped: the history of %s has no usable state since the daily "
+            "reset, so the hours the load has run today are not known. "
+            "sensor_deferrable_loads takes a power sensor in W or a switch",
+            scheduler.MPC,
+            ", ".join(unread),
+        )
+        return None
+    steps = [0] * count
+    starts = _per_load(optim_conf, "start_timesteps_of_each_deferrable_load", count)
+    ends = _per_load(optim_conf, "end_timesteps_of_each_deferrable_load", count)
+    needed = _per_load(optim_conf, "operating_hours_of_each_deferrable_load", count)
+    for k, ran in zip(measured, hours, strict=True):
+        steps[k] = load_run_time.whole_steps(ran, step)
+        app.logger.info(
+            "Scheduled %s: load %d has run %.2f h since its daily reset (%d time steps)",
+            scheduler.MPC,
+            k,
+            ran,
+            steps[k],
+        )
+        whole = load_run_time.steps_needed(needed[k], step)
+        if whole <= 0:
+            continue  # nothing to plan
+        needed[k] = min(needed[k], load_run_time.hours_of_steps(whole, step))
+        left = whole - steps[k]
+        if left <= 0:
+            continue
+        # After the reset the count starts again, so hours planned there would not be today's.
+        # An end before the start is no limit to the optimizer either; an end at the start is
+        # an empty window, which keeps the load off in this plan
+        to_reset, start = (days[k][1] - plan_start) // step, max(0, starts[k])
+        end = min(ends[k], to_reset) if ends[k] >= max(1, start) else to_reset
+        ends[k] = max(start, end)
+        room = ends[k] - start
+        if left > room:
+            app.logger.warning(
+                "Scheduled %s: load %d has %d time steps left, but only %d fit in its "
+                "window before the daily reset: only those are planned",
+                scheduler.MPC,
+                k,
+                left,
+                room,
+            )
+            needed[k] = load_run_time.hours_of_steps(steps[k] + room, step)
+    return {
+        "def_current_operating_timesteps": steps,
+        "end_timesteps_of_each_deferrable_load": ends,
+        "operating_hours_of_each_deferrable_load": needed,
+    }
+
+
+def _per_load(optim_conf: dict, key: str, count: int, default=0) -> list:
+    """A per-load setting with an entry for each of ``count`` loads: ``default`` where it has
+    none. A hand-written single value is that of every load, as for a runtime parameter."""
+    values = optim_conf.get(key)
+    if not isinstance(values, list):
+        values = [values] * count
+    values = [default if value is None else value for value in values[:count]]
+    return values + [default] * (count - len(values))
+
+
+def _overhead(optim_conf: dict, k: int, count: int) -> float:
+    """The overhead of load ``k`` that the optimizer leaves out of its energy, in W: 0 where
+    it ignores the setting, see Optimization._resolve_deferrable_overheads."""
+    overheads = optim_conf.get("overhead_power_of_deferrable_loads")
+    overhead = overheads[k] if isinstance(overheads, list) and k < len(overheads) else None
+    if not isinstance(overhead, int | float) or isinstance(overhead, bool):
+        return 0.0
+    applies = (
+        not _per_load(optim_conf, "treat_deferrable_load_as_semi_cont", count, True)[k]
+        and not _per_load(optim_conf, "set_deferrable_load_single_constant", count, False)[k]
+        and _per_load(optim_conf, "is_electric_load", count, True)[k]
+        and 0 < overhead < _per_load(optim_conf, "nominal_power_of_deferrable_loads", count)[k]
+        and overhead < _per_load(optim_conf, "minimum_power_of_deferrable_loads", count)[k]
+    )
+    return float(overhead) if applies else 0.0
 
 
 async def _setup_paths() -> tuple[Path, Path, Path, Path, Path, Path]:

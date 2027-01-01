@@ -342,22 +342,25 @@ function mpcOn(answers) {
 }
 
 // Whether to suggest updates during the day: a choice already in the settings stays. With devices
-// to schedule it is not suggested, as every update plans their full hours again.
+// to schedule it is not suggested, as every update plans their full hours again, unless a sensor
+// shows how long each has run.
 function suggestedMpc(answers, config) {
   if (Number(config.scheduler_mpc_interval) > 0) return true;
   if (config.scheduler_enabled === true) return false;
-  return plannedDevices({ ...config, ...devicePatch(answers, config) }).length === 0;
+  return unmeasuredDevices({ ...config, ...devicePatch(answers, config) }).length === 0;
 }
 
-// The warning about updates during the day for devices EMHASS schedules, or null without devices.
+// The warning about updates during the day for devices EMHASS schedules without a sensor that
+// shows how long they have run, or null without such devices.
 function mpcWarning(answers, config) {
-  const devices = plannedDevices({ ...config, ...devicePatch(answers, config) });
+  const devices = unmeasuredDevices({ ...config, ...devicePatch(answers, config) });
   if (!mpcAsked(answers) || !devices.length) return null;
   return {
     title: "Be careful with updates during the day: your plan has a device to schedule",
     lines: [
       `Your settings plan ${devices.join(" and ")}. EMHASS does not know how long a device has already run today, so every update plans its full hours again. The device can then run much longer than you want.`,
-      "Leave the updates off if EMHASS switches this device. If you have no such device, go back to the step about devices and tick \"I have no devices for EMHASS to schedule\".",
+      "Leave the updates off if EMHASS switches this device, or first set its power sensor or switch under sensor_deferrable_loads on the configuration page: EMHASS then plans only the hours that are left. This does not work for a device with a power profile.",
+      "If you have no such device, go back to the step about devices and tick \"I have no devices for EMHASS to schedule\".",
     ],
   };
 }
@@ -768,13 +771,21 @@ function starterSummary(config) {
   return power > 0 && hours > 0 ? `${name ? `${name}: ` : ""}${power} W for ${hours} h` : "none";
 }
 
-// The devices the settings plan, in words.
-function plannedDevices(config) {
+// The planned devices of which the scheduler cannot see how long they have run today.
+function unmeasuredDevices(config) {
+  const sensors = config.sensor_deferrable_loads || [];
+  const power = config.nominal_power_of_deferrable_loads || [];
+  return plannedDevices(config, (i) => !sensors[i] || Array.isArray(power[i]));
+}
+
+// The devices the settings plan, in words; only those for which include(index) is true.
+function plannedDevices(config, include = () => true) {
   const count = Number(config.number_of_deferrable_loads);
   const power = config.nominal_power_of_deferrable_loads || [];
   const hours = config.operating_hours_of_each_deferrable_load || [];
   const devices = [];
   for (let i = 0; i < (Number.isFinite(count) ? count : 0); i += 1) {
+    if (!include(i)) continue;
     // a device can also have a power profile (a list) instead of one power
     if (Array.isArray(power[i])) devices.push(`device ${i} (a power profile)`);
     else if (power[i] > 0 && hours[i] > 0) devices.push(`device ${i} (${power[i]} W for ${hours[i]} h)`);

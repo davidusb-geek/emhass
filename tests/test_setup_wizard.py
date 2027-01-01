@@ -429,6 +429,7 @@ def test_updates_are_suggested_only_without_devices_to_schedule():
     assert suggested("false", number_of_deferrable_loads=0) is True
     assert suggested("true", number_of_deferrable_loads=0) is False
     assert suggested("false") is False
+    assert suggested("false", sensor_deferrable_loads=["switch.pump", ""]) is True
     # a choice already in the settings stays
     assert suggested("false", scheduler_mpc_interval=15) is True
     assert suggested("false", number_of_deferrable_loads=0, scheduler_enabled=True) is False
@@ -443,6 +444,11 @@ def test_updates_with_a_device_to_schedule_come_with_a_warning():
 
     assert "3000 W for 4 h" in " ".join(warning()["lines"])
     assert warning(number_of_deferrable_loads=0) is None
+    # a sensor shows how long the device has run, except for one with a power profile
+    assert warning(sensor_deferrable_loads=["switch.pump", ""]) is None
+    assert warning(sensor_deferrable_loads=["", "switch.pump"]) is not None
+    profile = {"nominal_power_of_deferrable_loads": [[100, 2000], 750.0]}
+    assert warning(sensor_deferrable_loads=["switch.pump", ""], **profile) is not None
 
 
 def test_the_example_device_can_be_taken_out_of_the_plan():
