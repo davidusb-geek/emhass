@@ -89,6 +89,8 @@ def test_the_overhead_of_a_load_with_variable_power_is_no_energy():
 def test_whole_steps_go_to_the_nearest():
     hours = (0, 0.24, 0.25, 0.99, 1.25)
     assert [load_run_time.whole_steps(h, STEP) for h in hours] == [0, 0, 1, 2, 3]
+    ran = _hours(("10:00", "on"), ("10:32:30", "off"))
+    assert load_run_time.whole_steps(ran, timedelta(minutes=5)) == 7  # 6.5 steps
 
 
 def test_steps_needed_round_up():
@@ -103,6 +105,7 @@ def test_hours_of_steps_are_never_a_step_more():
             hours = load_run_time.hours_of_steps(steps, step)
             assert math.ceil(hours / (minutes / 60)) == steps
             assert hours == pytest.approx(steps * minutes / 60)
+            assert load_run_time.hours_of_steps(-steps, step) == 0
 
 
 # --- the settings
@@ -343,17 +346,24 @@ def test_an_overhead_counts_only_where_the_optimizer_applies_it(home):
     assert home.run() == [3, 4]
 
 
-def test_a_single_value_is_that_of_the_first_load(home):
+def test_a_load_without_hours_to_run_is_left_alone(home):
+    home.optim_conf["operating_hours_of_each_deferrable_load"] = [0, -1.1]
+    assert home.run() == [6, 4]
+    assert home.ends() == [0, 0]
+    assert home.hours() == [0, -1.1]
+
+
+def test_a_single_value_is_that_of_every_load(home):
+    home.conf["sensor_deferrable_loads"] = ["switch.pump", ""]
     home.optim_conf.update(
-        number_of_deferrable_loads=1,
         nominal_power_of_deferrable_loads=3000.0,
         treat_deferrable_load_as_semi_cont=True,
         operating_hours_of_each_deferrable_load=4,
         end_timesteps_of_each_deferrable_load=8,
     )
-    assert home.run() == [6]
-    assert home.ends() == [8]
-    assert home.hours() == [4]
+    assert home.run() == [6, 0]
+    assert home.ends() == [8, 8]
+    assert home.hours() == [4, 4]
 
 
 def test_a_load_without_a_sensor_keeps_its_full_hours(home):

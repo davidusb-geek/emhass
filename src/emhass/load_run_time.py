@@ -76,7 +76,8 @@ def _share_on(state: object, nominal_power: float, on_off: bool, overhead: float
 
 def whole_steps(hours: float, step: timedelta) -> int:
     """``hours`` in optimization time steps, to the nearest whole one (a half goes up)."""
-    return math.floor(hours * 3600 / step.total_seconds() + 0.5)
+    # The margin is for the rounding error of a sum of hours, which can fall just below a half
+    return math.floor(hours * 3600 / step.total_seconds() + 0.5 + 1e-9)
 
 
 def steps_needed(hours: float, step: timedelta) -> int:
@@ -87,7 +88,9 @@ def steps_needed(hours: float, step: timedelta) -> int:
 
 def hours_of_steps(steps: int, step: timedelta) -> float:
     """``steps`` time steps in hours, never a rounding error above it: the optimizer would
-    plan a whole step more for that."""
+    plan a whole step more for that. 0 for a negative number."""
+    if steps <= 0:
+        return 0.0
     step_hours = step.total_seconds() / 3600
     hours = steps * step_hours
     while hours / step_hours > steps:

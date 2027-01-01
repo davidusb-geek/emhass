@@ -3290,6 +3290,8 @@ async def _hours_left_today(params: dict, now: datetime, plan_start: datetime) -
             steps[k],
         )
         whole = load_run_time.steps_needed(needed[k], step)
+        if whole <= 0:
+            continue  # nothing to plan
         needed[k] = min(needed[k], load_run_time.hours_of_steps(whole, step))
         left = whole - steps[k]
         if left <= 0:
@@ -3320,10 +3322,11 @@ async def _hours_left_today(params: dict, now: datetime, plan_start: datetime) -
 
 def _per_load(optim_conf: dict, key: str, count: int, default=0) -> list:
     """A per-load setting with an entry for each of ``count`` loads: ``default`` where it has
-    none. A hand-written single value is that of the first load."""
+    none. A hand-written single value is that of every load, as for a runtime parameter."""
     values = optim_conf.get(key)
-    values = values[:count] if isinstance(values, list) else [values][:count]
-    values = [default if value is None else value for value in values]
+    if not isinstance(values, list):
+        values = [values] * count
+    values = [default if value is None else value for value in values[:count]]
     return values + [default] * (count - len(values))
 
 
