@@ -4,7 +4,7 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 
-import orjson
+import meteorjson as orjson
 import pandas as pd
 import pytest
 import pytz
