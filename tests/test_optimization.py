@@ -11716,6 +11716,45 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         # The battery still charges: the cap is shared, not a ban.
         self.assertGreater(charge.max(), 1000)
 
+    def test_deferrable_load_group_counts_the_active_loss_of_a_battery(self):
+        """battery_active_power_loss is drawn on the group's supply too: it adds to a
+        charge, and a netted discharge leaves less room by the loss."""
+        loss = 140.0
+        for discharge_weight in (0.0, -1.0):
+            with self.subTest(discharge=discharge_weight):
+                group = {
+                    "names": ["deferrable0", "deferrable1", "battery0"],
+                    "max_power": 5000,
+                    "weights": {"battery0": {"charge": 1.0, "discharge": discharge_weight}},
+                }
+                self._setup_shared_supply([group])
+                self.plant_conf["battery_active_power_loss"] = loss
+                opt = self.create_optimization()
+                res = self._solve_shared_supply(opt)
+                self.assertEqual(opt.optim_status, "Optimal")
+                loads = res["P_deferrable0"] + res["P_deferrable1"]
+                charge = (-res["P_batt"]).clip(lower=0)
+                discharge = res["P_batt"].clip(lower=0)
+                draw = loads + charge + loss * (charge > 1.0)
+                if discharge_weight:
+                    draw += loss * (discharge > 1.0) - discharge
+                self.assertLessEqual(draw.max(), 5000 + 1e-3)
+                # The budget binds while the battery charges, so the loss matters.
+                self.assertGreater(draw[charge > 1.0].max(), 5000 - 1.0)
+
+    def test_deferrable_load_group_without_limit_leaves_room_for_the_active_loss(self):
+        """An infinite budget is replaced by a finite one that has to fit the loss too."""
+        self._setup_shared_supply(
+            [{"names": ["deferrable0", "battery0"], "max_power": [float("inf")] * 48}]
+        )
+        self.optim_conf["nominal_power_of_deferrable_loads"] = [10.0, 2400.0]
+        self.plant_conf["battery_charge_power_max"] = 100
+        self.plant_conf["battery_active_power_loss"] = 140
+        opt = self.create_optimization()
+        res = self._solve_shared_supply(opt, soc_init=0.3, soc_final=0.4)
+        self.assertEqual(opt.optim_status, "Optimal")
+        self.assertAlmostEqual(res["P_batt"].min(), -100, delta=1.0)
+
     def test_deferrable_load_group_battery_discharge_netting_is_opt_in(self):
         """By default discharge does not make room in the budget; discharge -1 nets it.
 
