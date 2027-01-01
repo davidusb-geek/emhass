@@ -4349,6 +4349,33 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(p_def[:3].sum(), 2000.0, delta=1.0)
         self.assertTrue(np.allclose(p_def[3:], 0.0))
 
+    def test_empty_window_inside_the_horizon_keeps_a_load_off(self):
+        """Issue #1536: the scheduler gives a load that may only start after its daily reset
+        an end at its start, which must keep it off, also one of variable power that would
+        earn money by running."""
+        for semi_cont in (True, False):
+            with self.subTest(semi_cont=semi_cont):
+                df = self.prepare_forecast_data()
+                df[self.fcst.var_load_cost] = [-0.30] * 48
+                self.optim_conf.update(
+                    {
+                        "set_use_battery": False,
+                        "number_of_deferrable_loads": 1,
+                        "nominal_power_of_deferrable_loads": [1000],
+                        "treat_deferrable_load_as_semi_cont": [semi_cont],
+                        "start_timesteps_of_each_deferrable_load": [6],
+                        "end_timesteps_of_each_deferrable_load": [6],
+                        "operating_hours_of_each_deferrable_load": [1],
+                        "def_current_operating_timesteps": [2],
+                    }
+                )
+                self.opt = self.create_optimization()
+                res = self.opt.perform_naive_mpc_optim(
+                    df, self.p_pv_forecast, self.p_load_forecast, 10
+                )
+                self.assertIn(self.opt.optim_status, VALID_OPTIMAL_STATUSES)
+                self.assertTrue(np.allclose(res["P_deferrable0"], 0.0))
+
     def test_window_start_kept_when_end_is_zero_or_negative(self):
         """Issue #1225: an end timestep of 0 or less means "until the end of
         the horizon", so a positive start must still keep the load off before it,

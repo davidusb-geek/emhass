@@ -223,6 +223,29 @@ class TestUtils(unittest.IsolatedAsyncioTestCase):
         with patch("emhass.utils._get_now", return_value=now):
             self.assertEqual(utils.get_forecast_dates(30, 1, tz)[0], "2026-10-12T10:30:00+02:00")
 
+    async def test_a_scheduled_run_builds_its_grid_from_its_own_clock_reading(self):
+        """The scheduler counted steps from it, so a step boundary passed since does not move
+        the grid (#1536). It is used once: the next request reads the clock again."""
+        params = orjson.loads(self.params_json)
+        params.setdefault("passed_data", {})["request_now"] = "2026-06-01T10:14:59+00:00"
+        params_json = orjson.dumps(params).decode()
+        later = datetime(2026, 6, 1, 10, 15, 2, tzinfo=UTC)
+        starts = []
+        for _ in range(2):
+            with patch("emhass.utils._get_now", return_value=later):
+                params_json, *_rest = await utils.treat_runtimeparams(
+                    self.runtimeparams_json,
+                    params_json,
+                    *utils.get_yaml_parse(self.params_json, logger),
+                    "naive-mpc-optim",
+                    logger,
+                    emhass_conf,
+                )
+            passed = orjson.loads(params_json)["passed_data"]
+            self.assertNotIn("request_now", passed)
+            starts.append(pd.Timestamp(passed["forecast_start"]).tz_convert("UTC"))
+        self.assertEqual([f"{start:%H:%M}" for start in starts], ["10:00", "10:30"])
+
     async def test_unknown_method_ts_round_does_not_break_actions_without_a_grid(self):
         """publish-data and friends never needed the rounding; they must not start failing."""
         retrieve_hass_conf, optim_conf, plant_conf = utils.get_yaml_parse(self.params_json, logger)

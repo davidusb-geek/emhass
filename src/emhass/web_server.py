@@ -3136,13 +3136,18 @@ async def _optimize_and_publish(action_name: str) -> None:
         # Turned off since it fell due: a day-ahead run can wait for hours for its turn
         app.logger.info("Scheduled %s dropped: it was turned off", action_name)
         return
-    runtime = {}
+    runtime, run_params = {}, params
     if action_name == scheduler.MPC:
-        runtime = await _scheduled_mpc_params(saved)
+        now = datetime.now(UTC)
+        runtime = await _scheduled_mpc_params(saved, now)
         if runtime is None:
             return  # logged
+        # The run builds its grid from the same clock reading, as the steps in runtime count
+        # from its start: reading the sensors can take it past a step boundary
+        saved.setdefault("passed_data", {})["request_now"] = now.isoformat()
+        run_params = orjson.dumps(saved).decode()
     outcome = {}
-    await _run_action(action_name, params, costfun, orjson.dumps(runtime).decode(), outcome)
+    await _run_action(action_name, run_params, costfun, orjson.dumps(runtime).decode(), outcome)
     # Not the response: that is a 400 for any error line, one the run recovered from too.
     # Nor last_run.json: another action or the command line can write it meanwhile
     if not outcome.get("made_plan"):
@@ -3152,7 +3157,7 @@ async def _optimize_and_publish(action_name: str) -> None:
     app.logger.info("Scheduled %s finished", action_name)
 
 
-async def _scheduled_mpc_params(params: dict) -> dict | None:
+async def _scheduled_mpc_params(params: dict, now: datetime) -> dict | None:
     """The runtime parameters of a scheduled MPC run, or None (logged) when it cannot run.
 
     The horizon is the configured forecast window, up to utils.MAX_TIME_STEPS. The battery's charge is read from
@@ -3166,11 +3171,11 @@ async def _scheduled_mpc_params(params: dict) -> dict | None:
         optim_conf["delta_forecast_daily"],
         pytz.timezone(conf["time_zone"]),
         method_ts_round=conf.get("method_ts_round", "nearest"),
-        now=datetime.now(UTC),
+        now=now,
     )
     # A saved grid may be longer than a horizon may be: then the horizon is as long as it may
     runtime = {"prediction_horizon": min(max(2, len(dates)), utils.MAX_TIME_STEPS)}
-    hours_left = await _hours_left_today(params, datetime.fromisoformat(dates[0]))
+    hours_left = await _hours_left_today(params, now, datetime.fromisoformat(dates[0]))
     if hours_left is None:
         return None  # logged
     runtime.update(hours_left)
@@ -3198,10 +3203,10 @@ async def _scheduled_mpc_params(params: dict) -> dict | None:
     return runtime
 
 
-async def _hours_left_today(params: dict, plan_start: datetime) -> dict | None:
+async def _hours_left_today(params: dict, now: datetime, plan_start: datetime) -> dict | None:
     """The runtime parameters that plan only the hours each load has left today, before its
     daily reset: the whole time steps it has run, as its sensor_deferrable_loads entity
-    recorded them, and the end of its window. Empty when no load has a sensor. None (logged)
+    recorded them, the end of its window, and its hours, fewer if they do not fit. Empty when no load has a sensor. None (logged)
     when a history cannot be read: the run would plan hours the load has already run."""
     conf, optim_conf = params["retrieve_hass_conf"], params["optim_conf"]
     faults = utils.load_sensor_faults(conf)
@@ -3231,7 +3236,7 @@ async def _hours_left_today(params: dict, plan_start: datetime) -> dict | None:
     ]
     if not measured:
         return {}
-    now, time_zone = datetime.now(UTC), pytz.timezone(conf["time_zone"])
+    time_zone = pytz.timezone(conf["time_zone"])
     step = timedelta(minutes=int(conf["optimization_time_step"]))
     days = {
         k: load_run_time.day_of_plan(
@@ -3242,9 +3247,8 @@ async def _hours_left_today(params: dict, plan_start: datetime) -> dict | None:
 
     async def hours_run(rh: RetrieveHass, k: int) -> float | None:
         start = days[k][0]
-        if now - start < step / 2:
-            return 0.0  # less than a step; Home Assistant's clock may not be there yet
-        states = await rh.get_states_between(sensors[k], start, now)
+        # At least a step of history: the reset can be just now, or later in the first step
+        states = await rh.get_states_between(sensors[k], min(start, now - step), now)
         if states is None:
             return None
         return load_run_time.hours_run(states, start, now, float(powers[k]), on_off[k] is not False)
@@ -3283,26 +3287,30 @@ async def _hours_left_today(params: dict, plan_start: datetime) -> dict | None:
             ran,
             steps[k],
         )
-        # After the reset the count starts again, so hours planned there would not be today's
-        to_reset = (days[k][1] - plan_start) // step
         left = load_run_time.steps_needed(needed[k], step) - steps[k]
-        if left <= 0 or 0 < ends[k] <= to_reset or to_reset <= starts[k]:
-            continue  # done, ends earlier already, or may only start after the reset
-        ends[k] = to_reset
-        room = to_reset - max(0, starts[k])
+        if left <= 0:
+            continue
+        # After the reset the count starts again, so hours planned there would not be today's.
+        # An end before the start is no limit to the optimizer either; an end at the start is
+        # an empty window, which keeps the load off in this plan
+        to_reset, start = (days[k][1] - plan_start) // step, max(0, starts[k])
+        end = min(ends[k], to_reset) if ends[k] >= max(1, start) else to_reset
+        ends[k] = max(start, end)
+        room = ends[k] - start
+        needed[k] = min(needed[k], load_run_time.hours_of_steps(steps[k] + min(left, room), step))
         if left > room:
             app.logger.warning(
-                "Scheduled %s: load %d has %d time steps left, but only %d fit before its "
-                "daily reset: only those are planned",
+                "Scheduled %s: load %d has %d time steps left, but only %d fit in its "
+                "window before the daily reset: only those are planned",
                 scheduler.MPC,
                 k,
                 left,
                 room,
             )
-            steps[k] += left - room
     return {
         "def_current_operating_timesteps": steps,
         "end_timesteps_of_each_deferrable_load": ends,
+        "operating_hours_of_each_deferrable_load": needed,
     }
 
 

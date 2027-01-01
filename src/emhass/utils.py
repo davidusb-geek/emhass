@@ -3282,6 +3282,8 @@ async def treat_runtimeparams(
     # Request-specific: params saved from a shortened request must not shorten this one.
     params["passed_data"].pop("first_time_step_effective_time", None)
     params["passed_data"].pop("first_time_step_elapsed_import", None)
+    # The clock reading of a scheduled run, which has counted steps from it already (#1536)
+    scheduled_now = params["passed_data"].pop("request_now", None)
 
     # Capture defaults for power limits before association loop
     power_limit_defaults = {
@@ -3613,7 +3615,7 @@ async def treat_runtimeparams(
         # Forecast reuses the captured start instead of reading the clock again, so the
         # runtime forecasts and the optimizer share one grid even when the request crosses a
         # time-step boundary.
-        request_now = _get_now()
+        request_now = datetime.fromisoformat(scheduled_now) if scheduled_now else _get_now()
         forecast_dates = get_forecast_dates(
             optimization_time_step,
             delta_forecast,

@@ -22,7 +22,7 @@ SETTING_KEYS = ("scheduler_enabled", "scheduler_dayahead_time", "scheduler_mpc_i
 # The saved configuration is read again this often, so every web worker sees a change
 POLL_S = 30.0
 MAX_MPC_INTERVAL = 1440
-_TIME_OF_DAY = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
+_TIME_OF_DAY = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
 
 
 @dataclass(frozen=True)

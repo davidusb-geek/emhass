@@ -81,6 +81,16 @@ def steps_needed(hours: float, step: timedelta) -> int:
     return math.ceil(round(hours * 3600 / step.total_seconds(), 3))
 
 
+def hours_of_steps(steps: int, step: timedelta) -> float:
+    """``steps`` time steps in hours, never a rounding error above it: the optimizer would
+    plan a whole step more for that."""
+    step_hours = step.total_seconds() / 3600
+    hours = steps * step_hours
+    while hours / step_hours > steps:
+        hours = math.nextafter(hours, 0)
+    return hours
+
+
 def parse_states(rows) -> list[tuple[datetime, object]]:
     """(time, state) of each Home Assistant history row. Raises ValueError on a bad time."""
     states = []

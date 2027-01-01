@@ -803,6 +803,8 @@ function buildParamElement(
     else {
       let inputs = "";
       for (let param of value) {
+        //a load without a sensor can be stored as null: an empty input, not the text "null"
+        if (param === null && parameter_definition_name === "sensor_deferrable_loads") param = "";
         //#1116: same as the single-value branch above - set checked directly
         //so a freshly-created array.boolean row (e.g. adding a deferrable
         //load) starts in the correct state without a separate normalisation pass.

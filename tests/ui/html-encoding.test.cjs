@@ -404,6 +404,12 @@ test('numbers, booleans, checkboxes and valid times round trip through save', as
   assert.deepEqual(await savePage(definitions, config).save(), config);
 });
 
+test('a load without a sensor stored as null is an empty input', async () => {
+  const definitions = { sensor_deferrable_loads: { input: 'array.string', default_value: '', friendly_name: 'f', Description: 'd' } };
+  const page = savePage(definitions, { sensor_deferrable_loads: [null, 'switch.pump'] });
+  assert.deepEqual(await page.save(), { sensor_deferrable_loads: ['', 'switch.pump'] });
+});
+
 test('a time input clears a non-time string: a native constraint, not a supported round trip', async () => {
   const definition = { input: 'array.time', default_value: '00:00', friendly_name: 'f', Description: 'd' };
   const periods = { period_hp_1: [{ start: 'not a time\n' }, { end: '2:5' }] };

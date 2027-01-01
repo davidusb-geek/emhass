@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import math
 from datetime import UTC, datetime, timedelta
 
 import meteorjson as orjson
@@ -82,6 +83,15 @@ def test_steps_needed_round_up():
     assert [load_run_time.steps_needed(h, STEP) for h in hours] == [0, 1, 1, 3, 6]
 
 
+def test_hours_of_steps_are_never_a_step_more():
+    for minutes in (1, 5, 7, 30):
+        step = timedelta(minutes=minutes)
+        for steps in range(200):
+            hours = load_run_time.hours_of_steps(steps, step)
+            assert math.ceil(hours / (minutes / 60)) == steps
+            assert hours == pytest.approx(steps * minutes / 60)
+
+
 # --- the settings
 
 
@@ -94,6 +104,7 @@ def test_steps_needed_round_up():
         {"deferrable_load_reset_time": "17:00"},
         {"deferrable_load_reset_time": ["00:00", "5 pm"]},
         {"deferrable_load_reset_time": [17]},
+        {"deferrable_load_reset_time": ["١٧:٠٠"]},  # digits time.fromisoformat cannot read
     ],
 )
 def test_bad_settings_are_refused_on_save(change):
@@ -198,11 +209,12 @@ def home(monkeypatch, tmp_path):
         conf, optim_conf = params["retrieve_hass_conf"], params["optim_conf"]
         now = _utc("2026-06-01 14:00")
         states = {"switch.pump": "on", "sensor.washer": "900"}  # since 11:00
-        asked, runs = {}, []
+        asked, runs, run_params = {}, [], []
 
         def run(self):
             """The def_current_operating_timesteps of a run; "skipped" when there is none."""
             self.runs.clear()
+            self.run_params.clear()
             self.asked.clear()
             asyncio.run(web_server._run_scheduled(MPC))
             if not self.runs:
@@ -212,6 +224,10 @@ def home(monkeypatch, tmp_path):
         def ends(self):
             """The end_timesteps_of_each_deferrable_load of that run."""
             return self.runs[0].get("end_timesteps_of_each_deferrable_load")
+
+        def hours(self):
+            """The operating_hours_of_each_deferrable_load of that run."""
+            return self.runs[0].get("operating_hours_of_each_deferrable_load")
 
     home = Home()
 
@@ -228,7 +244,8 @@ def home(monkeypatch, tmp_path):
     async def load(*_):
         return orjson.dumps(params).decode(), "profit"
 
-    async def run_action(_action, _params, _costfun, runtime, outcome=None):
+    async def run_action(_action, run_params, _costfun, runtime, outcome=None):
+        home.run_params.append(orjson.loads(run_params))
         home.runs.append(orjson.loads(runtime))
         if outcome is not None:
             outcome["made_plan"] = True
@@ -254,21 +271,46 @@ def test_the_hours_left_end_before_the_reset_of_each_load(home):
     home.optim_conf["end_timesteps_of_each_deferrable_load"] = [8, 48]
     home.run()
     assert home.ends() == [8, 44]  # an earlier end stays
+    assert home.hours() == [4, 3]
 
 
 def test_only_what_fits_before_the_reset_is_planned(home, caplog):
     home.conf["deferrable_load_reset_time"] = ["15:00", "12:00"]
     home.states["switch.pump"] = "off"
-    assert home.run() == [6, 4]  # 8 steps needed, none run, 2 fit
+    home.optim_conf["operating_hours_of_each_deferrable_load"] = [3.75, 3]
+    assert home.run() == [0, 4]
     assert home.ends() == [2, 44]
+    assert home.hours() == [1, 3]  # both steps in full
     assert "load 0 has 8 time steps left, but only 2 fit" in caplog.text
 
 
-def test_the_window_stays_for_a_load_that_is_done_or_starts_after_the_reset(home):
-    home.optim_conf["operating_hours_of_each_deferrable_load"] = [3, 3]
-    home.optim_conf["start_timesteps_of_each_deferrable_load"] = [0, 44]
+def test_only_what_fits_before_an_earlier_configured_end_is_planned(home):
+    home.optim_conf["operating_hours_of_each_deferrable_load"] = [6, 3]
+    home.optim_conf["start_timesteps_of_each_deferrable_load"] = [1, 0]
+    home.optim_conf["end_timesteps_of_each_deferrable_load"] = [4, 0]
+    assert home.run() == [6, 4]
+    assert home.ends() == [4, 44]
+    assert home.hours() == [4.5, 3]  # 3 h run and 3 steps that fit
+
+
+def test_a_load_that_may_only_start_after_the_reset_stays_off(home):
+    home.optim_conf["start_timesteps_of_each_deferrable_load"] = [0, 46]
+    assert home.run() == [6, 4]
+    assert home.ends() == [20, 46]  # from 46 to 46: an empty window
+    assert home.hours() == [4, 2]
+
+
+def test_the_window_of_a_load_that_is_done_stays(home):
+    home.optim_conf["operating_hours_of_each_deferrable_load"] = [3, 2]
     assert home.run() == [6, 4]
     assert home.ends() == [0, 0]
+
+
+def test_the_run_uses_the_clock_reading_of_its_steps(home):
+    home.run()
+    optimize, publish = home.run_params
+    assert datetime.fromisoformat(optimize["passed_data"]["request_now"]) == home.now
+    assert "passed_data" not in publish
 
 
 def test_a_load_without_a_sensor_keeps_its_full_hours(home):
@@ -295,9 +337,10 @@ def test_mpc_is_skipped_on_settings_that_cannot_be_used(home):
 
 def test_right_after_the_reset_a_load_starts_from_zero(home):
     home.now = _utc("2026-06-01 12:00:01")
-    home.states["sensor.washer"] = None  # Home Assistant may have nothing for it yet
     assert home.run() == [2, 0]
-    assert "sensor.washer" not in home.asked
+    assert home.asked["sensor.washer"] == (home.now - STEP, home.now)
+    home.states["sensor.washer"] = None
+    assert home.run() == "skipped"
 
 
 def test_sequence_and_thermal_loads_are_not_measured(home):
