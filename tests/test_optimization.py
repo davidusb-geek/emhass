@@ -17980,9 +17980,18 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
 
     def test_dp_refinement_uses_configured_source_temperature(self):
         """The shared-tank static COP and DP refinement honor a fixed source temperature."""
-        from emhass import utils
+        from emhass import thermal_dp, utils
 
-        opt, _, _ = self._dp_refine_scenario("auto", source_temperature=8.0)
+        solve_dp = thermal_dp.solve_thermal_dp
+        dp_trajectories = []
+
+        def capture_dp_trajectory(*args, **kwargs):
+            result = solve_dp(*args, **kwargs)
+            dp_trajectories.append(result.tank_trajectory.copy())
+            return result
+
+        with mock.patch.object(thermal_dp, "solve_thermal_dp", side_effect=capture_dp_trajectory):
+            opt, _, _ = self._dp_refine_scenario("auto", source_temperature=8.0)
         hp = opt._dp_tank_entries[0]["hp"]
         outdoor = np.asarray(opt._dp_tank_entries[0]["outdoor"], dtype=float)
         cop_static = np.asarray(hp["cop_static"], dtype=float)
@@ -18001,9 +18010,18 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
             length=len(cop_static),
         )
         np.testing.assert_allclose(cop_static, expected)
-        self.assertTrue(
-            np.any(np.abs(np.asarray(hp["cop_param"].value) - cop_static) > 1e-6),
-            "the DP refinement should update COP values using the configured source",
+        self.assertEqual(len(dp_trajectories), 1)
+        dp_targets = dp_trajectories[0][1:]
+        cop_refined = utils.cop_from_tank_temperature(
+            dp_targets,
+            hp["carnot"],
+            outdoor[: len(dp_targets)],
+            approach=hp["approach"],
+            mode="heat",
+            source_temperature=8.0,
+        )
+        np.testing.assert_allclose(
+            np.asarray(hp["cop_param"].value)[: len(cop_refined)], cop_refined
         )
 
     def test_dp_refinement_keeps_the_comfort_target(self):
