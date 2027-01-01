@@ -499,6 +499,8 @@ class OptimizationCache:
             # Already handled by explicit fields or separate hash
             "def_load_config",
             "delta_forecast_daily",
+            # Publish ids only, no part of the problem
+            "deferrable_load_names",
         }
         # Extract def_load_config structure (which loads are thermal/thermal_battery/standard)
         # Include hash of thermal config contents to detect parameter changes

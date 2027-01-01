@@ -930,3 +930,13 @@ def test_setup_page_is_served():
     assert status == 200
     assert 'id="wizard-step"' in html
     assert "static/setup.js" in html
+
+
+def test_the_wizard_name_is_the_configuration_pages_name():
+    """The wizard's device name is deferrable_load_names[0] (#1500): read back and saved."""
+    assert _run(
+        "(() => { const c = {deferrable_load_names: ['Boiler', 'Pump']};"
+        "const a = w.initialAnswers(c); const before = a.starter_name; a.starter_name = 'Heater';"
+        "return [before, w.starterPatch(a, c).deferrable_load_names,"
+        "'deferrable_load_names' in w.starterPatch(w.initialAnswers(c), c)]; })()"
+    ) == ["Boiler", ["Heater", "Pump"], False]

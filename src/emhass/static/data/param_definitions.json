@@ -842,6 +842,12 @@
       "maximum": 100,
       "unit": "count"
     },
+    "deferrable_load_names": {
+      "friendly_name": "Deferrable load name",
+      "Description": "Optional name for each deferrable load. A load named Boiler publishes sensor.p_boiler instead of sensor.p_deferrable<N> (also sensor.p_boiler_state, sensor.temp_predicted_boiler and sensor.heating_demand_boiler). Leave empty to keep the numbered sensors. Names are lowercased, and spaces and special characters become underscores. Two loads cannot give the same sensor name.",
+      "input": "array.string",
+      "default_value": ""
+    },
     "nominal_power_of_deferrable_loads": {
       "friendly_name": "Deferrable load nominal power",
       "Description": "The nominal (calculated max) power for each deferrable load in Watts.",

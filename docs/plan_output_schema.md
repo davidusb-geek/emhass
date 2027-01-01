@@ -45,10 +45,10 @@ if major != 1:
 deferrable / thermal load), and `cost_fun_<name>` (one column per cost-function
 component the chosen `costfun` decomposes into). A `heat_topology` with
 tank-to-tank transfers also adds one `P_transfer_{from}_{to}` column per transfer
-(delivered heat, W, non-negative). A storage that is only fed by a transfer has
-no load of its own: its temperature is in `predicted_temp_heater{n + i}`, where
-`n` is the number of deferrable loads and `i` the storage's position in the
-tank list (its position in `storage`, after any manual `shared_thermal_tanks` in
+(delivered heat, W; negative only on a `passive` transfer, when the heat flows
+back). A storage that is only fed by a transfer has no load of its own: its
+temperature is in `predicted_temp_heater{n + i}`, where `n` is the number of
+deferrable loads and `i` the storage's position in the tank list (its position in `storage`, after any manual `shared_thermal_tanks` in
 extend mode). Adding a source flow changes `n`, and so this index. Neither is published to Home Assistant.
 
 With two or more PV plants, the optimization result also has one `P_PV_plant{j}` column per plant

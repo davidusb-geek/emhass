@@ -112,6 +112,7 @@ These are the parameters needed to properly define the optimization problem.
   - a per-load number may not be true or false.
 
   A single value stands for every load. A value saved before these rules and sent back unchanged is kept as it was.
+- `deferrable_load_names`: An optional name for each deferrable load, one per load. A load named `Boiler` publishes `sensor.p_boiler` instead of `sensor.p_deferrable0`. Empty (the default) keeps the numbered sensors. See [Naming your deferrable loads](publish_data.md#naming-your-deferrable-loads).
 - `nominal_power_of_deferrable_loads`: The nominal power for each deferrable load in Watts. This is a list with a number of elements consistent with the number of deferrable loads defined before. A load can also be given a list of powers in place of a single value to define a **sequence load**: a fixed power profile that the optimizer runs exactly once, contiguously, choosing only the start time (for example a washing-machine programme). Mind the nesting: with `number_of_deferrable_loads: 1`, `[[1000, 2000, 1500]]` is one sequence load with the profile 1000 W, 2000 W, 1500 W, whereas `[1000, 2000, 1500]` with `number_of_deferrable_loads: 3` is three separate single-power loads. A sequence load's runtime is fixed by the length of its sequence, so `operating_hours_of_each_deferrable_load` does not apply to it and that load's value (including 0) is ignored. For example:
 	- 3000
 	- 750
