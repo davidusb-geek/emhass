@@ -37,7 +37,10 @@ dependencies = [
     # 3.14.5: a compressed reply is decompressed in bounded pieces, which the size limits
     # on Home Assistant's replies rely on (connection_manager.read_bounded)
     "aiohttp>=3.14.5",
-    "orjson",
+    # orjson 3.13.0 has unpatched security advisories (GHSA-x24x-6cph-g679 and others)
+    # and no fixed release. meteorjson is Trail of Bits' patched fork with the same API,
+    # imported as orjson; it is maintained until 31 May 2027 (#1522).
+    "meteorjson>=3.13.0,<4",
     "websockets>=16.0",
     "uvicorn==0.30.6",
     "influxdb>=5.3.1",

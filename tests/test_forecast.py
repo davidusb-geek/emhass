@@ -17,8 +17,8 @@ from datetime import UTC, datetime
 
 import aiofiles
 import aiohttp
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 import time_machine
 

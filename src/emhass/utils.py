@@ -28,8 +28,8 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import aiofiles
 import aiohttp
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go

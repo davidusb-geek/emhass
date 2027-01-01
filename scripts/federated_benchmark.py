@@ -28,8 +28,8 @@ import statistics
 import time
 from unittest import mock
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 
 from emhass.command_line import dayahead_forecast_optim, naive_mpc_optim, set_input_data_dict

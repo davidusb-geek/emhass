@@ -17,7 +17,7 @@ import tempfile
 from unittest.mock import AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
 
-import orjson
+import meteorjson as orjson
 import pandas as pd
 import pytest
 

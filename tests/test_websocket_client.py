@@ -3,7 +3,7 @@ import logging
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import orjson
+import meteorjson as orjson
 
 from emhass.websocket_client import AsyncWebSocketClient, AuthenticationError, RequestError
 

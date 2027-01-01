@@ -22,8 +22,8 @@ import time
 from datetime import UTC, datetime
 from unittest.mock import patch
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 import pytest
 

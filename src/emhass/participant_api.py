@@ -29,7 +29,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-import orjson
+import meteorjson as orjson
 import pandas as pd
 
 from emhass import last_run, plan_store, state_files, utils

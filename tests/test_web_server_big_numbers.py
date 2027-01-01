@@ -12,7 +12,7 @@ import logging
 import pathlib
 from unittest.mock import AsyncMock, patch
 
-import orjson
+import meteorjson as orjson
 import pytest
 
 from emhass import utils

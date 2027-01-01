@@ -27,7 +27,7 @@ import threading
 import types
 from unittest.mock import patch
 
-import orjson
+import meteorjson as orjson
 import pandas as pd
 import pytest
 

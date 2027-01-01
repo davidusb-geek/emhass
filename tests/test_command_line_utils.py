@@ -15,8 +15,8 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import aiofiles
 import aiohttp
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 import pytz
 import time_machine
