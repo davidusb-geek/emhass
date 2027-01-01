@@ -55,7 +55,7 @@ jobs:
           import sklearn
           import skforecast
           import pvlib
-          import orjson
+          import meteorjson
           print("Runtime imports passed; NumPy", numpy.__version__)
           '
       - name: Test image starts without network access

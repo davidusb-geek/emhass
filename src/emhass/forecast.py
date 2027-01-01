@@ -51,8 +51,8 @@ from urllib.parse import quote
 
 import aiofiles
 import aiohttp
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 import pytz
 from pvlib.irradiance import disc
@@ -4068,6 +4068,19 @@ class Forecast:
             forecast_out = await self._get_load_forecast_ml(df, use_last_window, mlf, debug)
             if forecast_out is False:
                 return False
+            cutoff = self.optim_conf.get("mlforecaster_cutoff_hours", 0)
+            if type(cutoff) is not int or not 0 <= cutoff <= 138240:
+                self.logger.error("mlforecaster_cutoff_hours must be an integer from 0 to 138240")
+                return False
+            if cutoff:
+                # Both methods see only the history available at the same forecast origin.
+                # Compare elapsed time so a repeated local hour stays unambiguous.
+                elapsed = self.forecast_dates - self.forecast_dates[0]
+                tail = elapsed >= pd.Timedelta(hours=cutoff)
+                if tail.any():
+                    naive = self._get_load_forecast_naive(df)
+                    forecast_out = forecast_out.where(~tail[:, None], naive)
+                    self.logger.info("Load forecast switches from ML to naive after %d h", cutoff)
         elif method == "csv":
             forecast_out = self._get_load_forecast_csv(csv_path)
             if forecast_out is None:

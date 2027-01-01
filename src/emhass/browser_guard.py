@@ -60,7 +60,7 @@ import pathlib
 import re
 import time
 
-import orjson
+import meteorjson as orjson
 from quart import Quart, Response, request, websocket
 
 from emhass import api_auth

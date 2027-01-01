@@ -1868,6 +1868,7 @@ function setupDynamicVisibility() {
     {
       controller: "load_forecast_method",
       targets: [
+        "mlforecaster_cutoff_hours",
         "mlforecaster_weather_features",
         "model_type",
         "var_model",

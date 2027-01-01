@@ -13,8 +13,8 @@ import tracemalloc
 import unittest
 import unittest.mock
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 
 from emhass import utils

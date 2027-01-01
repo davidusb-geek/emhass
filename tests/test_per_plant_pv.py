@@ -9,8 +9,8 @@ import tempfile
 import unittest
 import unittest.mock
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 from pandas.testing import assert_frame_equal, assert_series_equal
 

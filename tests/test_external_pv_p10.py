@@ -6,8 +6,8 @@ import pathlib
 import unittest
 from unittest.mock import AsyncMock, patch
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 
 from emhass import utils, web_server

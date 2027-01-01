@@ -23,7 +23,7 @@ import logging
 import pathlib
 import tracemalloc
 
-import orjson
+import meteorjson as orjson
 import pytest
 
 from emhass import utils

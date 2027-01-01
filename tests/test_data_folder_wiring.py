@@ -34,7 +34,7 @@ import shutil
 import subprocess
 import threading
 
-import orjson
+import meteorjson as orjson
 import pandas as pd
 import pytest
 

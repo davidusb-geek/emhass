@@ -306,6 +306,17 @@ The default method for load forecast is the `typical` method, which uses basic s
 
 A second method is a naive method, also called persistence. This is obtained using `method=naive`. This method simply assumes that the load at each future time step will be equal to the load observed at the same time of day on the most recent day for which that time is already known: for a forecast starting now, the next 24 hours repeat the last 24 hours, and a horizon longer than one day repeats that same last day again. The alignment is on the time of day, whatever the length of the forecast horizon (e.g. a `naive-mpc-optim` `prediction_horizon` shorter or longer than one day). Calendar days are used, so across a daylight saving time change 07:00 is still forecast from 07:00. If a time of day is missing in the history (a gap, or a time that was skipped or repeated by a daylight saving time change), it is taken from the day before. The history retrieved for this method covers `delta_forecast_daily` days, whose default is **1 local calendar day** rather than a fixed 24-hour duration; this is enough as only the most recent day is needed.
 
+With `load_forecast_method: mlforecaster`, set `mlforecaster_cutoff_hours` to a
+positive whole number to switch to `naive` partway through an optimization forecast.
+The default (`0`) keeps ML for the entire horizon. The switch happens at the first
+step starting at or after the cutoff, measured in elapsed hours from the first
+forecast step, including across daylight saving changes.
+
+For example, with a 48-hour horizon, 15-minute steps and a cutoff of `24`, the
+first 96 steps use the trained model and the next 96 use persistence from the
+same observed history. This works with any supported regressor. The cutoff
+does not change model fitting or standalone `forecast-model-predict` results.
+
 The `week_mean` method (`method=week_mean`) is the same idea with the mean of the last 7 days: the load at each future time step is the mean of the load observed at the same time of day on the 7 most recent days where it is known. Averaging a whole week evens out what was particular to yesterday (a day away from home, a one-off laundry day), which usually makes it more accurate than `naive`, and it needs no training. The days are picked with the same rules as for `naive`: calendar days, so 07:00 is forecast from 07:00 across a daylight saving time change, and a time of day that is missing on one day is taken one day further back. EMHASS retrieves at least 8 days of history for this method, also when `delta_forecast_daily` is shorter; if fewer days are available, the mean uses the days there are. As for `naive`, the history is prepared first: values that the sensor did not record are filled by linear interpolation, and those filled values count as observations. You can compare it with the other methods on your own data with the [load forecast calibration](#load-forecast-calibration) report.
 
 
@@ -375,6 +386,23 @@ To handle this, EMHASS supports an optional `cost_forecast_per_deferrable_load` 
 
 - `null` (or `None`) for a load → keep the shared `load_cost_forecast` (default).
 - A list of floats (length equal to the forecast horizon, units `Currency/kWh`) → price that load at its own per-timestep rate.
+- At runtime, an ISO 8601 timestamp-to-price map (`Currency/kWh`). EMHASS uses the same grid as `load_cost_forecast`, averages samples within each step and holds prices between updates. Use explicit UTC offsets to distinguish repeated local hours.
+
+You can mix formats in one request. For example, on a two-step, 15-minute grid starting at 12:00 UTC:
+
+```json
+{
+  "cost_forecast_per_deferrable_load": [
+    {"2026-06-01T12:00:00Z": 0.20, "2026-06-01T12:15:00Z": 0.21},
+    null,
+    [0.12, 0.13]
+  ]
+}
+```
+
+Prices are absolute, not additions to the site tariff. Empty maps, invalid timestamps and non-numeric or non-finite prices in maps are rejected. The time between the earliest and latest timestamps in a map must be less than 23,040 optimization steps, even for a short MPC horizon.
+
+With `heat_topology` in replacement mode, the compiled topology replaces `cost_forecast_per_deferrable_load`, including both lists and timestamped maps. Set `cost_track` on the source to override its price; otherwise it uses the shared tariff.
 
 Example: heat pump on `deferrable0` keeps the electricity tariff; gas boiler on `deferrable1` is priced against a flat gas rate of `0.085 €/kWh`:
 

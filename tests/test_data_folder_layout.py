@@ -24,7 +24,7 @@ import time
 import types
 from unittest.mock import AsyncMock, patch
 
-import orjson
+import meteorjson as orjson
 import pandas as pd
 import pytest
 

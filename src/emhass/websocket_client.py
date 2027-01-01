@@ -6,7 +6,7 @@ import time
 import urllib.parse as urlparse
 from typing import Any
 
-import orjson
+import meteorjson as orjson
 import websockets
 
 logger = logging.getLogger(__name__)

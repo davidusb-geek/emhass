@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 import aiofiles
 import jinja2
-import orjson
+import meteorjson as orjson
 import pandas as pd
 import pytz
 import uvicorn
@@ -723,6 +723,7 @@ async def before_serving():
     if state_files.layout_unsettled(emhass_conf):
         app.logger.error(state_files.LAYOUT_UNSETTLED_TEXT)
         return  # no participant plan is resumed and nothing is scheduled either
+    await _stop_scheduler()
     _start_scheduler()
     try:
         await _resume_participant_steps()
@@ -3062,22 +3063,27 @@ def _start_scheduler() -> None:
         opened.close()
         return False
 
+    task: asyncio.Task | None = None
+
     async def loop() -> None:
+        global _scheduler_task
         try:
             async with app.app_context():
                 await scheduler.run_scheduler(read_conf, is_leader, _run_scheduled, app.logger)
         finally:
+            if _scheduler_task is task:
+                _scheduler_task = None
             if slot is not None:
                 unlock_file(slot)
                 slot.close()
 
-    _scheduler_task = asyncio.create_task(loop())
+    task = _scheduler_task = asyncio.create_task(loop())
 
 
 async def _stop_scheduler() -> None:
     global _scheduler_task
     task, _scheduler_task = _scheduler_task, None
-    if task is not None:
+    if task is not None and not task.done() and task.get_loop() is asyncio.get_running_loop():
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
 

@@ -4,7 +4,7 @@ import asyncio
 import json
 import pathlib
 
-import orjson
+import meteorjson as orjson
 
 from emhass import utils
 

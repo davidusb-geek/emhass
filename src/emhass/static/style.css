@@ -1213,10 +1213,40 @@ table.mystyle tbody tr:nth-child(even) td:first-child {
 }
 
 .thermal-tuning-panel,
-.battery-roi-panel {
+.battery-roi-panel,
+.action-param-stack {
   display: flex;
   flex-direction: column;
   gap: 0.85rem;
+}
+
+.action-param-card {
+  gap: 0.8rem;
+}
+
+.card-subhint {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.req-mark {
+  color: var(--accent);
+  font-weight: 700;
+  margin-left: 0.1rem;
+}
+
+.field-order-hint {
+  font-size: 0.73rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  line-height: 1.3;
+}
+
+@media (min-width: 640px) {
+  .thermal-fields-grid label.field-span-2 {
+    grid-column: span 2;
+  }
 }
 
 /* Highlighted callout banner separating tool instructions from parameter labels */
@@ -1861,6 +1891,7 @@ body.js-floating-tips .info-tip::after {
 
 .wizard-done-actions {
   justify-content: flex-start;
+  flex-wrap: wrap;
 }
 
 .wizard-alert {
@@ -1874,6 +1905,12 @@ body.js-floating-tips .info-tip::after {
 .wizard-alert-success {
   background: var(--success-soft);
   color: var(--success);
+}
+
+.wizard-alert-warn {
+  background: var(--warning-soft);
+  border-color: var(--warning);
+  color: var(--warning);
 }
 
 /* The review table always fits the card: fixed columns, text wraps instead of overflowing */
