@@ -19,7 +19,7 @@ import pathlib
 import tempfile
 from unittest import mock
 
-import orjson
+import meteorjson as orjson
 import pandas as pd
 import time_machine
 

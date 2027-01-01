@@ -72,6 +72,7 @@ async function loadButtons(page) {
         .addEventListener("click", () => ClearInputData());
       
       // Check if InfluxDB is enabled and show/hide export section
+      initActionParameterForms();
       void checkInfluxDBAndShowExport(); //not awaited: it handles its own errors and must not delay the view setup
       initAdvancedTabs();
       initRuntimePresets();
@@ -209,58 +210,68 @@ async function getHTMLData(htmlFile) {
   return htmlTemplateData;
 }
 
+function resolveAdvancedActionData(action) {
+  const manualData = inputToJson();
+  if (manualData === 0) {
+    showChangeStatus("remove"); //replace loading, show tick or cross with none
+    return null;
+  }
+  const built = buildActionRequestData(action, manualData);
+  if (built.errors.length > 0) {
+    showChangeStatus("validation-error", built.errors);
+    return null;
+  }
+  return built.data;
+}
+
 //function pushing data via post, triggered by button action
 async function formAction(action, page) {
-  let data = {}
+  let data = {};
   if (page !== "basic") {
     //dont try to get input data in basic mode
-    data = inputToJson();
-  } else {
-    data = {};
-  } //send no data
-
-  if (data !== 0) {
-    //don't run if there is an error in the input (box/list) Json data
-    showChangeStatus("loading", {}); // show loading div for status
-    let actionCompleted = false;
-    try {
-      const response = await fetch(`action/` + action, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
-      });
-      if (response.ok) {
-        actionCompleted = true;
-        if (page !== "basic") {
-          saveStorage();
-        }
-        await getTemplate();
-        showChangeStatus(response.status, []);
-        return true;
-      }
-      let errorPayload;
-      try {
-        errorPayload = await response.json();
-      } catch (_) {
-        errorPayload = [`Request failed with HTTP ${response.status}`];
-      }
-      if (!Array.isArray(errorPayload)) {
-        errorPayload = [`Request failed with HTTP ${response.status}`];
-      }
-      showChangeStatus(response.status, errorPayload);
+    const resolved = resolveAdvancedActionData(action);
+    if (resolved === null) {
       return false;
-    } catch (error) {
-      const message = error.message || "Request failed";
-      showChangeStatus("request-error", [actionCompleted
-        ? `Action completed, but updating the results failed: ${message}`
-        : message]);
-      return false;
-    } finally {
-      document.getElementById("loader").classList.remove("loading");
     }
-  } else {
-    showChangeStatus("remove"); //replace loading, show tick or cross with none
+    data = resolved;
+  }
+
+  showChangeStatus("loading", {}); // show loading div for status
+  let actionCompleted = false;
+  try {
+    const response = await fetch(`action/` + action, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    if (response.ok) {
+      actionCompleted = true;
+      if (page !== "basic") {
+        saveStorage();
+      }
+      await getTemplate();
+      showChangeStatus(response.status, []);
+      return true;
+    }
+    let errorPayload;
+    try {
+      errorPayload = await response.json();
+    } catch (_) {
+      errorPayload = [`Request failed with HTTP ${response.status}`];
+    }
+    if (!Array.isArray(errorPayload)) {
+      errorPayload = [`Request failed with HTTP ${response.status}`];
+    }
+    showChangeStatus(response.status, errorPayload);
     return false;
+  } catch (error) {
+    const message = error.message || "Request failed";
+    showChangeStatus("request-error", [actionCompleted
+      ? `Action completed, but updating the results failed: ${message}`
+      : message]);
+    return false;
+  } finally {
+    document.getElementById("loader").classList.remove("loading");
   }
 }
 
@@ -312,6 +323,7 @@ async function getTemplate() {
   clearStickyTables();
   resultsTemplateVersion += 1;
   templateDiv.innerHTML = htmlTemplateData; //override container inner html with new data
+  syncLoadMethodBadge();
   let scripts = Array.from(templateDiv.getElementsByTagName("script")); //replace script tags manually
   for (const script of scripts) {
     let TempScript = document.createElement("script");
@@ -660,6 +672,7 @@ async function checkInfluxDBAndShowExport() {
         return; //superseded by a newer check
       }
       renderSystemOverviewBadges(config);
+      populateActionFormsFromConfig(config);
       const exportSection = document.getElementById("export-influxdb-section");
       if (exportSection) {
         // Show export if InfluxDB is configured (has host and port)
@@ -1412,6 +1425,16 @@ function updateOptimStatusFromDom(templateDiv) {
   }
 }
 
+// Results and configuration load independently. Prefer the displayed run on either refresh.
+function syncLoadMethodBadge() {
+  const badge = document.querySelector?.("#system-overview-badges .sys-load");
+  if (!badge) return;
+  const method = document.querySelector(
+    '#template [data-plot-key="figure_pv_forecast"] .method-load strong'
+  )?.textContent;
+  badge.textContent = method ? "Load: " + method : badge.dataset.configured;
+}
+
 function renderSystemOverviewBadges(config) {
   const strip = document.getElementById("system-overview-badges");
   if (!strip || !config || typeof config !== "object") {
@@ -1488,8 +1511,10 @@ function renderSystemOverviewBadges(config) {
     const span = document.createElement("span");
     span.className = "sys-badge " + badge.cls;
     span.textContent = badge.text;
+    if (badge.cls === "sys-load") span.dataset.configured = badge.text;
     strip.appendChild(span);
   }
+  syncLoadMethodBadge();
 }
 
 async function loadSystemOverviewBadges() {
@@ -1896,4 +1921,905 @@ async function runBatteryTechnoEconomic() {
   } catch (error) {
     showChangeStatus(0, [String(error)]);
   }
+}
+
+const ACTION_FORM_CONTROL_IDS = [
+  "optim-publish-prefix",
+  "optim-entity-save",
+  "mpc-prediction-horizon",
+  "mpc-soc-init",
+  "mpc-soc-final",
+  "mpc-def-operating-hours",
+  "mpc-def-start-timesteps",
+  "mpc-def-end-timesteps",
+  "mlf-model-type",
+  "mlf-var-model",
+  "mlf-sklearn-model",
+  "mlf-num-lags",
+  "mlf-historic-days",
+  "mlf-split-date-delta",
+  "mlf-n-trials",
+  "mlf-predict-entity-id",
+  "mlf-predict-unit",
+  "mlf-predict-friendly-name",
+  "mlf-perform-backtest",
+  "mlf-predict-publish",
+  "calib-var-model",
+  "calib-days-to-retrieve",
+  "calib-test-days",
+  "calib-val-days",
+  "mlr-csv-file",
+  "mlr-model-type",
+  "mlr-regression-model",
+  "mlr-features",
+  "mlr-target",
+  "mlr-timestamp",
+  "mlr-date-features",
+  "mlr-new-values",
+  "mlr-predict-entity-id",
+  "mlr-predict-unit",
+  "mlr-predict-friendly-name",
+  "export-sensor-list",
+  "export-csv-filename",
+  "export-start-time",
+  "export-end-time",
+  "export-resample-freq",
+  "export-handle-nan",
+  "export-timestamp-col",
+  "export-decimal-places",
+];
+
+const CONFIG_BACKED_CONTROL_IDS = new Set([
+  "mpc-soc-init",
+  "mpc-soc-final",
+  "mpc-def-operating-hours",
+  "mlf-model-type",
+  "mlf-var-model",
+  "mlf-sklearn-model",
+  "mlf-num-lags",
+  "mlf-historic-days",
+  "mlf-split-date-delta",
+  "mlf-n-trials",
+  "mlf-perform-backtest",
+  "calib-var-model",
+  "mlr-regression-model",
+]);
+
+const CANONICAL_DATE_FEATURES = [
+  "year",
+  "month",
+  "day_of_week",
+  "day_of_year",
+  "day",
+  "hour",
+];
+
+let configPrefillReady = false;
+
+function formatDefaultExportStartTime(daysAgo) {
+  const dt = new Date();
+  dt.setDate(dt.getDate() - (daysAgo || 7));
+  const pad = function (n) {
+    return n < 10 ? "0" + String(n) : String(n);
+  };
+  return (
+    String(dt.getFullYear()) +
+    "-" +
+    pad(dt.getMonth() + 1) +
+    "-" +
+    pad(dt.getDate()) +
+    " 00:00:00"
+  );
+}
+
+function isControlUserEdited(el) {
+  return Boolean(el && el.dataset && el.dataset.userEdited === "1");
+}
+
+function setControlIfUnedited(id, value) {
+  const el = document.getElementById(id);
+  if (!el || isControlUserEdited(el)) {
+    return;
+  }
+  if (value !== null && value !== undefined && String(value) !== "") {
+    el.value = String(value);
+  }
+}
+
+function shouldSkipUnprefilledControl(id) {
+  if (configPrefillReady || !CONFIG_BACKED_CONTROL_IDS.has(id)) {
+    return false;
+  }
+  return !isControlUserEdited(document.getElementById(id));
+}
+
+function computeEffectiveRegressorOrder(featuresRaw, dateFeaturesRaw, timestampRaw) {
+  const featParsed = parseStringListValue(featuresRaw);
+  const order = featParsed.ok ? featParsed.values.slice() : [];
+  if (String(timestampRaw || "").trim()) {
+    const dfParsed = parseStringListValue(dateFeaturesRaw);
+    const requested = dfParsed.ok ? dfParsed.values : [];
+    CANONICAL_DATE_FEATURES.forEach(function (dfName) {
+      if (requested.includes(dfName) && !order.includes(dfName)) {
+        order.push(dfName);
+      }
+    });
+  }
+  return order;
+}
+
+function updateRegressorFeatureOrderHint() {
+  const hintEl = document.getElementById("mlr-effective-order-hint");
+  if (!hintEl) {
+    return;
+  }
+  const order = computeEffectiveRegressorOrder(
+    readRoiTrimmedById("mlr-features"),
+    readRoiTrimmedById("mlr-date-features"),
+    readRoiTrimmedById("mlr-timestamp")
+  );
+  hintEl.textContent = order.length
+    ? "Effective order: " + order.join(", ")
+    : "Effective order: (enter Feature Columns)";
+}
+
+function initActionParameterForms() {
+  configPrefillReady = false;
+  setControlIfUnedited("export-start-time", formatDefaultExportStartTime(7));
+  ACTION_FORM_CONTROL_IDS.forEach(function (id) {
+    const el = document.getElementById(id);
+    if (!el || typeof el.addEventListener !== "function") {
+      return;
+    }
+    const onControlEdit = function () {
+      if (el.dataset) {
+        el.dataset.userEdited = "1";
+      }
+      if (id === "mlr-features" || id === "mlr-date-features" || id === "mlr-timestamp") {
+        updateRegressorFeatureOrderHint();
+      }
+    };
+    el.addEventListener("input", onControlEdit);
+    el.addEventListener("change", onControlEdit);
+  });
+  updateRegressorFeatureOrderHint();
+}
+
+function appendUniqueSensors(target, candidate) {
+  if (Array.isArray(candidate)) {
+    candidate.forEach(function (item) {
+      appendUniqueSensors(target, item);
+    });
+    return;
+  }
+  if (typeof candidate === "string") {
+    const trimmed = candidate.trim();
+    if (trimmed && !target.includes(trimmed)) {
+      target.push(trimmed);
+    }
+  }
+}
+
+function populateMpcFormFromConfig(config) {
+  const targetSoc = config.battery_target_state_of_charge;
+  if (Array.isArray(targetSoc) && targetSoc.length > 0) {
+    const formatted = JSON.stringify(targetSoc);
+    setControlIfUnedited("mpc-soc-init", formatted);
+    setControlIfUnedited("mpc-soc-final", formatted);
+  } else if (typeof targetSoc === "number" && Number.isFinite(targetSoc)) {
+    setControlIfUnedited("mpc-soc-init", targetSoc);
+    setControlIfUnedited("mpc-soc-final", targetSoc);
+  }
+  const numDef = Number(config.number_of_deferrable_loads);
+  if (
+    Number.isFinite(numDef) &&
+    numDef > 0 &&
+    Array.isArray(config.operating_hours_of_each_deferrable_load)
+  ) {
+    setControlIfUnedited(
+      "mpc-def-operating-hours",
+      JSON.stringify(config.operating_hours_of_each_deferrable_load.slice(0, numDef))
+    );
+  }
+}
+
+function populateForecasterFormFromConfig(config) {
+  const loadSensor =
+    typeof config.sensor_power_load_no_var_loads === "string"
+      ? config.sensor_power_load_no_var_loads.trim()
+      : "";
+  const varModel =
+    typeof config.var_model === "string" ? config.var_model.trim() : "";
+  if (loadSensor) {
+    setControlIfUnedited("calib-var-model", loadSensor);
+  }
+  const resolvedVarModel =
+    varModel && varModel !== "sensor.power_load_no_var_loads"
+      ? varModel
+      : loadSensor || varModel;
+  if (resolvedVarModel) {
+    setControlIfUnedited("mlf-var-model", resolvedVarModel);
+  }
+  setControlIfUnedited("mlf-model-type", config.model_type);
+  setControlIfUnedited("mlf-sklearn-model", config.sklearn_model);
+  setControlIfUnedited("mlf-num-lags", config.num_lags);
+  setControlIfUnedited("mlf-split-date-delta", config.split_date_delta);
+  setControlIfUnedited("mlf-n-trials", config.n_trials);
+  const histDays = Number(config.historic_days_to_retrieve);
+  if (Number.isFinite(histDays) && histDays > 0) {
+    setControlIfUnedited("mlf-historic-days", Math.max(9, Math.round(histDays)));
+  }
+  const backtestChk = document.getElementById("mlf-perform-backtest");
+  if (
+    backtestChk &&
+    !isControlUserEdited(backtestChk) &&
+    typeof config.perform_backtest === "boolean"
+  ) {
+    backtestChk.checked = config.perform_backtest;
+  }
+}
+
+function populateExportAndRegressorFromConfig(config) {
+  setControlIfUnedited("mlr-regression-model", config.regression_model);
+  const sensors = [];
+  appendUniqueSensors(sensors, config.sensor_power_load_no_var_loads);
+  appendUniqueSensors(sensors, config.sensor_power_photovoltaics);
+  if (config.set_use_battery) {
+    appendUniqueSensors(sensors, config.sensor_power_battery);
+    appendUniqueSensors(sensors, config.sensor_battery_state_of_charge);
+  }
+  if (sensors.length > 0) {
+    setControlIfUnedited("export-sensor-list", sensors.join(", "));
+  }
+}
+
+function populateActionFormsFromConfig(config) {
+  if (!config || typeof config !== "object") {
+    return;
+  }
+  populateMpcFormFromConfig(config);
+  populateForecasterFormFromConfig(config);
+  populateExportAndRegressorFromConfig(config);
+  configPrefillReady = true;
+}
+
+// Legacy runtime parameter aliases from src/emhass/data/associations.csv
+const LEGACY_RUNTIME_ALIASES = {
+  optimization_time_step: ["freq"],
+  historic_days_to_retrieve: ["days_to_retrieve"],
+  sensor_power_photovoltaics: ["var_PV"],
+  sensor_power_photovoltaics_forecast: ["var_PV_forecast"],
+  sensor_power_battery: ["var_battery_power"],
+  sensor_battery_state_of_charge: ["var_battery_soc"],
+  sensor_power_load_no_var_loads: ["var_load"],
+  sensor_replace_zero: ["var_replace_zero"],
+  sensor_linear_interp: ["var_interp"],
+  Latitude: ["lat"],
+  Longitude: ["lon"],
+  Altitude: ["alt"],
+  number_of_deferrable_loads: ["num_def_loads"],
+  nominal_power_of_deferrable_loads: ["P_deferrable_nom"],
+  operating_hours_of_each_deferrable_load: ["def_total_hours"],
+  treat_deferrable_load_as_semi_cont: ["treat_def_as_semi_cont"],
+  set_deferrable_load_single_constant: ["set_def_constant"],
+  set_deferrable_startup_penalty: ["def_start_penalty"],
+  delta_forecast_daily: ["delta_forecast"],
+  load_peak_hours_cost: ["load_cost_hp"],
+  load_offpeak_hours_cost: ["load_cost_hc"],
+  production_price_forecast_method: ["prod_price_forecast_method"],
+  photovoltaic_production_sell_price: ["prod_sell_price"],
+  start_timesteps_of_each_deferrable_load: ["def_start_timestep"],
+  end_timesteps_of_each_deferrable_load: ["def_end_timestep"],
+  load_peak_hour_periods: ["list_hp_periods"],
+  maximum_power_from_grid: ["P_from_grid_max"],
+  maximum_power_to_grid: ["P_to_grid_max"],
+  pv_module_model: ["module_model"],
+  pv_inverter_model: ["inverter_model"],
+  number_of_batteries: ["num_batteries"],
+  battery_discharge_power_max: ["Pd_max"],
+  battery_charge_power_max: ["Pc_max"],
+  battery_discharge_efficiency: ["eta_disch"],
+  battery_charge_efficiency: ["eta_ch"],
+  battery_nominal_energy_capacity: ["Enom"],
+  battery_minimum_state_of_charge: ["SOCmin"],
+  battery_maximum_state_of_charge: ["SOCmax"],
+  battery_target_state_of_charge: ["SOCtarget"],
+};
+
+function hasManualKey(manualData, key) {
+  if (!manualData || typeof manualData !== "object") {
+    return false;
+  }
+  if (Object.prototype.hasOwnProperty.call(manualData, key)) {
+    return true;
+  }
+  const aliases = Object.prototype.hasOwnProperty.call(LEGACY_RUNTIME_ALIASES, key)
+    ? LEGACY_RUNTIME_ALIASES[key]
+    : null;
+  return Boolean(
+    aliases &&
+      aliases.some(function (alias) {
+        return Object.prototype.hasOwnProperty.call(manualData, alias);
+      })
+  );
+}
+
+function stripWrappingQuotes(token) {
+  const s = String(token || "").trim();
+  if (
+    s.length >= 2 &&
+    ((s[0] === '"' && s[s.length - 1] === '"') ||
+      (s[0] === "'" && s[s.length - 1] === "'"))
+  ) {
+    return s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function parseStringListValue(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) {
+    return { ok: true, values: [] };
+  }
+  if (trimmed[0] === "[") {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!Array.isArray(parsed)) {
+        return { ok: false, values: [] };
+      }
+      const cleaned = parsed
+        .map(function (item) {
+          return String(item === null || item === undefined ? "" : item).trim();
+        })
+        .filter(Boolean);
+      return { ok: true, values: cleaned };
+    } catch (_err) {
+      return { ok: false, values: [] };
+    }
+  }
+  const tokens = trimmed
+    .split(",")
+    .map(stripWrappingQuotes)
+    .filter(Boolean);
+  return { ok: true, values: tokens };
+}
+
+function parseRawListItems(trimmed) {
+  if (trimmed[0] !== "[") {
+    return { ok: true, isArrayLiteral: false, items: trimmed.split(",") };
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!Array.isArray(parsed)) {
+      return { ok: false, isArrayLiteral: true, items: [] };
+    }
+    return { ok: true, isArrayLiteral: true, items: parsed };
+  } catch (_err) {
+    return { ok: false, isArrayLiteral: true, items: [] };
+  }
+}
+
+function parseSingleNumericToken(item, isInt) {
+  if (item === null || item === undefined || typeof item === "boolean") {
+    return null;
+  }
+  const str = String(item).trim();
+  if (!str) {
+    return null;
+  }
+  const num = Number(str);
+  if (!Number.isFinite(num)) {
+    return null;
+  }
+  if (isInt && !Number.isInteger(num)) {
+    return null;
+  }
+  return num;
+}
+
+function parseNumberListValue(raw, isInt) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) {
+    return { ok: true, empty: true, isArrayLiteral: false, values: [] };
+  }
+  const splitRes = parseRawListItems(trimmed);
+  if (!splitRes.ok) {
+    return { ok: false, empty: false, isArrayLiteral: splitRes.isArrayLiteral, values: [] };
+  }
+  const values = [];
+  for (const item of splitRes.items) {
+    const num = parseSingleNumericToken(item, isInt);
+    if (num === null) {
+      return { ok: false, empty: false, isArrayLiteral: splitRes.isArrayLiteral, values: [] };
+    }
+    values.push(num);
+  }
+  return {
+    ok: values.length > 0,
+    empty: false,
+    isArrayLiteral: splitRes.isArrayLiteral,
+    values: values,
+  };
+}
+
+function parseSocFieldValue(raw, keyName) {
+  const parsed = parseNumberListValue(raw, false);
+  if (parsed.empty) {
+    return { ok: true, empty: true, value: null };
+  }
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      error: keyName + " must be a numeric fraction between 0 and 1 (e.g. 0.5).",
+    };
+  }
+  for (const v of parsed.values) {
+    if (v < 0 || v > 1) {
+      return {
+        ok: false,
+        error: keyName + " must be a fraction between 0 and 1 (e.g. 0.5 for 50%, not " + String(v) + ").",
+      };
+    }
+  }
+  const val =
+    !parsed.isArrayLiteral && parsed.values.length === 1
+      ? parsed.values[0]
+      : parsed.values;
+  return { ok: true, empty: false, value: val };
+}
+
+function assignEditedRequiredString(id, key, label, payload, errors, manualData) {
+  if (hasManualKey(manualData, key)) {
+    return;
+  }
+  const el = document.getElementById(id);
+  if (!isControlUserEdited(el)) {
+    return;
+  }
+  const val = readRoiTrimmedById(id);
+  if (!val) {
+    errors.push(label + " (" + key + ") is required.");
+    return;
+  }
+  payload[key] = val;
+}
+
+function assignDerivedVarModel(id, label, payload, errors, manualData) {
+  if (
+    hasManualKey(manualData, "sensor_power_load_no_var_loads") &&
+    !isControlUserEdited(document.getElementById(id))
+  ) {
+    return;
+  }
+  assignRequiredString(id, "var_model", label, payload, errors, manualData);
+}
+
+function assignRequiredString(id, key, label, payload, errors, manualData) {
+  if (hasManualKey(manualData, key) || shouldSkipUnprefilledControl(id)) {
+    return;
+  }
+  const val = readRoiTrimmedById(id);
+  if (!val) {
+    errors.push(label + " (" + key + ") is required.");
+    return;
+  }
+  payload[key] = val;
+}
+
+function assignOptionalString(id, key, payload, manualData) {
+  if (hasManualKey(manualData, key) || shouldSkipUnprefilledControl(id)) {
+    return;
+  }
+  const val = readRoiTrimmedById(id);
+  if (val !== null) {
+    payload[key] = val;
+  }
+}
+
+function assignRequiredInt(id, key, label, minVal, payload, errors, manualData) {
+  if (hasManualKey(manualData, key) || shouldSkipUnprefilledControl(id)) {
+    return;
+  }
+  const val = readRoiNumberById(id, true);
+  if (val === null || val < minVal) {
+    errors.push(label + " (" + key + ") must be an integer >= " + String(minVal) + ".");
+    return;
+  }
+  payload[key] = val;
+}
+
+function assignCheckboxBool(id, key, payload, manualData, onlyWhenChecked) {
+  if (hasManualKey(manualData, key) || shouldSkipUnprefilledControl(id)) {
+    return;
+  }
+  const chk = document.getElementById(id);
+  if (!chk) {
+    return;
+  }
+  const checked = Boolean(chk.checked);
+  if (!onlyWhenChecked || checked) {
+    payload[key] = checked;
+  }
+}
+
+function assignOptionalNumList(id, key, label, isInt, payload, errors, manualData) {
+  if (hasManualKey(manualData, key) || shouldSkipUnprefilledControl(id)) {
+    return;
+  }
+  const raw = readRoiTrimmedById(id);
+  if (raw === null) {
+    return;
+  }
+  const parsed = parseNumberListValue(raw, isInt);
+  if (!parsed.ok) {
+    errors.push(label + " (" + key + ") must be a comma-separated list or JSON array of numbers.");
+    return;
+  }
+  payload[key] = parsed.values;
+}
+
+function assignMpcSocField(id, key, payload, errors, manualData) {
+  if (hasManualKey(manualData, key) || shouldSkipUnprefilledControl(id)) {
+    return;
+  }
+  if (
+    hasManualKey(manualData, "battery_target_state_of_charge") &&
+    !isControlUserEdited(document.getElementById(id))
+  ) {
+    return;
+  }
+  const raw = readRoiTrimmedById(id);
+  const res = parseSocFieldValue(raw, key);
+  if (!res.ok) {
+    errors.push(res.error);
+  } else if (!res.empty) {
+    payload[key] = res.value;
+  }
+}
+
+function buildDayaheadFormPayload(manualData) {
+  const payload = {};
+  assignOptionalString("optim-publish-prefix", "publish_prefix", payload, manualData);
+  assignCheckboxBool("optim-entity-save", "entity_save", payload, manualData, true);
+  return { errors: [], payload: payload };
+}
+
+function buildPublishFormPayload(manualData) {
+  const payload = {};
+  assignOptionalString("optim-publish-prefix", "publish_prefix", payload, manualData);
+  return { errors: [], payload: payload };
+}
+
+function buildMpcFormPayload(manualData) {
+  if (!document.getElementById("mpc-prediction-horizon")) {
+    return { errors: [], payload: {} };
+  }
+  const payload = {};
+  const errors = [];
+  assignOptionalString("optim-publish-prefix", "publish_prefix", payload, manualData);
+  assignCheckboxBool("optim-entity-save", "entity_save", payload, manualData, true);
+  assignRequiredInt(
+    "mpc-prediction-horizon",
+    "prediction_horizon",
+    "Prediction Horizon",
+    2,
+    payload,
+    errors,
+    manualData
+  );
+  assignMpcSocField("mpc-soc-init", "soc_init", payload, errors, manualData);
+  assignMpcSocField("mpc-soc-final", "soc_final", payload, errors, manualData);
+  assignOptionalNumList(
+    "mpc-def-operating-hours",
+    "operating_hours_of_each_deferrable_load",
+    "Deferrable Operating Hours",
+    false,
+    payload,
+    errors,
+    manualData
+  );
+  assignOptionalNumList(
+    "mpc-def-start-timesteps",
+    "start_timesteps_of_each_deferrable_load",
+    "Deferrable Start Timesteps",
+    true,
+    payload,
+    errors,
+    manualData
+  );
+  assignOptionalNumList(
+    "mpc-def-end-timesteps",
+    "end_timesteps_of_each_deferrable_load",
+    "Deferrable End Timesteps",
+    true,
+    payload,
+    errors,
+    manualData
+  );
+  return { errors: errors, payload: payload };
+}
+
+function buildForecastFitFormPayload(manualData) {
+  if (!document.getElementById("mlf-model-type")) {
+    return { errors: [], payload: {} };
+  }
+  const payload = {};
+  const errors = [];
+  assignEditedRequiredString("mlf-model-type", "model_type", "Model Type", payload, errors, manualData);
+  assignDerivedVarModel("mlf-var-model", "Target Sensor", payload, errors, manualData);
+  assignRequiredString("mlf-sklearn-model", "sklearn_model", "Sklearn Model", payload, errors, manualData);
+  assignRequiredInt("mlf-num-lags", "num_lags", "Autoregressive Lags", 1, payload, errors, manualData);
+  assignRequiredInt(
+    "mlf-historic-days",
+    "historic_days_to_retrieve",
+    "Historic Days",
+    9,
+    payload,
+    errors,
+    manualData
+  );
+  assignRequiredString(
+    "mlf-split-date-delta",
+    "split_date_delta",
+    "Test Split Window",
+    payload,
+    errors,
+    manualData
+  );
+  assignCheckboxBool("mlf-perform-backtest", "perform_backtest", payload, manualData, false);
+  return { errors: errors, payload: payload };
+}
+
+function buildForecastTuneFormPayload(manualData) {
+  if (!document.getElementById("mlf-model-type")) {
+    return { errors: [], payload: {} };
+  }
+  const payload = {};
+  const errors = [];
+  assignEditedRequiredString("mlf-model-type", "model_type", "Model Type", payload, errors, manualData);
+  assignDerivedVarModel("mlf-var-model", "Target Sensor", payload, errors, manualData);
+  assignRequiredString(
+    "mlf-split-date-delta",
+    "split_date_delta",
+    "Test Split Window",
+    payload,
+    errors,
+    manualData
+  );
+  assignRequiredInt("mlf-n-trials", "n_trials", "Tune Trials", 1, payload, errors, manualData);
+  return { errors: errors, payload: payload };
+}
+
+function buildForecastPredictFormPayload(manualData) {
+  if (!document.getElementById("mlf-model-type")) {
+    return { errors: [], payload: {} };
+  }
+  const payload = {};
+  const errors = [];
+  assignEditedRequiredString("mlf-model-type", "model_type", "Model Type", payload, errors, manualData);
+  assignDerivedVarModel("mlf-var-model", "Target Sensor", payload, errors, manualData);
+  assignCheckboxBool("mlf-predict-publish", "model_predict_publish", payload, manualData, false);
+  assignOptionalString("mlf-predict-entity-id", "model_predict_entity_id", payload, manualData);
+  assignOptionalString("mlf-predict-unit", "model_predict_unit_of_measurement", payload, manualData);
+  assignOptionalString("mlf-predict-friendly-name", "model_predict_friendly_name", payload, manualData);
+  return { errors: errors, payload: payload };
+}
+
+function buildForecastCalibrationFormPayload(manualData) {
+  if (!document.getElementById("calib-var-model")) {
+    return { errors: [], payload: {} };
+  }
+  const payload = {};
+  const errors = [];
+  assignDerivedVarModel("calib-var-model", "Load Sensor", payload, errors, manualData);
+  assignRequiredInt(
+    "calib-days-to-retrieve",
+    "calibration_days_to_retrieve",
+    "History Days",
+    1,
+    payload,
+    errors,
+    manualData
+  );
+  assignRequiredInt(
+    "calib-test-days",
+    "calibration_test_days",
+    "Test Window",
+    1,
+    payload,
+    errors,
+    manualData
+  );
+  assignRequiredInt(
+    "calib-val-days",
+    "calibration_val_days",
+    "Validation Window",
+    1,
+    payload,
+    errors,
+    manualData
+  );
+  return { errors: errors, payload: payload };
+}
+
+function assignRequiredStringList(id, key, label, payload, errors, manualData) {
+  if (hasManualKey(manualData, key)) {
+    return;
+  }
+  const parsed = parseStringListValue(readRoiTrimmedById(id));
+  if (!parsed.ok || parsed.values.length === 0) {
+    errors.push(label + " (" + key + ") requires at least one entry.");
+    return;
+  }
+  payload[key] = parsed.values;
+}
+
+function assignOptionalStringList(id, key, label, payload, errors, manualData) {
+  if (hasManualKey(manualData, key)) {
+    return;
+  }
+  const parsed = parseStringListValue(readRoiTrimmedById(id));
+  if (!parsed.ok) {
+    errors.push(label + " (" + key + ") must be a comma-separated list or JSON string array.");
+    return;
+  }
+  payload[key] = parsed.values;
+}
+
+function buildRegressorFitFormPayload(manualData) {
+  if (!document.getElementById("mlr-csv-file")) {
+    return { errors: [], payload: {} };
+  }
+  const payload = {};
+  const errors = [];
+  assignRequiredString("mlr-csv-file", "csv_file", "CSV Filename", payload, errors, manualData);
+  assignRequiredString("mlr-model-type", "model_type", "Model Type", payload, errors, manualData);
+  assignRequiredString(
+    "mlr-regression-model",
+    "regression_model",
+    "Regression Model",
+    payload,
+    errors,
+    manualData
+  );
+  assignRequiredStringList("mlr-features", "features", "Feature Columns", payload, errors, manualData);
+  assignRequiredString("mlr-target", "target", "Target Column", payload, errors, manualData);
+  const hasManualCsvSchema =
+    hasManualKey(manualData, "csv_file") ||
+    hasManualKey(manualData, "features") ||
+    hasManualKey(manualData, "target");
+  if (
+    !hasManualKey(manualData, "timestamp") &&
+    (!hasManualCsvSchema || isControlUserEdited(document.getElementById("mlr-timestamp")))
+  ) {
+    payload.timestamp = readRoiTrimmedById("mlr-timestamp");
+  }
+  if (
+    !hasManualCsvSchema ||
+    isControlUserEdited(document.getElementById("mlr-date-features"))
+  ) {
+    assignOptionalStringList("mlr-date-features", "date_features", "Date Features", payload, errors, manualData);
+  }
+
+  const effectiveTs = hasManualKey(manualData, "timestamp") ? manualData.timestamp : payload.timestamp;
+  const effectiveDf = hasManualKey(manualData, "date_features")
+    ? manualData.date_features
+    : payload.date_features;
+  if (Array.isArray(effectiveDf) && effectiveDf.length > 0 && !effectiveTs) {
+    errors.push("Timestamp Column (timestamp) is required when Date Features are specified.");
+  }
+  return { errors: errors, payload: payload };
+}
+
+function buildRegressorPredictFormPayload(manualData) {
+  if (!document.getElementById("mlr-model-type")) {
+    return { errors: [], payload: {} };
+  }
+  const payload = {};
+  const errors = [];
+  assignRequiredString("mlr-model-type", "model_type", "Model Type", payload, errors, manualData);
+  if (!hasManualKey(manualData, "new_values")) {
+    const nvRes = parseNumberListValue(readRoiTrimmedById("mlr-new-values"), false);
+    if (!nvRes.ok || nvRes.empty) {
+      errors.push(
+        "Predict Values (new_values) requires comma-separated numbers or a JSON numeric array."
+      );
+    } else {
+      payload.new_values = nvRes.values;
+    }
+  }
+  assignOptionalString("mlr-csv-file", "csv_file", payload, manualData);
+  assignOptionalString("mlr-predict-entity-id", "mlr_predict_entity_id", payload, manualData);
+  assignOptionalString("mlr-predict-unit", "mlr_predict_unit_of_measurement", payload, manualData);
+  assignOptionalString(
+    "mlr-predict-friendly-name",
+    "mlr_predict_friendly_name",
+    payload,
+    manualData
+  );
+  return { errors: errors, payload: payload };
+}
+
+function checkInfluxSensorListPrefillReady(manualData, errors) {
+  if (configPrefillReady || hasManualKey(manualData, "sensor_list")) {
+    return true;
+  }
+  if (isControlUserEdited(document.getElementById("export-sensor-list"))) {
+    return true;
+  }
+  void checkInfluxDBAndShowExport();
+  errors.push(
+    "Configuration is still loading (or could not be retrieved). Wait a moment and retry, or edit Sensors List (sensor_list) explicitly."
+  );
+  return false;
+}
+
+function buildInfluxExportFormPayload(manualData) {
+  if (!document.getElementById("export-sensor-list")) {
+    return { errors: [], payload: {} };
+  }
+  const payload = {};
+  const errors = [];
+  if (checkInfluxSensorListPrefillReady(manualData, errors)) {
+    assignRequiredStringList(
+      "export-sensor-list",
+      "sensor_list",
+      "Sensors List",
+      payload,
+      errors,
+      manualData
+    );
+  }
+  if (!hasManualKey(manualData, "csv_filename")) {
+    const rawCsv = readRoiTrimmedById("export-csv-filename");
+    if (!rawCsv) {
+      errors.push("CSV Filename (csv_filename) is required.");
+    } else {
+      payload.csv_filename = rawCsv.toLowerCase().endsWith(".csv") ? rawCsv : rawCsv + ".csv";
+    }
+  }
+  assignRequiredString("export-start-time", "start_time", "Start Time", payload, errors, manualData);
+  assignOptionalString("export-end-time", "end_time", payload, manualData);
+  assignOptionalString("export-resample-freq", "resample_freq", payload, manualData);
+  assignOptionalString("export-handle-nan", "handle_nan", payload, manualData);
+  assignOptionalString("export-timestamp-col", "timestamp_col_name", payload, manualData);
+  assignRequiredInt(
+    "export-decimal-places",
+    "decimal_places",
+    "Decimal Places",
+    0,
+    payload,
+    errors,
+    manualData
+  );
+  return { errors: errors, payload: payload };
+}
+
+const ACTION_PAYLOAD_BUILDERS = {
+  "dayahead-optim": buildDayaheadFormPayload,
+  "perfect-optim": buildDayaheadFormPayload,
+  "publish-data": buildPublishFormPayload,
+  "naive-mpc-optim": buildMpcFormPayload,
+  "forecast-model-fit": buildForecastFitFormPayload,
+  "forecast-model-tune": buildForecastTuneFormPayload,
+  "forecast-model-predict": buildForecastPredictFormPayload,
+  "forecast-calibration": buildForecastCalibrationFormPayload,
+  "regressor-model-fit": buildRegressorFitFormPayload,
+  "regressor-model-predict": buildRegressorPredictFormPayload,
+  "export-influxdb-to-csv": buildInfluxExportFormPayload,
+};
+
+function buildActionRequestData(action, manualData) {
+  const safeManual = manualData && typeof manualData === "object" ? manualData : {};
+  const builder = Object.prototype.hasOwnProperty.call(ACTION_PAYLOAD_BUILDERS, action)
+    ? ACTION_PAYLOAD_BUILDERS[action]
+    : null;
+  if (!builder) {
+    return { errors: [], data: Object.assign({}, safeManual) };
+  }
+  const built = builder(safeManual);
+  return {
+    errors: built.errors,
+    data: Object.assign({}, built.payload, safeManual),
+  };
 }

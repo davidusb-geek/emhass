@@ -14,7 +14,7 @@ import json
 import pathlib
 import unittest
 
-import orjson
+import meteorjson as orjson
 import pandas as pd
 
 from emhass import utils

@@ -48,7 +48,7 @@ import stat
 import time
 import uuid
 
-import orjson
+import meteorjson as orjson
 
 PARAMS_FILE = "params.json"
 INJECTION_FILE = "injection_dict.json"

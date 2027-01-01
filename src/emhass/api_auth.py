@@ -79,7 +79,7 @@ import time
 import unicodedata
 import urllib.parse
 
-import orjson
+import meteorjson as orjson
 import yaml
 from quart import Quart, Response, current_app, request, websocket
 

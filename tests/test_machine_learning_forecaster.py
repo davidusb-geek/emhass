@@ -4,8 +4,8 @@ import pathlib
 import types
 import unittest
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 import pytest
 from skforecast.recursive import ForecasterRecursive

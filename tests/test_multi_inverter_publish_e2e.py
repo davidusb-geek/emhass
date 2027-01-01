@@ -10,7 +10,7 @@ is PV-only with curtailment on.
 import copy
 import json
 
-import orjson
+import meteorjson as orjson
 
 from emhass import command_line
 from tests.fixture_clock import fixture_clock

@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 import aiofiles
 import jinja2
-import orjson
+import meteorjson as orjson
 import pandas as pd
 import pytz
 import uvicorn
@@ -724,6 +724,7 @@ async def before_serving():
     if state_files.layout_unsettled(emhass_conf):
         app.logger.error(state_files.LAYOUT_UNSETTLED_TEXT)
         return  # no participant plan is resumed and nothing is scheduled either
+    await _stop_scheduler()
     _start_scheduler()
     try:
         await _resume_participant_steps()
@@ -2114,6 +2115,17 @@ def _attach_ui_metadata(
     elif isinstance(raw_step, int | float) and raw_step > 0:
         step_hours = float(raw_step) / 60.0
 
+    # Report the actual split, including cutoffs between steps and truncated MPC plans.
+    load = input_data_dict.get("p_load_forecast")
+    ml_steps = load.attrs.get("ml_steps") if isinstance(load, pd.Series) else None
+    if ml_steps is not None and step_hours and 0 < ml_steps < len(opt_res):
+        ml_hours = ml_steps * step_hours
+        naive_hours = (len(opt_res) - ml_steps) * step_hours
+        optim_conf = {
+            **optim_conf,
+            "effective_load_forecast_method": f"ML ({ml_hours:g}h) + Naive ({naive_hours:g}h)",
+        }
+
     opt_res.attrs["emhass_ui_meta"] = {
         "emhass_version": last_run.emhass_version(),
         "last_run": last_run_snap,
@@ -2127,6 +2139,7 @@ def _attach_ui_metadata(
                 "is_electric_load",
                 "number_of_deferrable_loads",
                 "load_forecast_method",
+                "effective_load_forecast_method",
                 "weather_forecast_method",
                 "weather_forecast_pv_quantile_bias",
                 "optimization_backend",
@@ -3063,22 +3076,27 @@ def _start_scheduler() -> None:
         opened.close()
         return False
 
+    task: asyncio.Task | None = None
+
     async def loop() -> None:
+        global _scheduler_task
         try:
             async with app.app_context():
                 await scheduler.run_scheduler(read_conf, is_leader, _run_scheduled, app.logger)
         finally:
+            if _scheduler_task is task:
+                _scheduler_task = None
             if slot is not None:
                 unlock_file(slot)
                 slot.close()
 
-    _scheduler_task = asyncio.create_task(loop())
+    task = _scheduler_task = asyncio.create_task(loop())
 
 
 async def _stop_scheduler() -> None:
     global _scheduler_task
     task, _scheduler_task = _scheduler_task, None
-    if task is not None:
+    if task is not None and not task.done() and task.get_loop() is asyncio.get_running_loop():
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
 

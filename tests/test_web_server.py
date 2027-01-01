@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import orjson
+import meteorjson as orjson
 import pandas as pd
 
 from emhass import web_server

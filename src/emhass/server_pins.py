@@ -43,7 +43,7 @@ import stat
 import tempfile
 import time
 
-import orjson
+import meteorjson as orjson
 
 from emhass import state_files, utils
 from emhass.coordinator.site import _SITE_DEVICE, _SITE_ROOT, site_token_secret_usable

@@ -12,8 +12,8 @@ from unittest import mock
 import aiofiles
 import cvxpy as cp
 import highspy
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 from pandas.testing import assert_series_equal
 
@@ -284,6 +284,51 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
             battery_availability=battery_availability,
         )
         return result, opt
+
+    def test_energy_tax_disabled_after_reusing_optimizer(self):
+        index = pd.date_range("2027-01-05", periods=5, freq="15min", tz="UTC")
+        tax = {
+            "period": "day",
+            "rate_eur_per_kwh": 0.15,
+            "loss_factor": 1.10,
+            "window_start": index[0].isoformat(),
+            "measured_through": index[0].isoformat(),
+            "measured_charge_kwh": 0,
+            "measured_export_kwh": 0,
+            "quality": "complete",
+        }
+        settings = {
+            **self.optim_conf,
+            "set_use_battery": True,
+            "set_use_pv": False,
+            "set_total_pv_sell": False,
+            "set_nocharge_from_grid": False,
+            "set_nodischarge_to_grid": False,
+            "number_of_deferrable_loads": 0,
+        }
+        retrieve = {
+            **self.retrieve_hass_conf,
+            "optimization_time_step": pd.Timedelta(minutes=15),
+            "time_zone": "UTC",
+        }
+        reused = self.create_optimization(
+            optim_conf={**settings, "energy_tax_correction": tax},
+            retrieve_hass_conf=retrieve,
+        )
+        fresh = self.create_optimization(optim_conf=settings, retrieve_hass_conf=retrieve)
+        zeros = np.zeros(len(index))
+        buy = np.array([0.20, 0.30, 0.30, 0.30, 0.30])
+        sell = np.array([0.10, 0.15, 0.15, 0.15, 0.15])
+        data = pd.DataFrame({reused.var_load_cost: buy, reused.var_prod_price: sell}, index=index)
+        args = (data, zeros, zeros, buy, sell)
+        enabled = reused.perform_optimization(*args, soc_init=0.5, soc_final=0.5)
+        self.assertGreater(enabled["energy_tax_refund_eur"].sum(), 0)
+
+        del reused.optim_conf["energy_tax_correction"]
+        disabled = reused.perform_optimization(*args, soc_init=0.5, soc_final=0.5)
+        expected = fresh.perform_optimization(*args, soc_init=0.5, soc_final=0.5)
+        pd.testing.assert_frame_equal(disabled, expected)
+        self.assertAlmostEqual(reused.solved_value, fresh.solved_value)
 
     def prepare_forecast_data(self, df=None):
         """Prepare input data with load cost and production price forecasts.
@@ -11697,6 +11742,45 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual((loads + charge).max(), 5000 + 1e-3)
         # The battery still charges: the cap is shared, not a ban.
         self.assertGreater(charge.max(), 1000)
+
+    def test_deferrable_load_group_counts_the_active_loss_of_a_battery(self):
+        """battery_active_power_loss is drawn on the group's supply too: it adds to a
+        charge, and a netted discharge leaves less room by the loss."""
+        loss = 140.0
+        for discharge_weight in (0.0, -1.0):
+            with self.subTest(discharge=discharge_weight):
+                group = {
+                    "names": ["deferrable0", "deferrable1", "battery0"],
+                    "max_power": 5000,
+                    "weights": {"battery0": {"charge": 1.0, "discharge": discharge_weight}},
+                }
+                self._setup_shared_supply([group])
+                self.plant_conf["battery_active_power_loss"] = loss
+                opt = self.create_optimization()
+                res = self._solve_shared_supply(opt)
+                self.assertEqual(opt.optim_status, "Optimal")
+                loads = res["P_deferrable0"] + res["P_deferrable1"]
+                charge = (-res["P_batt"]).clip(lower=0)
+                discharge = res["P_batt"].clip(lower=0)
+                draw = loads + charge + loss * (charge > 1.0)
+                if discharge_weight:
+                    draw += loss * (discharge > 1.0) - discharge
+                self.assertLessEqual(draw.max(), 5000 + 1e-3)
+                # The budget binds while the battery charges, so the loss matters.
+                self.assertGreater(draw[charge > 1.0].max(), 5000 - 1.0)
+
+    def test_deferrable_load_group_without_limit_leaves_room_for_the_active_loss(self):
+        """An infinite budget is replaced by a finite one that has to fit the loss too."""
+        self._setup_shared_supply(
+            [{"names": ["deferrable0", "battery0"], "max_power": [float("inf")] * 48}]
+        )
+        self.optim_conf["nominal_power_of_deferrable_loads"] = [10.0, 2400.0]
+        self.plant_conf["battery_charge_power_max"] = 100
+        self.plant_conf["battery_active_power_loss"] = 140
+        opt = self.create_optimization()
+        res = self._solve_shared_supply(opt, soc_init=0.3, soc_final=0.4)
+        self.assertEqual(opt.optim_status, "Optimal")
+        self.assertAlmostEqual(res["P_batt"].min(), -100, delta=1.0)
 
     def test_deferrable_load_group_battery_discharge_netting_is_opt_in(self):
         """By default discharge does not make room in the budget; discharge -1 nets it.

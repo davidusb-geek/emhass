@@ -134,16 +134,31 @@ const STEPS = [
     title: "Electricity prices",
     intro: "Use the same price for both if you pay a flat rate.",
     // With a dynamic contract the prices come from the sensor, so only a separate sell price is asked
-    visible: (a, config) =>
-      a.dynamic_contract === true
-        ? a.feed_in_from_sensor === false
-        : ["hp_hc_periods", "sensor"].includes(config.load_cost_forecast_method),
+    visible: (a, config) => {
+      if (a.dynamic_contract === true) {
+        if (a.separate_feed_in === true) {
+          return a.change_feed_in === true && a.export_price_source === "constant";
+        }
+        return a.feed_in_from_sensor === false;
+      }
+      return ["hp_hc_periods", "sensor"].includes(config.load_cost_forecast_method) || a.separate_feed_in === true;
+    },
     fields: [
-      { key: "load_peak_hours_cost", label: "Price during peak hours", type: "number", unit: "per kWh", step: 0.0001, visible: notDynamic,
+      { key: "load_peak_hours_cost", label: "Price during peak hours", type: "number", unit: "per kWh", step: 0.0001, visible: usesPeakOffpeakPrices,
         tip: "What you pay per kWh during peak hours, including taxes and fees, in your own currency. If you pay one flat rate, use the same price for peak and off-peak." },
-      { key: "load_offpeak_hours_cost", label: "Price during off-peak hours", type: "number", unit: "per kWh", step: 0.0001, visible: notDynamic,
+      { key: "load_offpeak_hours_cost", label: "Price during off-peak hours", type: "number", unit: "per kWh", step: 0.0001, visible: usesPeakOffpeakPrices,
         tip: "What you pay per kWh outside the peak hours, in the same currency. The peak hours themselves are set on the configuration page." },
+      {
+        key: "change_fixed_feed_in",
+        label: "Replace my export price sensor with a fixed price",
+        type: "bool",
+        uiOnly: true,
+        rerender: true,
+        visible: (a) => a.dynamic_contract !== true && a.separate_feed_in === true,
+        tip: "Leave this off to keep your existing export price sensor as it is. Turn it on only if you want to switch to a fixed price per kWh.",
+      },
       { key: "photovoltaic_production_sell_price", label: "Price you get for energy you send back", type: "number", unit: "per kWh", step: 0.0001,
+        visible: (a) => a.dynamic_contract === true || a.separate_feed_in !== true || a.change_fixed_feed_in === true,
         tip: "What you are paid per kWh for power you send back to the grid, in the same currency. Use 0 if you get nothing for it." },
     ],
   },
@@ -163,6 +178,38 @@ const STEPS = [
       },
       { key: "feed_in_from_sensor", label: "Use the same sensor for the price I get for energy I send back", type: "bool", uiOnly: true, rerender: true, visible: (a) => a.separate_feed_in !== true,
         tip: "Leave this on if you get the market price for the energy you send back. Turn it off if you get a fixed price: the wizard then asks for it." },
+      {
+        key: "change_feed_in",
+        label: "Change the price setting for energy I send back",
+        type: "bool",
+        uiOnly: true,
+        rerender: true,
+        visible: (a) => a.separate_feed_in === true,
+        tip: "Leave this off to keep your existing export price sensor as it is. Turn it on to pick another sensor, share your import sensor, or switch to a fixed price.",
+      },
+      {
+        key: "export_price_source",
+        label: "Price source for energy I send back",
+        type: "select",
+        uiOnly: true,
+        rerender: true,
+        visible: (a) => a.separate_feed_in === true && a.change_feed_in === true,
+        options: [
+          { value: "separate_sensor", label: "Another price sensor in Home Assistant" },
+          { value: "same_sensor", label: "Same sensor as my import price" },
+          { value: "constant", label: "Fixed price per kWh" },
+        ],
+        tip: "Choose whether to keep using a separate export sensor, reuse your import price sensor, or enter a fixed price on the next step.",
+      },
+      {
+        key: "production_price_forecast_sensor",
+        label: "Export price sensor",
+        help: "The sensor with today's and tomorrow's prices for energy you send back to the grid.",
+        tip: "The sensor must hold the prices as a list in an attribute, each entry with a start time and a price. Not in the list? Pick \"Another sensor\" and type its name.",
+        type: "text",
+        entity: { domain: "sensor" },
+        visible: (a) => a.separate_feed_in === true && a.change_feed_in === true && a.export_price_source === "separate_sensor",
+      },
     ],
     info: [
       "Tomorrow's prices often arrive around 13:00. Until they are there, EMHASS keeps the last known price.",
@@ -326,12 +373,13 @@ function suggestedPlanTime(answers, config) {
   return answers.dynamic_contract === true ? DYNAMIC_PLAN_TIME : DEFAULT_PLAN_TIME;
 }
 
-function notDynamic(answers) {
-  return answers.dynamic_contract !== true;
+function usesPeakOffpeakPrices(answers, config) {
+  if (answers.dynamic_contract === true) return false;
+  return !config || ["hp_hc_periods", "sensor"].includes(config.load_cost_forecast_method);
 }
 
-function visibleFields(step, answers) {
-  return step.fields.filter((field) => !(answers.kept || []).includes(field.key) && (!field.visible || field.visible(answers)));
+function visibleFields(step, answers, config) {
+  return step.fields.filter((field) => !(answers.kept || []).includes(field.key) && (!field.visible || field.visible(answers, config)));
 }
 
 // The fields of a step that hold a value per battery, which the wizard leaves alone.
@@ -405,6 +453,76 @@ function optimizationHints(lines) {
   return hints;
 }
 
+// Interpret the JSON reply of POST /api/v1/dry-run/dayahead-optim for the setup wizard.
+function dryRunOutcome(httpStatus, body) {
+  const warnings = Array.isArray(body?.warnings) ? body.warnings.filter((line) => typeof line === "string") : [];
+  const errors = Array.isArray(body?.errors) ? body.errors.filter((line) => typeof line === "string") : [];
+  const status = body?.status;
+  const hints = optimizationHints([...warnings, ...errors]);
+  const noSavedForecast = warnings.some((line) => /Dry run: no usable .+ forecast has been saved/i.test(line));
+  if (httpStatus === 200 && status === "ok") {
+    const steps = Array.isArray(body?.plan) ? body.plan.length : null;
+    const planText = steps === null ? "A plan solved cleanly" : `A ${steps}-step plan solved cleanly`;
+    const messages = [
+      `${planText} with your saved settings. No existing live plan was replaced and nothing was published.`,
+    ];
+    if (warnings.length) messages.push(`Note: ${warnings.join(" ")}`);
+    return { kind: "success", messages };
+  }
+  if (httpStatus === 200 && (status === "infeasible" || status === "error")) {
+    const reason = body?.run_record?.error_message || errors.join(" ");
+    return {
+      kind: "error",
+      messages: [
+        status === "infeasible"
+          ? "The dry run found no feasible plan with your saved settings. Any existing live plan was left untouched."
+          : "The dry run finished with a solver error. Any existing live plan was left untouched.",
+        ...(hints.length ? hints : []),
+        ...(reason ? [`Technical detail: ${reason}`] : []),
+      ],
+    };
+  }
+  if (httpStatus === 400 && noSavedForecast) {
+    return {
+      kind: "warn",
+      messages: [
+        "No saved weather forecast is available yet, so the dry run could not validate solar production. " +
+          "Dry runs do not call external weather services; run a live optimization once to fetch and cache forecast data. " +
+          "Any existing live plan was left untouched.",
+      ],
+    };
+  }
+  if (httpStatus === 429) {
+    return {
+      kind: "warn",
+      messages: ["Another dry run is already running. Wait a moment and try again. Any existing live plan was left untouched."],
+    };
+  }
+  return {
+    kind: "error",
+    messages: [
+      "The dry run did not finish. Any existing live plan was left untouched.",
+      ...(hints.length ? hints : ["Check the sensor names and the Home Assistant connection, then try again."]),
+      ...(errors.length ? [`Technical detail: ${errors.slice(-2).join(" ")}`] : []),
+    ],
+  };
+}
+
+// Whether the settings configure a separate export tariff sensor that should be kept
+// unless the user explicitly chooses to change it.
+function hasSeparateFeedInSensor(config) {
+  if (config.production_price_forecast_method !== "sensor") return false;
+  const feedInSensor = String(config.production_price_forecast_sensor || "").trim();
+  if (feedInSensor === "") return false;
+  if (config.load_cost_forecast_method !== "sensor") return true;
+  const loadSensor = String(config.load_cost_forecast_sensor || "").trim();
+  if (feedInSensor !== loadSensor) return true;
+  return (
+    JSON.stringify(config.production_price_forecast_sensor_attributes) !==
+    JSON.stringify(config.load_cost_forecast_sensor_attributes)
+  );
+}
+
 // The text of the connection banner on the first step, from the /ha-status answer
 // (null when the answer could not be read at all).
 function haStatusMessage(status) {
@@ -450,11 +568,11 @@ function initialAnswers(config) {
   // A price sensor in the settings means a dynamic contract
   answers.dynamic_contract = config.load_cost_forecast_method === "sensor";
   answers.feed_in_from_sensor = config.production_price_forecast_method === "sensor" || !answers.dynamic_contract;
-  // Two different sensors in the settings stay as they are: "the same sensor" would replace one
-  const loadSensor = String(config.load_cost_forecast_sensor || "").trim();
-  const feedInSensor = String(config.production_price_forecast_sensor || "").trim();
-  answers.separate_feed_in =
-    answers.dynamic_contract && config.production_price_forecast_method === "sensor" && feedInSensor !== "" && feedInSensor !== loadSensor;
+  // Separate export sensor settings stay as they are unless the user opts in to change them
+  answers.separate_feed_in = hasSeparateFeedInSensor(config);
+  answers.change_feed_in = false;
+  answers.change_fixed_feed_in = false;
+  answers.export_price_source = "separate_sensor";
   // A number the settings hold per battery (a list) is kept as it is: the wizard asks for one value
   // (several roofs keep the three panel settings together, as their lists must stay the same length)
   const severalRoofs = ROOF_KEYS.some((key) => Array.isArray(config[key]) && config[key].length > 1);
@@ -474,9 +592,9 @@ function isWholeSteps(hours, minutes) {
 }
 
 // Plain-language problems with the answers of one step; an empty list means it is fine.
-function validateStep(step, answers) {
+function validateStep(step, answers, config) {
   const problems = [];
-  for (const field of visibleFields(step, answers)) {
+  for (const field of visibleFields(step, answers, config)) {
     const value = answers[field.key];
     if (field.type === "number") {
       if (typeof value !== "number" || !Number.isFinite(value)) {
@@ -510,7 +628,7 @@ function validateStep(step, answers) {
 function buildConfigPatch(answers, config) {
   const patch = {};
   for (const step of visibleSteps(answers, config)) {
-    for (const field of visibleFields(step, answers)) {
+    for (const field of visibleFields(step, answers, config)) {
       if (field.uiOnly) continue;
       let value = answers[field.key];
       if (field.type === "number") {
@@ -531,17 +649,37 @@ function buildConfigPatch(answers, config) {
   return patch;
 }
 
+function copyImportAttributes(patch, config) {
+  if (config.load_cost_forecast_sensor_attributes !== undefined) {
+    patch.production_price_forecast_sensor_attributes = Array.isArray(config.load_cost_forecast_sensor_attributes)
+      ? config.load_cost_forecast_sensor_attributes.slice()
+      : config.load_cost_forecast_sensor_attributes;
+  }
+}
+
 // The price methods: "sensor" for a dynamic contract, and back to the fixed prices when the
 // settings read a sensor and the contract is not dynamic.
 function priceMethodPatch(answers, config) {
   const sensor = String(answers.load_cost_forecast_sensor || "").trim();
   if (answers.dynamic_contract === true) {
     const patch = { load_cost_forecast_method: "sensor" };
-    if (answers.separate_feed_in === true && answers.feed_in_from_sensor === true) {
-      // the sensor for the price of energy sent back is not the wizard's to change
+    if (answers.separate_feed_in === true) {
+      if (answers.change_feed_in !== true) {
+        // leave the existing export tariff sensor and attributes untouched
+      } else if (answers.export_price_source === "same_sensor") {
+        patch.production_price_forecast_method = "sensor";
+        patch.production_price_forecast_sensor = sensor;
+        copyImportAttributes(patch, config);
+      } else if (answers.export_price_source === "constant") {
+        patch.production_price_forecast_method = "constant";
+      } else {
+        patch.production_price_forecast_method = "sensor";
+        patch.production_price_forecast_sensor = String(answers.production_price_forecast_sensor || "").trim();
+      }
     } else if (answers.feed_in_from_sensor === true) {
       patch.production_price_forecast_method = "sensor";
       patch.production_price_forecast_sensor = sensor;
+      copyImportAttributes(patch, config);
     } else {
       // The fixed sell price asked for in the prices step is only used with the constant method
       patch.production_price_forecast_method = "constant";
@@ -550,13 +688,25 @@ function priceMethodPatch(answers, config) {
   }
   const patch = {};
   if (config.load_cost_forecast_method === "sensor") patch.load_cost_forecast_method = "hp_hc_periods";
-  if (config.production_price_forecast_method === "sensor") patch.production_price_forecast_method = "constant";
+  if (
+    config.production_price_forecast_method === "sensor" &&
+    (answers.separate_feed_in !== true || answers.change_fixed_feed_in === true)
+  ) {
+    patch.production_price_forecast_method = "constant";
+  }
   return patch;
 }
 
 // The settings the wizard would write that another page changed since this one opened.
 function changedKeys(patch, opened, fresh) {
-  return Object.keys(patch).filter((key) => JSON.stringify(fresh[key]) !== JSON.stringify(opened[key]));
+  const keys = Object.keys(patch);
+  if (
+    "production_price_forecast_sensor_attributes" in patch &&
+    !keys.includes("load_cost_forecast_sensor_attributes")
+  ) {
+    keys.push("load_cost_forecast_sensor_attributes");
+  }
+  return keys.filter((key) => JSON.stringify(fresh[key]) !== JSON.stringify(opened[key]));
 }
 
 // Settings the wizard writes without asking for them.
@@ -566,6 +716,7 @@ const DERIVED_LABELS = {
   load_cost_forecast_method: "Electricity price source",
   production_price_forecast_method: "Source of the price for energy you send back",
   production_price_forecast_sensor: "Sensor for the price for energy you send back",
+  production_price_forecast_sensor_attributes: "Attributes for the price for energy you send back",
 };
 
 // The device settings to change: the starter device, no devices at all, or nothing.
@@ -826,6 +977,7 @@ if (typeof document !== "undefined") {
   }
 
   const OTHER_ENTITY = "__other__";
+  const PLACEHOLDER_SENSORS = new Set(["sensor.power_photovoltaics", "sensor.power_load_no_var_loads", "sensor.battery_state_of_charge"]);
   const LOAD_NEGATIVE_WARNING =
     "Your settings have load_negative switched on, which means EMHASS expects this sensor to show consumption as a negative number. " +
     "A sensor that follows the advice above is positive, so switch load_negative off on the configuration page (Advanced settings) when you pick one.";
@@ -870,16 +1022,18 @@ if (typeof document !== "undefined") {
         typeIt("Your sensors could not be read from Home Assistant (or none matched), so type the name, for example sensor.my_power.");
         return;
       }
+      const currentValue = String(state.answers[field.key] || "").trim();
       const known = list.some((entity) => entity.entity_id === state.answers[field.key]);
       // A name typed in this wizard stays; any other name that is not among the sensors is most
-      // likely the placeholder of a new install
+      // likely the placeholder of a new install (keep non-placeholder configured sensors)
       if (!known && state.typed.has(field.key) && state.answers[field.key]) {
         typeIt("This sensor is not in the list. Check that the name is right.");
         return;
       }
       // The step may have been left while the sensors loaded: then the answer stays as it is
       if (!box.isConnected) return;
-      if (!known) set("");
+      const keepCurrent = !known && currentValue !== "" && !PLACEHOLDER_SENSORS.has(currentValue);
+      if (!known && !keepCurrent) set("");
       const select = el("select");
       // The sensors matching the filter, and always the chosen one
       const fill = (query) => {
@@ -889,13 +1043,17 @@ if (typeof document !== "undefined") {
             entity.entity_id === state.answers[field.key] ||
             words.every((word) => `${entity.name} ${entity.entity_id}`.toLowerCase().includes(word))
         );
-        select.replaceChildren(
-          el("option", { value: "", text: shown.length ? "Choose a sensor…" : "No sensor matches" }),
+        const options = [el("option", { value: "", text: shown.length || keepCurrent ? "Choose a sensor…" : "No sensor matches" })];
+        if (keepCurrent) {
+          options.push(el("option", { value: currentValue, text: `${currentValue} (current setting)` }));
+        }
+        options.push(
           ...shown.map((entity) =>
             el("option", { value: entity.entity_id, text: `${entity.name} (${entity.entity_id})${entity.unit === "kW" ? " - kW" : ""}` })
           ),
           el("option", { value: OTHER_ENTITY, text: "Another sensor (type the name)…" })
         );
+        select.replaceChildren(...options);
         select.value = state.answers[field.key];
       };
       fill("");
@@ -1047,9 +1205,17 @@ if (typeof document !== "undefined") {
       const [title, ...lines] = step.callout;
       content.push(el("div", { class: "wizard-callout", role: "note" }, [el("strong", { text: title }), ...lines.map((line) => el("p", { text: line }))]));
     }
-    for (const field of visibleFields(step, state.answers)) content.push(fieldInput(field));
-    if (step.id === "dynamic" && state.answers.separate_feed_in === true) {
-      content.push(el("p", { class: "wizard-help", text: "Your settings read the price for energy you send back from another sensor. The wizard leaves that sensor as it is." }));
+    for (const field of visibleFields(step, state.answers, state.config)) content.push(fieldInput(field));
+    if (step.id === "dynamic" && state.answers.separate_feed_in === true && state.answers.change_feed_in !== true) {
+      const exportSensor = String(state.config.production_price_forecast_sensor || "").trim();
+      const note = exportSensor
+        ? `Your settings read the price for energy you send back from ${exportSensor}. The wizard leaves that sensor as it is unless you tick the option above.`
+        : "Your settings read the price for energy you send back from another sensor. The wizard leaves that sensor as it is.";
+      content.push(el("p", { class: "wizard-help", text: note }));
+    }
+    if (step.id === "prices" && state.answers.dynamic_contract !== true && state.answers.separate_feed_in === true && state.answers.change_fixed_feed_in !== true) {
+      const exportSensor = String(state.config.production_price_forecast_sensor || "").trim();
+      content.push(el("p", { class: "wizard-help", text: `Your settings read the price for energy you send back from ${exportSensor}. The wizard leaves that sensor as it is unless you tick the option above.` }));
     }
     const secrets = step.id === "solar" ? secretsHelp(state.answers) : null;
     if (secrets) {
@@ -1192,20 +1358,63 @@ if (typeof document !== "undefined") {
         ? [el("p", { text: `${state.answers.starter_name.trim() || "Your device"} is EMHASS device 0. After the first plan is published, Home Assistant has its planned power as sensor.p_deferrable0: use it to switch the device on and off.` })]
         : []),
       el("h3", { text: "Try it now" }),
-      el("p", { text: "Run a first optimization to see EMHASS plan your day." }),
+      el("div", { class: "wizard-callout", role: "note" }, [
+        el("strong", { text: "Live optimization replaces an existing plan" }),
+        el("p", {
+          text:
+            "\"Run first optimization\" generates a live day-ahead optimization plan and may replace an existing operational plan " +
+            "(saved results, dashboard plan, and published plan state).",
+        }),
+        el("p", {
+          text:
+            "To check your settings without touching an existing plan or publishing anything, use \"Validate settings (dry run)\" first. " +
+            "Dry runs do not call external weather services, so they need cached forecast data if solar forecasting is enabled.",
+        }),
+      ]),
       el("div", { class: "wizard-done-actions" }, [
+        el("button", { type: "button", id: "wizard-dry-run", class: "action-btn", text: "Validate settings (dry run)" }),
         el("button", { type: "button", id: "wizard-run", class: "action-btn primary-action", text: "Run first optimization" }),
         el("a", { href: "./", class: "icon icon-btn", text: "Open the dashboard" }),
         el("a", { href: "configuration", class: "icon icon-btn", text: "All settings" }),
       ])
     );
+    document.getElementById("wizard-dry-run").addEventListener("click", runDryRun);
     document.getElementById("wizard-run").addEventListener("click", runFirstOptimization);
     showAlert(["Settings saved."], "success");
   }
 
+  function setDoneButtonsDisabled(disabled) {
+    for (const id of ["wizard-dry-run", "wizard-run"]) {
+      const button = document.getElementById(id);
+      if (button) button.disabled = disabled;
+    }
+  }
+
+  async function runDryRun() {
+    setDoneButtonsDisabled(true);
+    showAlert(["Running a dry-run validation (your live plan will not be changed)..."], "success");
+    try {
+      const response = await requestJson("api/v1/dry-run/dayahead-optim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      }, OPTIMIZATION_TIMEOUT_MS);
+      let body = null;
+      try {
+        body = await response.json();
+      } catch (error) {
+        console.debug("The dry-run reply is not JSON", error);
+      }
+      const outcome = dryRunOutcome(response.status, body);
+      showAlert(outcome.messages, outcome.kind);
+    } catch (error) {
+      showAlert([`Unable to run the dry-run validation: ${error.message}. Any existing live plan was left untouched.`], "error");
+    }
+    setDoneButtonsDisabled(false);
+  }
+
   async function runFirstOptimization() {
-    const button = document.getElementById("wizard-run");
-    button.disabled = true;
+    setDoneButtonsDisabled(true);
     showAlert(["Running the optimization, this can take a moment..."], "success");
     try {
       const response = await requestJson("action/dayahead-optim", {
@@ -1231,13 +1440,13 @@ if (typeof document !== "undefined") {
     } catch (error) {
       showAlert([`Unable to run the optimization: ${error.message}.`], "error");
     }
-    button.disabled = false;
+    setDoneButtonsDisabled(false);
   }
 
   function next() {
     const steps = visibleSteps(state.answers, state.config);
     const step = steps[state.index];
-    const problems = validateStep(step, state.answers);
+    const problems = validateStep(step, state.answers, state.config);
     if (problems.length) {
       showAlert(problems, "error");
       return;
@@ -1272,5 +1481,5 @@ if (typeof document !== "undefined") {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { emhassBaseUrl, restCommandYaml, SECRETS_YAML, automationYaml, STEPS, visibleSteps, visibleFields, initialAnswers, validateStep, buildConfigPatch, changedKeys, changedRows, secretsHelp, haStatusMessage, suggestedPlanTime, suggestedMpc, mpcWarning, scheduleSummary, starterPatch, optimizationHints, logLines, deviceNote, starterSummary };
+  module.exports = { emhassBaseUrl, restCommandYaml, SECRETS_YAML, automationYaml, STEPS, visibleSteps, visibleFields, initialAnswers, validateStep, buildConfigPatch, changedKeys, changedRows, secretsHelp, haStatusMessage, suggestedPlanTime, suggestedMpc, mpcWarning, scheduleSummary, starterPatch, optimizationHints, logLines, deviceNote, starterSummary, hasSeparateFeedInSensor, dryRunOutcome };
 }

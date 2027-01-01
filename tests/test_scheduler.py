@@ -5,7 +5,7 @@ import logging
 from datetime import UTC, datetime, time, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
-import orjson
+import meteorjson as orjson
 import pandas as pd
 import pytest
 import pytz
@@ -411,3 +411,28 @@ def test_one_worker_schedules_and_stopping_frees_the_place(server, monkeypatch):
 
     asyncio.run(main())
     assert leads == [True, False, True]
+
+
+def test_stopping_after_another_event_loop_started_the_scheduler(server, monkeypatch):
+    """A test that ran before_serving() in its own asyncio.run() loop must not break a
+    later after_serving() run on a new event loop (Python 3.14 asyncio.gather checks loop
+    ownership even on finished tasks)."""
+    monkeypatch.setattr(web_server, "initialize", AsyncMock())
+    monkeypatch.setattr(web_server, "_configure_api_auth", AsyncMock())
+    monkeypatch.setattr(web_server, "_resume_participant_steps", AsyncMock())
+    monkeypatch.setattr(web_server, "_participant_service_for_params", AsyncMock())
+
+    asyncio.run(web_server.before_serving())
+    assert web_server._scheduler_task is None
+
+    # Even if a task from a previous closed loop remained stored, _stop_scheduler clears it
+    # without awaiting it across loops.
+    async def make_foreign_task():
+        t = asyncio.create_task(asyncio.sleep(0))
+        await t
+        return t
+
+    foreign = asyncio.run(make_foreign_task())
+    web_server._scheduler_task = foreign
+    asyncio.run(web_server.after_serving())
+    assert web_server._scheduler_task is None

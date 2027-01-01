@@ -40,6 +40,7 @@ _KNOWN_TYPE_MISMATCHES = frozenset(
         "battery_discharge_power_max",
         "battery_charge_power_max",
         "battery_self_discharge_power",
+        "battery_active_power_loss",
         "battery_discharge_efficiency",
         "battery_charge_efficiency",
         "battery_nominal_energy_capacity",

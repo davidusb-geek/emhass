@@ -21,8 +21,8 @@ import unittest
 from datetime import UTC
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 
 from emhass import command_line, utils, web_server
