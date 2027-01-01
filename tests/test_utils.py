@@ -6272,6 +6272,29 @@ class TestResolveThermalBatteryCop(unittest.TestCase):
         expected = utils.calculate_cop_heatpump(35.0, 0.4, outdoor)
         np.testing.assert_array_almost_equal(cops, expected)
 
+    def test_heatpump_source_temperature_overrides_outdoor_for_cop(self):
+        """A configured source temperature replaces outdoor air only in the COP."""
+        outdoor = np.array([0.0, 10.0, 20.0])
+        hc = {
+            "heating_curve": {"slope": 0.5, "offset": 40.0},
+            "source_temperature": 8.0,
+            "carnot_efficiency": 0.4,
+        }
+        cops = utils.resolve_thermal_battery_cop(hc, outdoor, length=3)
+        supply = utils.apply_heating_curve(hc["heating_curve"], outdoor)
+        expected = utils.calculate_cop_heatpump(supply, 0.4, np.full(3, 8.0))
+        np.testing.assert_array_almost_equal(cops, expected)
+
+    def test_heatpump_source_temperature_must_be_a_finite_number(self):
+        for source_temperature in (True, float("nan"), "8"):
+            with self.subTest(source_temperature=source_temperature):
+                with self.assertRaisesRegex(ValueError, "source_temperature"):
+                    utils.resolve_thermal_battery_cop(
+                        {"supply_temperature": 35.0, "source_temperature": source_temperature},
+                        np.array([5.0]),
+                        length=1,
+                    )
+
     def test_heatpump_mode_default_carnot_efficiency(self):
         """carnot_efficiency defaults to 0.4 when not set."""
         hc_explicit = {"supply_temperature": 35.0, "carnot_efficiency": 0.4}
@@ -8140,6 +8163,7 @@ class TestCompileHeatTopology(unittest.TestCase):
                     "type": "heatpump",
                     "supply_temperature": 55.0,
                     "carnot_efficiency": 0.4,
+                    "source_temperature": 10.0,
                     "nominal_power": 10000,
                     "min_power": 1000,
                 }
@@ -8159,6 +8183,7 @@ class TestCompileHeatTopology(unittest.TestCase):
         out = utils.compile_heat_topology(topo)
         ts = out["def_load_config"][0]["thermal_source"]
         self.assertEqual(ts["supply_temperature"], 55.0)
+        self.assertEqual(ts["source_temperature"], 10.0)
         self.assertNotIn("heating_curve", ts)
 
     def test_cost_track_not_found_raises(self):

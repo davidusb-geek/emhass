@@ -72,7 +72,8 @@ watts of source input:
 | `treat_as_semi_cont` | Optional on/off behavior at `nominal_power` (lower where `max_thermal_power` binds, see below); default `true`. |
 | `supply_temperature` | Fixed heat-pump supply temperature in degrees Celsius. A number, or a per-timestep list for a supply profile no outdoor-temperature curve can express (for example charging the slab above the weather curve before a peak period), as on a [`thermal_battery`](thermal_battery.md): a single-element list means the same as the number, a longer list is truncated to the horizon, and a shorter one is rejected. Every entry must be a number. |
 | `heating_curve` | Alternative heat-pump supply-temperature curve. |
-| `cooling_curve` | For a `cool` storage: the same shape as `heating_curve` (defaults `min_supply` 5, `max_supply` 18), giving a weather-compensated chilled supply temperature. The cooling Carnot lift (outdoor minus supply) is applied automatically. |
+| `cooling_curve` | For a `cool` storage: the same shape as `heating_curve` (defaults `min_supply` 5, `max_supply` 18), giving a weather-compensated chilled supply temperature. The cooling Carnot lift (source temperature minus supply) is applied automatically. |
+| `source_temperature` | Optional heat-pump source-side temperature in °C for the Carnot COP calculation, instead of the outdoor-temperature forecast. The outdoor forecast still drives supply curves and thermal losses. |
 | `carnot_efficiency` | Heat-pump Carnot efficiency; default `0.4`. |
 | `efficiency` | Required constant conversion efficiency for gas, oil, district, electric, and constant-efficiency sources. |
 | `cost_track` | Optional key in `cost_tracks`. Without it, the shared electricity tariff is used. |

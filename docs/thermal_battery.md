@@ -15,7 +15,7 @@ This implementation is based on the methodology from Langer & Volling (2020) "An
 A thermal battery stores heat energy in a thermal mass (concrete slab, screed, water, etc.) which can be heated by a heat pump during periods of low electricity cost or high solar production. The stored heat is then gradually released to maintain comfortable indoor temperatures.
 
 The model calculates the evolution of the thermal storage temperature based on:
-- Heat pump operation (with COP depending on outdoor temperature)
+- Heat pump operation (with COP depending on outdoor temperature or configured source temperature)
 - Heating demand from the building
 - Thermal losses from the storage
 
@@ -36,6 +36,8 @@ These parameters define the basic thermal battery system:
     * Example: `35.0` for underfloor heating
     * It may also be a per-timestep list or Series, one value per optimization step, for a supply profile no outdoor-temperature curve can express - for example charging the thermal mass above the weather-compensation curve for the cheap hours before a cold snap. A single-element list means the same as the scalar, a longer list is truncated to the horizon, and a shorter one is rejected. Every entry must be a number: strings and booleans are rejected instead of being converted.
     * Note: this drives the COP only - it is not enforced as a physical ceiling. To stop the optimiser heating the tank above the supply temperature, keep `max_temperatures` at or below it. In a [heat_topology](heat_topology.md), set the source's `max_supply_temperature` instead.
+
+* **source_temperature**: Optional heat-pump source-side temperature in °C, used for the Carnot COP calculation instead of the outdoor-temperature forecast. Useful for ground- or water-source heat pumps. The outdoor forecast still drives a configured `heating_curve` or `cooling_curve` and thermal-loss calculations.
 
 * **volume**: Volume of the thermal storage medium in m³.
     * For underfloor heating: concrete slab volume (floor area × screed thickness)
@@ -120,7 +122,7 @@ Domestic-hot-water tanks should not use a heating curve - DHW needs a fixed setp
 
 ### Constant-efficiency mode (gas boiler, oil burner, district heating)
 
-The default thermal battery model uses a Carnot-based COP that varies with outdoor temperature - appropriate for heat pumps. Non-electric heat sources (gas boilers, oil burners, district heating) convert input power to heat at a roughly constant efficiency that does not depend on outdoor temperature. For these sources, set the `efficiency` parameter:
+The default thermal battery model uses a Carnot-based COP that varies with outdoor temperature (or an optional fixed `source_temperature`) - appropriate for heat pumps. Non-electric heat sources (gas boilers, oil burners, district heating) convert input power to heat at a roughly constant efficiency that does not depend on outdoor temperature. For these sources, set the `efficiency` parameter:
 
 * **efficiency**: Optional constant energy-conversion factor (output thermal kW / input kW). When set, EMHASS skips the Carnot COP calculation and uses this flat value for every timestep. `supply_temperature` and `carnot_efficiency` become optional in this mode.
     * Typical values:
@@ -901,20 +903,20 @@ The thermal battery optimization uses a physics-based model with three main comp
 
 ### 1. Heat pump COP (Coefficient of Performance)
 
-The heat pump COP varies with outdoor temperature. EMHASS calculates this using a Carnot-based formula:
+The heat pump COP varies with outdoor temperature by default, or with `source_temperature` when configured. EMHASS calculates this using a Carnot-based formula:
 
 ```
-COP = carnot_efficiency × T_supply_K / (T_supply_K - T_outdoor_K)
+COP = carnot_efficiency × T_supply_K / (T_supply_K - T_source_K)
 ```
 
 Where temperatures are in Kelvin (K = °C + 273.15).
 
-Example: With 35°C supply, 5°C outdoor, and 0.4 Carnot efficiency:
+Example: With 35°C supply, a 5°C source temperature, and 0.4 Carnot efficiency:
 - COP = 0.4 × 308.15 / 30 = 4.1
 - Meaning: for every 1 kWh of electricity, you get 4.1 kWh of heat
 
 Key insights:
-- COP is higher when outdoor temperature is closer to supply temperature
+- COP is higher when source temperature is closer to supply temperature
 - Lower supply temperatures (underfloor heating) give better COP than high temperatures (radiators)
 - The `carnot_efficiency` parameter lets you match your specific heat pump's performance
 

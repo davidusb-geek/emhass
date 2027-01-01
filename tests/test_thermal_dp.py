@@ -79,6 +79,27 @@ def test_dp_cop_matches_canonical_floor_when_outdoor_above_supply():
     )
 
 
+def test_dp_uses_configured_source_temperature_for_cop():
+    """A fixed source temperature sets COP independently of outdoor air."""
+    params = ThermalDPParams(
+        heat_capacity=2.0,
+        min_temp=25.0,
+        max_temp=30.0,
+        hx_approach=5.0,
+        hp_max_power=6.0,
+        backup_max_power=0.0,
+        demand_kw=2.0,
+        source_temperature=10.0,
+    )
+    n = 12
+    res = solve_thermal_dp(np.full(n, 0.20), outdoor_temperature=40.0, params=params)
+    traj = res.tank_trajectory
+    heat_delivered = params.demand_kw * 0.5 * n + params.heat_capacity * (traj[-1] - traj[0])
+    hp_elec = float(np.sum(res.hp_electric_per_step) * 0.5)
+    assert hp_elec > 0
+    assert heat_delivered / hp_elec > 3.5
+
+
 def test_dp_per_step_ambient_prices_loss_per_step():
     """Standing loss must be priced against the per-step ambient, not a horizon
     mean: on a cold-night/mild-day horizon the store coasts down faster at night.

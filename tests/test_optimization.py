@@ -18159,7 +18159,7 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         # max_deficit 10 C, rate 0.5 C/step -> window 20; floor 45 holds afterward.
         self.assertGreaterEqual(temp.iloc[20:].min(), 45.0 - 0.1)
 
-    def _dp_refine_scenario(self, cop_solver, max_supply=40):
+    def _dp_refine_scenario(self, cop_solver, max_supply=40, source_temperature=None):
         """A heat-pump buffer with an OPTIMISTIC static COP (low 30 C supply curve)
         and a high ceiling, on a cheap-then-dear spread. With the wrong static COP the
         optimiser thinks super-heating is nearly free and banks the buffer hot; the DP
@@ -18180,6 +18180,11 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
                     },
                     "carnot_efficiency": 0.45,
                     "max_supply_temperature": 62,
+                    **(
+                        {"source_temperature": source_temperature}
+                        if source_temperature is not None
+                        else {}
+                    ),
                 }
             },
         ]
@@ -18262,10 +18267,60 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         outdoor = np.asarray(entry["outdoor"], dtype=float)
         n = len(temps)
         cop_reached = utils.cop_from_tank_temperature(
-            temps[1:], hp["carnot"], outdoor[: n - 1], approach=hp["approach"], mode="heat"
+            temps[1:],
+            hp["carnot"],
+            outdoor[: n - 1],
+            approach=hp["approach"],
+            mode="heat",
         )
         worst = float(np.max(cop_used[: n - 1] - cop_reached))
         self.assertLessEqual(worst, opt.optim_conf.get("cop_solver_tolerance", 0.5))
+
+    def test_dp_refinement_uses_configured_source_temperature(self):
+        """The shared-tank static COP and DP refinement honor a fixed source temperature."""
+        from emhass import thermal_dp, utils
+
+        solve_dp = thermal_dp.solve_thermal_dp
+        dp_trajectories = []
+
+        def capture_dp_trajectory(*args, **kwargs):
+            result = solve_dp(*args, **kwargs)
+            dp_trajectories.append(result.tank_trajectory.copy())
+            return result
+
+        with mock.patch.object(thermal_dp, "solve_thermal_dp", side_effect=capture_dp_trajectory):
+            opt, _, _ = self._dp_refine_scenario("auto", source_temperature=8.0)
+        hp = opt._dp_tank_entries[0]["hp"]
+        outdoor = np.asarray(opt._dp_tank_entries[0]["outdoor"], dtype=float)
+        cop_static = np.asarray(hp["cop_static"], dtype=float)
+        expected = utils.resolve_thermal_battery_cop(
+            {
+                "heating_curve": {
+                    "slope": 0.7,
+                    "offset": 30,
+                    "min_supply": 25,
+                    "max_supply": 40,
+                },
+                "carnot_efficiency": 0.45,
+                "source_temperature": 8.0,
+            },
+            outdoor,
+            length=len(cop_static),
+        )
+        np.testing.assert_allclose(cop_static, expected)
+        self.assertEqual(len(dp_trajectories), 1)
+        dp_targets = dp_trajectories[0][1:]
+        cop_refined = utils.cop_from_tank_temperature(
+            dp_targets,
+            hp["carnot"],
+            outdoor[: len(dp_targets)],
+            approach=hp["approach"],
+            mode="heat",
+            source_temperature=8.0,
+        )
+        np.testing.assert_allclose(
+            np.asarray(hp["cop_param"].value)[: len(cop_refined)], cop_refined
+        )
 
     def test_dp_refinement_keeps_the_comfort_target(self):
         """The re-solve is bounded to the DP's trajectory, so the DP must see the
