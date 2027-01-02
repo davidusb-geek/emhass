@@ -102,6 +102,23 @@ class TestListEntities(unittest.IsolatedAsyncioTestCase):
         found = await rh.list_entities("sensor")
         self.assertEqual(len(found), 5)  # not the EMHASS forecast
 
+    async def test_a_sensor_marked_as_published_by_emhass_is_not_listed(self):
+        # as published with publish_horizon_attributes off: no forecasts attribute
+        marked = {"unit_of_measurement": "W", "emhass_managed": True}
+        states = [*STATES, {"entity_id": "sensor.p_load_forecast", "attributes": marked}]
+        rh, _ = _hass(_Response(body=orjson.dumps(states)))
+        found = await rh.list_entities("sensor", "W")
+        self.assertEqual([e["entity_id"] for e in found], ["sensor.house", "sensor.solar"])
+
+    async def test_only_a_marker_that_is_true_hides_a_sensor(self):
+        for marker in (False, None, "false", 0, []):
+            attributes = {"unit_of_measurement": "W", "emhass_managed": marker}
+            states = [{"entity_id": "sensor.other", "attributes": attributes}]
+            rh, _ = _hass(_Response(body=orjson.dumps(states)))
+            with self.subTest(marker=marker):
+                found = await rh.list_entities("sensor", "W")
+                self.assertEqual([e["entity_id"] for e in found], ["sensor.other"])
+
     async def test_an_error_status_or_a_redirect_gives_none(self):
         for status in (401, 500, 302):
             rh, _ = _hass(_Response(status=status))

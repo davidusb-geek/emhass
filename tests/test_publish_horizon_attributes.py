@@ -211,10 +211,34 @@ class TestPublishHorizonAttributesBehaviour(unittest.IsolatedAsyncioTestCase):
             _label_series(), 2, "sensor.def0_state", "enum", "", "Def 0", type_var="categorical"
         )
         self.assertNotIn("schedule", data["attributes"])
-        # No new metadata invented for the categorical entity - friendly_name only,
-        # exactly as today.
+        # No metadata invented for the categorical entity: only friendly_name and the
+        # marker every published sensor carries.
         self.assertEqual(data["state"], "on")
-        self.assertEqual(data["attributes"], {"friendly_name": "Def 0"})
+        self.assertEqual(data["attributes"], {"friendly_name": "Def 0", "emhass_managed": True})
+
+    async def test_every_type_carries_the_emhass_marker(self):
+        for horizon in (True, False):
+            rh = _make_rh(publish_horizon_attributes=horizon)
+            for type_var in (
+                "power",
+                "deferrable",
+                "temperature",
+                "batt",
+                "SOC",
+                "unit_load_cost",
+                "unit_prod_price",
+                "mlforecaster",
+                "energy",
+                "optim_status",
+                "mlregressor",
+                "cost_fun",
+            ):
+                with self.subTest(type_var=type_var, horizon=horizon):
+                    series = _power_series()
+                    if type_var == "mlregressor":  # its predictions carry no timestamps
+                        series = series.reset_index(drop=True)
+                    data = await self._post(rh, series, type_var)
+                    self.assertIs(data["attributes"]["emhass_managed"], True)
 
     async def test_h288_compact_mode_does_not_serialize_the_horizon(self):
         """A 288-step (24 h @ 5 min) horizon: compact payload carries no arrays."""

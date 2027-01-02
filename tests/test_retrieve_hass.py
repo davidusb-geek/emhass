@@ -3273,6 +3273,7 @@ class TestRetrieveHass(unittest.IsolatedAsyncioTestCase):
                             "device_class": "power",
                             "unit_of_measurement": "W",
                             "friendly_name": f"Test {number}",
+                            "emhass_managed": True,
                             "forecasts": [
                                 {
                                     "date": "2024-01-01T00:00:00",
@@ -3361,16 +3362,18 @@ class TestRetrieveHass(unittest.IsolatedAsyncioTestCase):
             mock_session.post.return_value.__aenter__.return_value = mock_response
             mock_get_session.return_value = mock_session
 
+            attributes = {"ci_low": np.float64(9.5), "ci_high": np.float64(10.25)}
             posted = await self.rh.post_scalar_sensor(
-                "sensor.battery_identified_capacity",
-                np.float64(9.8765),
-                {"ci_low": np.float64(9.5), "ci_high": np.float64(10.25)},
+                "sensor.battery_identified_capacity", np.float64(9.8765), attributes
             )
 
         self.assertTrue(posted)
         body = orjson.loads(mock_session.post.call_args.kwargs["data"])
         self.assertEqual(body["state"], 9.8765)
-        self.assertEqual(body["attributes"], {"ci_low": 9.5, "ci_high": 10.25})
+        self.assertEqual(
+            body["attributes"], {"ci_low": 9.5, "ci_high": 10.25, "emhass_managed": True}
+        )
+        self.assertNotIn("emhass_managed", attributes)  # the caller's dict is left alone
 
     async def test_session_close(self):
         """Test that close() properly closes the session."""
