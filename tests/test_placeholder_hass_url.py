@@ -3,12 +3,13 @@
 The example is the default hass_url and the one in the docs and in
 secrets_emhass(example).yaml: https://homeassistant.invalid:8123/ now, and the DuckDNS
 name https://myhass.duckdns.org/ before, which existing installs may still have. Every
-test here mocks the network: aiohttp through aioresponses (an unmatched
-request fails without connecting) and the WebSocket client's connect step through a mock.
+test here mocks the network: aiohttp through a loopback test server (a request to a host it
+does not serve fails the test) and the WebSocket client's connect step through a mock.
 A name lookup of an example host is refused in this module (socket.getaddrinfo is
 patched), so nothing reaches an example host even if a mock stops matching.
 """
 
+import contextlib
 import json
 import os
 import pathlib
@@ -21,7 +22,7 @@ from unittest.mock import AsyncMock, patch
 import pandas as pd
 import yaml
 
-from emhass import connection_manager, utils
+from emhass import connection_manager, forecast, retrieve_hass, utils
 from emhass.connection_manager import (
     OLD_PLACEHOLDER_HASS_URL,
     PLACEHOLDER_HASS_URL,
@@ -32,7 +33,7 @@ from emhass.connection_manager import (
 )
 from emhass.retrieve_hass import RetrieveHass
 from emhass.websocket_client import ConnectionError
-from tests.aioresponses_compat import aioresponses
+from tests.http_test_server import HttpTestServer
 
 root = pathlib.Path(utils.get_root(__file__, num_parent=2))
 emhass_conf = {
@@ -75,6 +76,17 @@ def setUpModule():
 
 def tearDownModule():
     _lookup_guard.stop()
+
+
+@contextlib.asynccontextmanager
+async def _served():
+    """Serve the example hosts and the Supervisor from a loopback test server to every EMHASS
+    module that uses ``aiohttp``: a request to any other host fails the block."""
+    async with HttpTestServer(
+        http=("supervisor",), https=("homeassistant.invalid", "myhass.duckdns.org")
+    ) as server:
+        with server.intercept(connection_manager, forecast, retrieve_hass, utils):
+            yield server
 
 
 class TestLookupGuard(unittest.TestCase):
@@ -233,13 +245,13 @@ class _SecretsTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def build(self, supervisor_config=None, **kwargs):
         kwargs.setdefault("secrets_path", "")
-        with aioresponses() as mocked:
+        async with _served() as server:
             if supervisor_config is not None:
-                mocked.get(
+                server.get(
                     SUPERVISOR_URL + "/config", status=200, payload=supervisor_config, repeat=True
                 )
             _, secrets = await utils.build_secrets(self.conf, logger, **kwargs)
-        sent = [str(url) for (_, url) in mocked.requests]
+        sent = [request.url for request in server.requests]
         self.assertFalse(any(is_placeholder_hass_url(url) for url in sent), sent)
         return secrets
 
@@ -404,9 +416,9 @@ class TestRequestsNeverCarryATokenToThePlaceholder(unittest.IsolatedAsyncioTestC
         data_df = pd.Series(
             [1.0], index=pd.date_range(start="2024-01-01", periods=1, freq="30min", tz="UTC")
         )
-        with aioresponses() as mocked:
-            mocked.get(re.compile(r".*"), status=200, payload=[], repeat=True)
-            mocked.post(re.compile(r".*"), status=200, payload={}, repeat=True)
+        async with _served() as server, rh:
+            server.get(re.compile(r".*"), status=200, payload=[], repeat=True)
+            server.post(re.compile(r".*"), status=200, payload={}, repeat=True)
             await rh.get_ha_config()
             self.assertFalse(await rh._get_data_rest_api(days_list, ["sensor.test"]))
             with self.assertLogs(logger, level="ERROR"):
@@ -416,18 +428,21 @@ class TestRequestsNeverCarryATokenToThePlaceholder(unittest.IsolatedAsyncioTestC
                     data_df, 0, "sensor.test", "power", "W", "Test", type_var="power"
                 )
             self.assertFalse(response.ok)
-            self.assertEqual(dict(mocked.requests), {})
-        await rh.close()
+            self.assertEqual(server.requests, [])
 
     async def test_retrieve_hass_keeps_the_example_token(self):
         # The example URL with the example token is an install with nothing set: unchanged.
         rh = self.make_rh(PLACEHOLDER_HASS_URL, PLACEHOLDER_TOKEN)
         self.assertEqual(rh.long_lived_token, PLACEHOLDER_TOKEN)
-        with aioresponses() as mocked:
-            mocked.post(re.compile(r".*"), status=200, payload={}, repeat=True)
+        async with _served() as server, rh:
+            server.post(re.compile(r".*"), status=200, payload={}, repeat=True)
             self.assertTrue(await rh.post_scalar_sensor("sensor.test", 1, {}))
-            self.assertEqual(len(mocked.requests), 1)
-        await rh.close()
+            self.assertEqual(
+                [request.url for request in server.requests],
+                [PLACEHOLDER_HASS_URL.rstrip("/") + "/api/states/sensor.test"],
+            )
+            self.assertEqual(server.requests[0].method, "POST")
+            self.assertEqual(server.headers[0]["Authorization"], f"Bearer {PLACEHOLDER_TOKEN}")
 
     async def test_websocket_is_not_opened_with_a_real_or_empty_token(self):
         for example, token in (
@@ -522,12 +537,11 @@ class TestBlankHassUrl(_SecretsTestCase):
                 rh = RetrieveHass(
                     blank, "a-real-token", pd.Timedelta(minutes=30), "UTC", {}, emhass_conf, logger
                 )
-                with aioresponses() as mocked:
+                async with _served() as server, rh:
                     with self.assertLogs(logger, level="ERROR") as logs:
                         self.assertTrue(await rh.get_ha_config())
-                    self.assertEqual(dict(mocked.requests), {})
+                    self.assertEqual(server.requests, [])
                 self.assertTrue(any("hass_url is not set" in line for line in logs.output))
-                await rh.close()
                 rh = RetrieveHass(
                     blank,
                     "supervisor.token",
@@ -537,16 +551,12 @@ class TestBlankHassUrl(_SecretsTestCase):
                     emhass_conf,
                     logger,
                 )
-                with aioresponses() as mocked:
-                    mocked.get(SUPERVISOR_URL + "/config", status=200, payload={"time_zone": "UTC"})
+                async with _served() as server, rh:
+                    server.get(SUPERVISOR_URL + "/config", status=200, payload={"time_zone": "UTC"})
                     self.assertTrue(await rh.get_ha_config())
-                    sent = [
-                        call.kwargs["headers"]["Authorization"]
-                        for calls in mocked.requests.values()
-                        for call in calls
-                    ]
+                sent = [headers["Authorization"] for headers in server.headers]
                 self.assertEqual(sent, ["Bearer supervisor.token"])
-                await rh.close()
+                self.assertEqual(server.requests, [("GET", SUPERVISOR_URL + "/config")])
 
     def make_rh(self, url, token):
         return RetrieveHass(url, token, pd.Timedelta(minutes=30), "UTC", {}, emhass_conf, logger)
@@ -559,13 +569,12 @@ class TestBlankHassUrl(_SecretsTestCase):
         for blank in ("", "empty", "  "):
             with self.subTest(blank=blank):
                 rh = self.make_rh(blank, "")
-                with aioresponses() as mocked:
-                    mocked.get(re.compile(r".*"), status=200, payload={}, repeat=True)
+                async with _served() as server, rh:
+                    server.get(re.compile(r".*"), status=200, payload={}, repeat=True)
                     self.assertTrue(await rh.get_ha_config())
                     with self.assertLogs(logger, level="ERROR"):
                         self.assertFalse(await rh._get_data_rest_api(days_list, ["sensor.test"]))
-                    self.assertEqual(dict(mocked.requests), {})
-                await rh.close()
+                    self.assertEqual(server.requests, [])
 
     async def test_supervisor_token_is_not_sent_to_a_test_url_without_a_url(self):
         # A test_url on the Supervisor proxy doesn't make up for a missing hass_url: the
@@ -576,27 +585,25 @@ class TestBlankHassUrl(_SecretsTestCase):
         for blank in ("", "empty", "  "):
             with self.subTest(blank=blank):
                 rh = self.make_rh(blank, "")
-                with aioresponses() as mocked:
-                    mocked.get(re.compile(r".*"), status=200, payload={}, repeat=True)
+                async with _served() as server, rh:
+                    server.get(re.compile(r".*"), status=200, payload={}, repeat=True)
                     with self.assertLogs(logger, level="ERROR"):
                         self.assertFalse(
                             await rh._get_data_rest_api(
                                 days_list, ["sensor.test"], test_url=on_supervisor
                             )
                         )
-                    self.assertEqual(dict(mocked.requests), {})
-                await rh.close()
+                    self.assertEqual(server.requests, [])
 
     async def test_blank_url_with_the_example_token_sends_nothing_quietly(self):
         for blank in ("", "empty", "  "):
             with self.subTest(blank=blank):
                 rh = self.make_rh(blank, PLACEHOLDER_TOKEN)
-                with aioresponses() as mocked:
-                    mocked.get(re.compile(r".*"), status=200, payload={}, repeat=True)
+                async with _served() as server, rh:
+                    server.get(re.compile(r".*"), status=200, payload={}, repeat=True)
                     with self.assertNoLogs(logger, level="ERROR"):
                         self.assertTrue(await rh.get_ha_config())
-                    self.assertEqual(dict(mocked.requests), {})
-                await rh.close()
+                    self.assertEqual(server.requests, [])
 
 
 if __name__ == "__main__":
