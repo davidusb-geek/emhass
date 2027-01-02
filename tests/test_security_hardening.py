@@ -2,6 +2,7 @@
 and the Supervisor token guard."""
 
 import asyncio
+import contextlib
 import datetime
 import html
 import itertools
@@ -21,11 +22,20 @@ import meteorjson as orjson
 import pandas as pd
 import pytz
 
-from emhass import api_auth, command_line, retrieve_hass, state_files, utils, web_server
+from emhass import (
+    api_auth,
+    command_line,
+    connection_manager,
+    forecast,
+    retrieve_hass,
+    state_files,
+    utils,
+    web_server,
+)
 from emhass.retrieve_hass import RetrieveHass, _is_supervisor_url
 from emhass.utils import RUNTIME_DENIED_KEYS, RuntimeParamError
-from tests.aioresponses_compat import aioresponses
 from tests.api_auth_support import ADMIN, BEARER, SUPERVISOR, AuthSupportBase
+from tests.http_test_server import HttpTestServer
 
 root = pathlib.Path(utils.get_root(__file__, num_parent=2))
 emhass_conf = {}
@@ -41,6 +51,15 @@ emhass_conf["defaults_path"] = emhass_conf["root_path"] / "data/config_defaults.
 emhass_conf["associations_path"] = emhass_conf["root_path"] / "data/associations.csv"
 
 logger, ch = utils.get_logger(__name__, emhass_conf, save_to_file=False)
+
+
+@contextlib.asynccontextmanager
+async def _served(*, http=(), https=()):
+    """Serve the hosts from a loopback test server to every EMHASS module that uses ``aiohttp``:
+    a request to any other host, or with the other scheme, fails the block."""
+    async with HttpTestServer(http=http, https=https) as server:
+        with server.intercept(connection_manager, forecast, retrieve_hass, utils):
+            yield server
 
 
 class TestFileNameValidation(unittest.TestCase):
@@ -987,14 +1006,14 @@ class TestSupervisorTokenGuard(unittest.IsolatedAsyncioTestCase):
         # Custom URL, no token of its own: the env token is not used, so nothing is sent
         rh = self._rh("https://example.org/", "empty")
         days = pd.date_range(start="2024-01-01", periods=1, freq="D", tz="UTC")
-        with aioresponses() as mocked:
-            mocked.get(re.compile(r".*"), status=200, payload={}, repeat=True)
+        async with _served(http=("supervisor",), https=("example.org",)) as server:
+            server.get(re.compile(r".*"), status=200, payload={}, repeat=True)
             self.assertTrue(await rh.get_ha_config())
             self.assertEqual(rh.ha_config, {})
             # REST history retrieval refuses to run without a token
             self.assertFalse(await rh._get_data_rest_api(days, ["sensor.x"]))
-            self.assertEqual(sum(len(calls) for calls in mocked.requests.values()), 0)
-        await rh.close()
+            self.assertEqual(server.requests, [])
+            await rh.close()
 
     LONG_SV = "sv-token-0123456789abcdefghij"
 
@@ -1080,37 +1099,41 @@ class TestSupervisorTokenGuard(unittest.IsolatedAsyncioTestCase):
         for token in ("sv-token", "empty"):
             with self.subTest(token=token):
                 rh = self._rh(self.SUPERVISOR, token)
-                with aioresponses() as mocked, self.assertLogs(logger, level="ERROR"):
-                    mocked.get(re.compile(r".*"), status=500, repeat=True)
-                    self.assertFalse(
-                        await rh._get_data_rest_api(days, ["sensor.x"], test_url=other)
-                    )
-                    self.assertEqual(sum(len(calls) for calls in mocked.requests.values()), 0)
-                await rh.close()
+                async with _served(http=("supervisor", "other-ha.test")) as server:
+                    server.get(re.compile(r".*"), status=500, repeat=True)
+                    with self.assertLogs(logger, level="ERROR"):
+                        self.assertFalse(
+                            await rh._get_data_rest_api(days, ["sensor.x"], test_url=other)
+                        )
+                    self.assertEqual(server.requests, [])
+                    await rh.close()
         for token in ("sv-token", "empty"):
             with self.subTest(token=token, url="on the Supervisor"):
                 rh = self._rh(self.SUPERVISOR, token)
-                with aioresponses() as mocked, self.assertLogs(logger, level="ERROR"):
-                    mocked.get(re.compile(r".*"), status=500, repeat=True)
-                    await rh._get_data_rest_api(days, ["sensor.x"], test_url=on_supervisor)
-                    sent = [
-                        c.kwargs["headers"]["Authorization"]
-                        for calls in mocked.requests.values()
-                        for c in calls
-                    ]
-                await rh.close()
+                async with _served(http=("supervisor", "other-ha.test")) as server:
+                    server.get(re.compile(r".*"), status=500, repeat=True)
+                    with self.assertLogs(logger, level="ERROR"):
+                        await rh._get_data_rest_api(days, ["sensor.x"], test_url=on_supervisor)
+                    await rh.close()
+                sent = [headers["Authorization"] for headers in server.headers]
                 self.assertEqual(set(sent), {"Bearer sv-token"})
+                for request in server.requests:
+                    self.assertEqual(request.method, "GET")
+                    self.assertTrue(request.url.startswith("http://supervisor/"), request.url)
 
     async def test_history_with_a_decorated_supervisor_token_is_refused_for_a_test_url(self):
         days = pd.date_range(start="2024-01-01", periods=1, freq="D", tz="UTC")
         other = "http://other-ha.test:8123/api/history/period/2024-01-01T00:00:00Z"
         with patch.dict(os.environ, {"SUPERVISOR_TOKEN": self.LONG_SV}):
             rh = self._rh(self.SUPERVISOR, f"Bearer {self.LONG_SV}")
-            with aioresponses() as mocked, self.assertLogs(logger, level="ERROR"):
-                mocked.get(re.compile(r".*"), status=500, repeat=True)
-                self.assertFalse(await rh._get_data_rest_api(days, ["sensor.x"], test_url=other))
-                self.assertEqual(sum(len(calls) for calls in mocked.requests.values()), 0)
-            await rh.close()
+            async with _served(http=("supervisor", "other-ha.test")) as server:
+                server.get(re.compile(r".*"), status=500, repeat=True)
+                with self.assertLogs(logger, level="ERROR"):
+                    self.assertFalse(
+                        await rh._get_data_rest_api(days, ["sensor.x"], test_url=other)
+                    )
+                self.assertEqual(server.requests, [])
+                await rh.close()
 
     @patch.dict(os.environ, {"SUPERVISOR_TOKEN": "sv-token"})
     async def test_history_on_the_supervisor_with_another_hass_url_sends_nothing(self):
@@ -1122,8 +1145,8 @@ class TestSupervisorTokenGuard(unittest.IsolatedAsyncioTestCase):
             with self.subTest(token=token):
                 with self.assertLogs(logger, level="ERROR"):
                     rh = self._rh("http://other-ha.test:8123/", token)
-                    with aioresponses() as mocked:
-                        mocked.get(
+                    async with _served(http=("supervisor", "other-ha.test")) as server:
+                        server.get(
                             re.compile(r".*"),
                             status=200,
                             payload=[[{"state": "1"}]],
@@ -1137,8 +1160,8 @@ class TestSupervisorTokenGuard(unittest.IsolatedAsyncioTestCase):
                                 hold_unchanged_tail=True,
                             )
                         )
-                        self.assertEqual(sum(len(calls) for calls in mocked.requests.values()), 0)
-                await rh.close()
+                        self.assertEqual(server.requests, [])
+                        await rh.close()
 
     async def test_post_data_refuses_a_non_entity_id(self):
         # Whatever the source (runtime, config, a saved file), it is not sent or saved
@@ -1151,49 +1174,49 @@ class TestSupervisorTokenGuard(unittest.IsolatedAsyncioTestCase):
         async def post(entity_id, **kwargs):
             await rh.post_data(data, 0, entity_id, "power", "W", "X", "power", **kwargs)
 
-        with aioresponses() as mocked:
-            mocked.post(re.compile(r".*"), status=200, repeat=True)
+        async with _served(http=("ha.test",)) as server:
+            server.post(re.compile(r".*"), status=200, repeat=True)
             for entity_id in ("../events/sensor.emhass_poc", "sensor.x/../../events/y"):
                 with self.subTest(entity_id=entity_id), self.assertLogs(logger, level="ERROR"):
                     await post(entity_id, save_entities=True)
             # A prefix cannot smuggle one in either
             with self.assertLogs(logger, level="ERROR"):
                 await post("sensor.x", publish_prefix="/../../events/")
-            self.assertEqual(sum(len(calls) for calls in mocked.requests.values()), 0)
+            self.assertEqual(server.requests, [])
             # Positive control: in the same setup a plain id is posted, once, where expected
             await post("sensor.x")
-            sent = [str(url) for (_, url), calls in mocked.requests.items() for _ in calls]
+            sent = [request.url for request in server.requests]
             self.assertEqual(sent, ["http://ha.test:8123/api/states/sensor.x"])
+            await rh.close()
         after = set(entities.rglob("*")) if entities.exists() else set()
         self.assertEqual(after, before)
         self.assertFalse((pathlib.Path(emhass_conf["data_path"]) / "events").exists())
-        await rh.close()
 
     async def test_post_scalar_sensor_refuses_a_non_entity_id(self):
         rh = self._rh("http://ha.test:8123/", "my-own-llat")
-        with aioresponses() as mocked:
-            mocked.post(re.compile(r".*"), status=200, repeat=True)
+        async with _served(http=("ha.test",)) as server:
+            server.post(re.compile(r".*"), status=200, repeat=True)
             with self.assertLogs(logger, level="ERROR"):
                 self.assertFalse(await rh.post_scalar_sensor("../events/sensor.x", 1, {}))
-            self.assertEqual(sum(len(calls) for calls in mocked.requests.values()), 0)
+            self.assertEqual(server.requests, [])
             # Positive control
             self.assertTrue(await rh.post_scalar_sensor("sensor.x", 1, {}))
-            self.assertEqual(sum(len(calls) for calls in mocked.requests.values()), 1)
-        await rh.close()
+            self.assertEqual(server.requests, [("POST", "http://ha.test:8123/api/states/sensor.x")])
+            await rh.close()
 
     async def test_live_state_is_not_fetched_for_a_non_entity_id(self):
         rh = self._rh("http://ha.test:8123/", "my-own-llat")
-        session = await rh._get_session()
-        with aioresponses() as mocked:
-            mocked.get(re.compile(r".*"), status=200, payload={"state": "1"}, repeat=True)
+        async with _served(http=("ha.test",)) as server:
+            session = await rh._get_session()
+            server.get(re.compile(r".*"), status=200, payload={"state": "1"}, repeat=True)
             with self.assertLogs(logger, level="ERROR"):
                 self.assertIsNone(await rh._fetch_live_state(session, "../config", {}))
-            self.assertEqual(sum(len(calls) for calls in mocked.requests.values()), 0)
+            self.assertEqual(server.requests, [])
             # Positive control: a plain id is fetched from the expected path
             self.assertEqual(await rh._fetch_live_state(session, "sensor.x", {}), {"state": "1"})
-            sent = [str(url) for (_, url), calls in mocked.requests.items() for _ in calls]
+            sent = [request.url for request in server.requests]
             self.assertEqual(sent, ["http://ha.test:8123/api/states/sensor.x"])
-        await rh.close()
+            await rh.close()
 
     def test_history_url_encodes_the_sensor_name(self):
         rh = self._rh("http://ha.test:8123/", "my-own-llat")
@@ -1530,18 +1553,13 @@ class TestSupervisorTokenNotSentElsewhere(unittest.IsolatedAsyncioTestCase):
             conf, options_path = self._options(
                 tmp, {"hass_url": self.OTHER, "long_lived_token": "own-llat"}
             )
-            with aioresponses() as mocked:
+            async with _served(http=("supervisor",), https=("other-ha.test",)) as server:
                 # Another Home Assistant answers the Supervisor token with 401
-                mocked.get(re.compile(r".*"), status=401, repeat=True)
+                server.get(re.compile(r".*"), status=401, repeat=True)
                 _, secrets = await utils.build_secrets(
                     conf, logger, options_path=options_path, secrets_path=""
                 )
-                sent = [
-                    c.kwargs["headers"]["Authorization"]
-                    for cs in mocked.requests.values()
-                    for c in cs
-                ]
-                self.assertEqual(sent, [])
+                self.assertEqual(server.requests, [])
         self.assertEqual(secrets["hass_url"], self.OTHER)
         self.assertEqual(secrets["long_lived_token"], "own-llat")
 
@@ -1558,8 +1576,8 @@ class TestSupervisorTokenNotSentElsewhere(unittest.IsolatedAsyncioTestCase):
                 conf, options_path = self._options(
                     tmp, {"hass_url": options_url, "long_lived_token": "own-llat"}
                 )
-                with aioresponses() as mocked:
-                    mocked.get(
+                async with _served(http=("supervisor",)) as server:
+                    server.get(
                         "http://supervisor/core/api/config",
                         status=200,
                         payload=payload,
@@ -1568,18 +1586,13 @@ class TestSupervisorTokenNotSentElsewhere(unittest.IsolatedAsyncioTestCase):
                     _, secrets = await utils.build_secrets(
                         conf, logger, options_path=options_path, secrets_path=""
                     )
-                    calls = [c for (_, url), cs in mocked.requests.items() for c in cs]
-                self.assertEqual(len(calls), 1)
-                self.assertEqual(calls[0].kwargs["headers"]["Authorization"], "Bearer sv-token")
+                self.assertEqual(server.requests, [("GET", "http://supervisor/core/api/config")])
+                self.assertEqual(server.headers[0]["Authorization"], "Bearer sv-token")
                 self.assertEqual(secrets["hass_url"], "http://supervisor/core/api")
                 self.assertEqual(secrets["time_zone"], "Europe/Paris")
 
-    def _sent_tokens(self, mocked):
-        return [
-            c.kwargs.get("headers", {}).get("Authorization")
-            for cs in mocked.requests.values()
-            for c in cs
-        ]
+    def _sent_tokens(self, server):
+        return [headers.get("Authorization") for headers in server.headers]
 
     async def test_build_secrets_never_returns_the_supervisor_token_with_another_url(self):
         """Every way of ending up with another URL and no token of its own drops the token."""
@@ -1615,12 +1628,13 @@ class TestSupervisorTokenNotSentElsewhere(unittest.IsolatedAsyncioTestCase):
                     else:
                         conf, options_path = self._options(tmp, options)
                     kwargs = {"secrets_path": "", **kwargs}
-                    with aioresponses() as mocked, self.assertLogs(logger, level="ERROR") as logs:
-                        mocked.get(re.compile(r".*"), status=401, repeat=True)
-                        _, secrets = await utils.build_secrets(
-                            conf, logger, options_path=options_path, **kwargs
-                        )
-                        self.assertEqual(self._sent_tokens(mocked), [])
+                    async with _served(http=("supervisor",), https=("other-ha.test",)) as server:
+                        server.get(re.compile(r".*"), status=401, repeat=True)
+                        with self.assertLogs(logger, level="ERROR") as logs:
+                            _, secrets = await utils.build_secrets(
+                                conf, logger, options_path=options_path, **kwargs
+                            )
+                        self.assertEqual(self._sent_tokens(server), [])
                     self.assertNotEqual(secrets["hass_url"], "http://supervisor/core/api")
                     self.assertEqual(secrets["long_lived_token"], "")
                     self.assertTrue(any("not be sent" in line for line in logs.output))
@@ -1633,12 +1647,12 @@ class TestSupervisorTokenNotSentElsewhere(unittest.IsolatedAsyncioTestCase):
                 conf, options_path = self._options(
                     tmp, {"hass_url": options_url, "long_lived_token": "", "time_zone": "UTC"}
                 )
-                with aioresponses() as mocked:
-                    mocked.get("http://supervisor/core/api/config", status=500, repeat=True)
+                async with _served(http=("supervisor",)) as server:
+                    server.get("http://supervisor/core/api/config", status=500, repeat=True)
                     _, secrets = await utils.build_secrets(
                         conf, logger, options_path=options_path, secrets_path=""
                     )
-                    self.assertEqual(self._sent_tokens(mocked), ["Bearer sv-token"])
+                    self.assertEqual(self._sent_tokens(server), ["Bearer sv-token"])
                 self.assertEqual(secrets["hass_url"], "http://supervisor/core/api")
                 self.assertEqual(secrets["long_lived_token"], "sv-token")
                 self.assertEqual(secrets["time_zone"], "UTC")

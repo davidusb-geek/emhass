@@ -832,8 +832,9 @@ def test_solcast_is_called_once_over_five_runs_with_an_old_cache_in_the_data_fol
     reads that on the next runs: provider calls 1, 0, 0, 0, 0."""
     import re
 
+    from emhass import connection_manager, forecast, retrieve_hass
     from emhass.forecast import Forecast
-    from tests.aioresponses_compat import aioresponses
+    from tests.http_test_server import HttpTestServer
 
     try:
         from tests.fixture_clock import fixture_clock
@@ -866,12 +867,14 @@ def test_solcast_is_called_once_over_five_runs_with_an_old_cache_in_the_data_fol
         rhc["solcast_api_key"] = "123456"
         rhc["solcast_rooftop_id"] = "123456"
         fcst = Forecast(rhc, oc, pc, params_json, conf, logger, get_data_from_file=True)
-        with aioresponses() as mocked:
-            mocked.get(
+        async with HttpTestServer(https=("api.solcast.com.au",)) as server:
+            server.get(
                 re.compile(r"^https://api\.solcast\.com\.au/.*"), payload=payload, repeat=True
             )
-            df = await fcst.get_weather_forecast(method="solcast")
-            calls = sum(len(v) for v in mocked.requests.values())
+            with server.intercept(connection_manager, forecast, retrieve_hass, utils):
+                df = await fcst.get_weather_forecast(method="solcast")
+            calls = len(server.requests)
+            assert all(request.method == "GET" for request in server.requests)
         assert isinstance(df, pd.DataFrame)
         return calls
 

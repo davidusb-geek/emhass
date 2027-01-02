@@ -30,7 +30,17 @@ import pandas as pd
 import pytest
 import time_machine
 
-from emhass import last_run, participant_api, plan_store, state_files, utils, web_server
+from emhass import (
+    connection_manager,
+    forecast,
+    last_run,
+    participant_api,
+    plan_store,
+    retrieve_hass,
+    state_files,
+    utils,
+    web_server,
+)
 from emhass.command_line import _format_generated_at
 from emhass.coordinator.backend import emhass_description
 from emhass.coordinator.interface import SCHEMA_VERSION, Answer, Query
@@ -47,6 +57,7 @@ from emhass.utils import (
 
 from .api_auth_support import BEARER as API_BEARER
 from .api_auth_support import AuthSupportBase
+from .http_test_server import HttpTestServer
 
 root = pathlib.Path(get_root(__file__, num_parent=2))
 logger, _ = get_logger(__name__, {"data_path": root / "data/"}, save_to_file=False)
@@ -5164,6 +5175,15 @@ _KEY = "ha-key-fedcba9876543210"
 _LLT = "llt-token-0123456789abcdef"
 
 
+@contextlib.asynccontextmanager
+async def _served_home_assistant():
+    """Serve the secrets files' Home Assistant from a loopback test server to every EMHASS module
+    that uses ``aiohttp``: a request to any other host fails the block."""
+    async with HttpTestServer(http=("other-ha.test", "supervisor")) as server:
+        with server.intercept(connection_manager, forecast, retrieve_hass, utils):
+            yield server
+
+
 @pytest.mark.parametrize(
     "env, secrets, garage_token, expected",
     [
@@ -5192,8 +5212,6 @@ def test_a_padded_home_assistant_token_is_never_a_remotes_token(
     the remotes' tokens; a token of the remote's own still is, unchanged."""
     import re
 
-    from tests.aioresponses_compat import aioresponses
-
     for name in ("SUPERVISOR_TOKEN", "EMHASS_KEY", "EMHASS_URL"):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
@@ -5215,18 +5233,18 @@ def test_a_padded_home_assistant_token_is_never_a_remotes_token(
     async def build():
         # Without an options file build_secrets asks Home Assistant nothing; the mock
         # keeps it from reaching any host if that ever changes
-        with aioresponses() as mocked:
-            mocked.get(re.compile(r".*"), status=401, repeat=True)
+        async with _served_home_assistant() as server:
+            server.get(re.compile(r".*"), status=401, repeat=True)
             _, built = await utils.build_secrets(
                 EMHASS_CONF, logger, options_path="", secrets_path=str(secrets_file)
             )
-            asked = dict(mocked.requests)
+            asked = list(server.requests)
         config = orjson.loads((root / "src/emhass/data/config_defaults.json").read_bytes())
         config["site"] = site
         return asked, await build_params(EMHASS_CONF, built, config, logger)
 
     asked, out = asyncio.run(build())
-    assert asked == {}
+    assert asked == []
     tokens = out["retrieve_hass_conf"].get("remote_tokens")
     if expected is None:
         assert tokens is None
@@ -5284,8 +5302,6 @@ def test_no_home_assistant_token_ever_read_is_a_remotes_token(
     secret YAML read as a number, is not among the remotes' tokens."""
     import re
 
-    from tests.aioresponses_compat import aioresponses
-
     for name in ("SUPERVISOR_TOKEN", "EMHASS_KEY", "EMHASS_URL"):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
@@ -5310,8 +5326,8 @@ def test_no_home_assistant_token_ever_read_is_a_remotes_token(
     ]
 
     async def build():
-        with aioresponses() as mocked:
-            mocked.get(re.compile(r".*"), status=401, repeat=True)
+        async with _served_home_assistant() as server:
+            server.get(re.compile(r".*"), status=401, repeat=True)
             _, built = await utils.build_secrets(
                 EMHASS_CONF,
                 logger,
@@ -5319,13 +5335,13 @@ def test_no_home_assistant_token_ever_read_is_a_remotes_token(
                 options_path=options_path,
                 secrets_path=str(secrets_file),
             )
-            asked = dict(mocked.requests)
+            asked = list(server.requests)
         config = orjson.loads((root / "src/emhass/data/config_defaults.json").read_bytes())
         config["site"] = site
         return asked, await build_params(EMHASS_CONF, built, config, logger)
 
     asked, out = asyncio.run(build())
-    assert asked == {}
+    assert asked == []
     tokens = out["retrieve_hass_conf"].get("remote_tokens")
     if expected is None:
         assert tokens is None
