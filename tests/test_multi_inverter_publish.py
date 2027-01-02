@@ -546,6 +546,16 @@ def test_post_data_extra_attributes_reach_the_post_body():
         orjson.dumps(data)
 
 
+def test_extra_attributes_do_not_replace_the_emhass_marker():
+    """The marker is set last, and is not added to the caller's dict."""
+    with tempfile.TemporaryDirectory() as tmp:
+        extra = {"emhass_managed": False, "inverter": 1}
+        _, data = _post(_real_rh(tmp), extra_attributes=extra)
+        assert data["attributes"]["emhass_managed"] is True
+        assert data["attributes"]["inverter"] == 1
+        assert extra == {"emhass_managed": False, "inverter": 1}
+
+
 def test_post_data_without_extra_attributes_is_unchanged():
     """Leaving out extra_attributes, or passing None or {}, gives the same body as before."""
     with tempfile.TemporaryDirectory() as tmp:

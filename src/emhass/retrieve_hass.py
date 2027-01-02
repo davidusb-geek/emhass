@@ -447,7 +447,10 @@ def _is_history_shape(rows) -> bool:
     )
 
 
-# Attributes only the sensors EMHASS publishes carry (see publish_data).
+# Set to true on every sensor EMHASS publishes, whatever publish_horizon_attributes is.
+EMHASS_MANAGED_ATTRIBUTE = "emhass_managed"
+# Attributes only the sensors EMHASS publishes carry (see publish_data). They also
+# recognize the sensors a version without EMHASS_MANAGED_ATTRIBUTE published.
 EMHASS_SENSOR_ATTRIBUTES = frozenset(
     {"forecasts", "deferrables_schedule", "battery_scheduled_power", "scheduled_forecast"}
 )
@@ -1389,8 +1392,11 @@ class RetrieveHass:
                 # a state written through the REST API can hold any type here
                 if not isinstance(unit, str) or unit not in units:
                     continue
-            if EMHASS_SENSOR_ATTRIBUTES & attributes.keys():
-                continue  # one of EMHASS's own forecast sensors, never an input
+            if (
+                attributes.get(EMHASS_MANAGED_ATTRIBUTE) is True
+                or EMHASS_SENSOR_ATTRIBUTES & attributes.keys()
+            ):
+                continue  # one of EMHASS's own sensors, never an input
             name = attributes.get("friendly_name")
             found.append(
                 {
@@ -4303,6 +4309,7 @@ class RetrieveHass:
             }
         if extra_attributes:
             data["attributes"].update(extra_attributes)
+        data["attributes"][EMHASS_MANAGED_ATTRIBUTE] = True
         # Actually post the data. skipped: not posted because the publish in progress
         # ran out of time (counted there, one warning at its end).
         skipped = False
@@ -4471,7 +4478,7 @@ class RetrieveHass:
             "content-type": header_accept,
             **NO_COMPRESSION,
         }
-        data = {"state": state, "attributes": attributes}
+        data = {"state": state, "attributes": {**attributes, EMHASS_MANAGED_ATTRIBUTE: True}}
         if self.get_data_from_file:
             self.logger.debug(f"Skipping scalar POST for {entity_id} (get_data_from_file)")
             return True

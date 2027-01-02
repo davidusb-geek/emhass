@@ -463,6 +463,10 @@ class TestBatteryIdentificationLogSafety(unittest.IsolatedAsyncioTestCase):
             posted = await rh.post_scalar_sensor("sensor.battery_identified_capacity", payload, {})
         self.assertTrue(posted)
         self.assertEqual(json.loads(session.post.call_args.kwargs["data"])["state"], payload)
+        self.assertEqual(
+            json.loads(session.post.call_args.kwargs["data"])["attributes"],
+            {"emhass_managed": True},
+        )
         self.assert_safe_lines(1)
         self.assertIn(r"\nERROR forged\u2028", self.stream.getvalue())
 
