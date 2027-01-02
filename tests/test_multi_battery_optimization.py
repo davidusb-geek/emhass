@@ -897,13 +897,8 @@ class TestBatteryEfficiencyPhysicalInvariants(unittest.TestCase):
 
     ``P_batt`` is the battery terminal power in W (positive = discharge). A
     discharge of P draws ``P / eff_dis`` from the cell and a charge of P stores
-    ``P * eff_chg``. The discharge limit is enforced battery-side, so the
-    terminal discharge ceiling is ``eff_dis * max_dis``. The plain charge limit
-    currently acts at the terminal (``max_chg``); the other charge limits (the
-    binary-gated, availability and SOC-derating ceilings) use battery-side
-    ``1 / eff_chg`` scaling, and at full availability the terminal bound
-    dominates the first, so terminal charge power is asserted against
-    ``max_chg``. The scenario is a clean arbitrage (cheap, flat, expensive)
+    ``P * eff_chg``. Every charge and discharge limit acts on that
+    terminal power; the efficiencies only move the state of charge. The scenario is a clean arbitrage (cheap, flat, expensive)
     that exercises charging and discharging, so an idle battery or a wrong
     efficiency scaling fails. Assertions are physical relations and feasible
     ranges, never an exact schedule.
@@ -947,11 +942,9 @@ class TestBatteryEfficiencyPhysicalInvariants(unittest.TestCase):
         self.assertAlmostEqual(soc[-1] - soc_init, -net_wh / cap, delta=1e-6)
         self.assertAlmostEqual(soc[-1], soc_final, delta=self.SOC_TOL)
 
-        # Discharge: the battery-side draw never exceeds its limit.
-        discharge_side = p.max() / eff_dis
-        self.assertLessEqual(discharge_side, spec["max_dis"] + self.POWER_TOL)
-        # Charge: the plain charge limit acts on the terminal power (max_chg), and the
-        # cheap steps drive charging to it.
+        # Both limits act on the terminal power. Discharge never exceeds its limit.
+        self.assertLessEqual(p.max(), spec["max_dis"] + self.POWER_TOL)
+        # Charge: the cheap steps drive charging to it.
         charge_terminal = -p.min()
         self.assertGreaterEqual(charge_terminal, spec["max_chg"] - self.POWER_TOL)
         self.assertLessEqual(charge_terminal, spec["max_chg"] + self.POWER_TOL)

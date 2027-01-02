@@ -182,8 +182,8 @@ class TestBatteryAvailability(unittest.TestCase):
         self.assertGreater(np.abs(res["P_batt_0"].to_numpy()).max(), 1.0)
 
     def test_partial_availability_scales_power(self):
-        dis_cap = 0.95 * 0.5 * 7000
-        chg_cap = (1 / 0.95) * 0.5 * 11000
+        dis_cap = 0.5 * 7000
+        chg_cap = 0.5 * 11000
         # Without the mask the schedule goes beyond half power, so the bounds
         # below can only hold because the ceilings are applied.
         free = build_optimization(plant_overrides=HOUSE_AND_EV)
@@ -285,8 +285,8 @@ class TestBatteryAvailability(unittest.TestCase):
         11000 * 0.95 * 0.5 = 5225 Wh (not 5500). A 5400 Wh gap to soc_min cannot
         be closed, so the minimum is dropped with a warning instead of the
         problem going infeasible. Gaps inside the real reach keep it enforced,
-        including with availability below the efficiency, where the
-        availability ceiling binds (0.5 * 11000 * 0.5 = 2750 Wh).
+        including at half availability, which halves the terminal limit before
+        the efficiency (0.5 * 11000 * 0.95 * 0.5 = 2612.5 Wh).
         """
         one_step = [1] + [0] * (N - 1)
         half_step = [0.5] + [0] * (N - 1)
@@ -294,7 +294,8 @@ class TestBatteryAvailability(unittest.TestCase):
         cases = (
             (0.11, one_step, 5400, False),
             (0.115, one_step, 5100, True),
-            (0.155, half_step, 2700, True),
+            (0.157, half_step, 2580, True),
+            (0.155, half_step, 2700, False),
         )
         for soc_init, availability, gap, recoverable in cases:
             with self.subTest(soc_init=soc_init, gap=gap):
@@ -2355,7 +2356,7 @@ class TestBatteryDischargeAvailability(unittest.TestCase):
         self.assertGreater(res["P_batt_0"].to_numpy().max(), 1.0)
 
     def test_fraction_caps_the_discharge_power(self):
-        dis_cap = 0.95 * 0.5 * 7000
+        dis_cap = 0.5 * 7000
         free = build_optimization(plant_overrides=HOUSE_AND_EV)
         p_free = run(free, soc_final=[0.5, 0.4])["P_batt_1"].to_numpy()
         self.assertGreater(p_free.max(), dis_cap + 1.0)

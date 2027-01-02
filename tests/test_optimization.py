@@ -1087,9 +1087,15 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         be warned about.
         """
         # (target, timestep, real reach): 0.3 + 0.1425 per step
-        for target, timestep, reach in ((0.447, 0, 0.4425), (0.875, 3, 0.87)):
+        for target, timestep, reach, availability in (
+            (0.447, 0, 0.4425, None),
+            (0.875, 3, 0.87, None),
+            (0.374, 0, 0.37125, [0.5] * 10),
+        ):
             with self.subTest(target=target, timestep=timestep):
-                status, warnings_logged = self._run_soc_target_reach_case(target, timestep)
+                status, warnings_logged = self._run_soc_target_reach_case(
+                    target, timestep, availability=availability
+                )
                 self.assertNotIn(status, VALID_OPTIMAL_STATUSES)
                 self.assertTrue(
                     warnings_logged,
@@ -1101,10 +1107,9 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("battery_charge_efficiency", warnings_logged[0])
 
     def test_intermediate_soc_target_reach_no_false_warning(self):
-        """Reachable targets stay quiet. With availability below the charge
-        efficiency the availability ceiling is what binds (0.5 * 3000 * 0.5 =
-        750 Wh per step), so the per-step factor is min(availability,
-        efficiency), not their product.
+        """Reachable targets stay quiet. Availability limits the terminal power
+        and the efficiency applies to what is left, so half availability stores
+        0.5 * 3000 * 0.95 * 0.5 = 712.5 Wh per step.
         """
         # (target, availability, has slack to the real reach)
         cases = (
@@ -1112,8 +1117,8 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
             # Exactly the real reach: only the warning is checked, the solve
             # status would lean on solver tolerance.
             (0.4425, None, False),
-            (0.374, [0.5] * 10, True),  # availability * efficiency would say 0.37125
-            (0.442, [0.97] * 10, True),
+            (0.371, [0.5] * 10, True),  # real reach 0.37125
+            (0.438, [0.97] * 10, True),  # real reach 0.438225
         )
         for target, availability, has_slack in cases:
             with self.subTest(target=target, availability=availability):
@@ -1128,7 +1133,7 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         """With battery_charge_power_derating the reach follows the derated
         rate, including the faster path that starts step 1 just below a
         threshold. With [[0.4, 0.2]] the best by step 1 is 0.4 + 0.1425 =
-        0.5425, from 0.3 (charging flat out only gets to 0.4725) and from 0.41
+        0.5425, from 0.3 (charging flat out only gets to 0.471) and from 0.41
         (discharge below 0.4 at step 0 first). Without derating the estimate
         would be 0.60 and 0.71. Step 0 itself starts at soc_init, so from 0.41
         it charges at the derated rate.
@@ -1156,15 +1161,15 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(warnings_logged, [])
         # A threshold at soc_min gives no faster path: the SoC cannot go below
         # it, so from 0.41 the derated rate applies throughout and three steps
-        # reach 0.41 + 3 * 0.03 = 0.50.
+        # reach 0.41 + 3 * 0.0285 = 0.4955.
         floor_plant = dict(derating, battery_minimum_state_of_charge=0.4)
         status, warnings_logged = self._run_soc_target_reach_case(
             0.536, 2, plant=floor_plant, soc_init=0.41
         )
         self.assertNotIn(status, VALID_OPTIMAL_STATUSES)
-        self.assertTrue(warnings_logged, msg="soc_target=0.536 is above the derated reach 0.50")
+        self.assertTrue(warnings_logged, msg="soc_target=0.536 is above the derated reach 0.4955")
         reported = _reported_reach(warnings_logged[0])
-        self.assertAlmostEqual(reported, 0.50, delta=1e-3)
+        self.assertAlmostEqual(reported, 0.4955, delta=1e-3)
 
     def test_battery_soc_final_reward_factor(self):
         """Test that defining a battery_soc_final_reward_factor causes
@@ -3679,8 +3684,8 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
     def test_battery_first_import_floor_bounds_what_the_plant_can_deliver(self):
         """Issue #1253: the import exempt from the battery-first penalty is the load
         above the most PV and battery discharge can deliver. The battery reaches
-        its discharge efficiency times its discharge limit, scaled by its
-        availability; a hybrid inverter converts PV plus that at its own efficiency
+        its discharge limit, scaled by its availability (its efficiency only
+        moves the state of charge); a hybrid inverter converts PV plus that at its own efficiency
         and caps the result at its AC output. A larger value would let the plan
         import while charged for free, so the floor is pinned exactly.
         """
@@ -3719,7 +3724,7 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         )
         # The battery is disconnected in step 4.
         availability = [1.0, 1.0, 1.0, 1.0, 0.0, 1.0]
-        battery = 0.9 * 1000.0 * np.asarray(availability)
+        battery = 1000.0 * np.asarray(availability)
         pv_h, load_h = pv_w[:horizon], load_w[:horizon]
         hybrid = {
             "inverter_is_hybrid": True,

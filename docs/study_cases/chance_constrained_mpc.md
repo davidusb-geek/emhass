@@ -276,7 +276,7 @@ comparable controller result is the battery-only, zero-PV case:
 | Item | Value |
 |---|---|
 | Battery | 5 kWh nominal |
-| Power | 1 kW nominal charge/discharge settings; 0.95 kW effective AC discharge bound in the rolling prototype |
+| Power | 1 kW nominal charge/discharge settings; 0.95 kW effective AC discharge bound in the rolling prototype (EMHASS now applies the full 1 kW; the results below were not rerun) |
 | Efficiency | 0.95 for charge and discharge |
 | SOC | Initial and target 0.6; hard bounds 0.3-0.9 |
 | PV and deferrable load | Disabled |

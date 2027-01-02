@@ -189,6 +189,16 @@ $$
 \sum_{i=1}^{k} \frac{P_{stoPos_i}}{\eta_{dis}} + \eta_{ch}P_{stoNeg_i} = \frac{E_{nom}}{\Delta_t}(SOC_{init}-SOC_{final})
 $$
 
+### Battery power limits
+
+`battery_charge_power_max` $=P_{ch}^{max}$ and `battery_discharge_power_max` $=P_{dis}^{max}$ limit the battery power itself, the power published as `P_batt`. That is the DC bus when the battery sits behind a modelled inverter (hybrid, or `number_of_inverters` above 1), otherwise the AC side. With $E_i$ the binary that is 1 while discharging and $a_i\in[0,1]$ the [battery availability](passing_data.md) of the step:
+
+$$
+0\leq P_{stoPos_i}\leq a_i P_{dis}^{max}E_i \qquad -a_i P_{ch}^{max}\leq P_{stoNeg_i}\leq 0 \qquad -P_{stoNeg_i}\leq P_{ch}^{max}(1-E_i)
+$$
+
+`battery_charge_power_derating` lowers $P_{ch}^{max}$ by the state of charge at the start of the step, and `battery_discharge_availability` scales the discharge bound alone. The efficiencies are not part of any power limit: they only say how much stored energy a given power takes or adds. A discharge of $P$ drains $P/\eta_{dis}$ from the battery and a charge of $P$ stores $\eta_{ch}P$. So with `battery_discharge_efficiency` 0.9, a 2400 W discharge limit delivers up to 2400 W while the stored energy falls at up to 2667 W. Behind a hybrid inverter the inverter's own conversion losses and AC ratings apply on top, as described below.
+
 ### Hybrid inverter conversion
 
 With `inverter_is_hybrid` set to true, PV and all batteries sit on one DC bus behind a single hybrid inverter, and the power balance above is written on the AC side with the inverter power $P_{hybrid}$ in place of the PV and battery terms:

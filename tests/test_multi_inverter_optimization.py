@@ -1112,7 +1112,7 @@ def test_no_grid_recovery_uses_battery_inverter_ac_dc_curve():
 def test_battery_first_import_floor_sums_what_each_inverter_can_deliver():
     # #1253: above one inverter, the import exempt from the battery-first penalty is
     # the load above what every inverter can deliver on its own. Inverter 0 converts
-    # its PV plus its battery's full discharge (0.8 x 2 kW) and caps it at 3 kW;
+    # its PV plus its battery's full discharge (2 kW on the DC bus) and caps it at 3 kW;
     # inverter 1 converts its PV alone at 0.9 and caps it at 1.5 kW.
     opt = build_multi(
         cap_out=[3000, 1500],
@@ -1127,7 +1127,7 @@ def test_battery_first_import_floor_sums_what_each_inverter_can_deliver():
     pv1 = np.array([0.0, 1000.0, 0.0, 0.0, 2000.0, 0.0, 0.0, 0.0])
     load = np.array([1000.0, 6000.0, 3000.0, 6000.0, 8000.0, 0.0, 2000.0, 300.0])
     solve(opt, pv=(pv0, pv1), load=load)
-    reach = np.minimum(3000.0, pv0 + 0.8 * 2000.0) + np.minimum(1500.0, 0.9 * pv1)
+    reach = np.minimum(3000.0, pv0 + 2000.0) + np.minimum(1500.0, 0.9 * pv1)
     np.testing.assert_allclose(
         opt.param_battery_first_import_floor.value, np.maximum(load - reach, 0.0)
     )

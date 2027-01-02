@@ -1071,11 +1071,9 @@ def _battery(plant_conf: dict[str, Any], soc_init: float, buy: np.ndarray) -> Ba
     the starting state of charge (fraction of nominal capacity). `buy`: the
     import tariff per slot (currency/kWh). Returns a BatteryConfig in kW/kWh.
 
-    Power limits are at the meter here. EMHASS bounds the meter-side power by
-    each limit twice - directly, and through the efficiency (charging at most
-    limit / charge efficiency, discharging at most limit * discharge
-    efficiency) - so the tighter of the two is used: with efficiencies below 1,
-    the charge limit as given and the discharge limit times its efficiency.
+    Power limits are on the terminal power, as in EMHASS's own model for
+    this battery (the DC bus behind a hybrid inverter): each limit applies as
+    given, and the efficiencies only step the state of charge.
     """
     pc = plant_conf
     cap = float(pc["battery_nominal_energy_capacity"]) / 1000.0
@@ -1090,8 +1088,8 @@ def _battery(plant_conf: dict[str, Any], soc_init: float, buy: np.ndarray) -> Ba
     )
     return BatteryConfig(
         capacity_kwh=cap * hi,
-        p_charge_max_kw=min(chg, chg / eta_c),
-        p_discharge_max_kw=min(dis, dis * eta_d),
+        p_charge_max_kw=chg,
+        p_discharge_max_kw=dis,
         eta_charge=eta_c,
         eta_discharge=eta_d,
         soc_initial_frac=min(max(soc_init / hi, 0.0), 1.0),

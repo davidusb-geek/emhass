@@ -1074,14 +1074,14 @@
     },
     "battery_discharge_power_max": {
       "friendly_name": "Max battery discharge power",
-      "Description": "The maximum discharge power in Watts. With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries.",
+      "Description": "The maximum discharge power in Watts, as carried by P_batt: the DC bus when the battery sits behind a modelled inverter (hybrid, or number_of_inverters above 1), otherwise the AC side. Battery efficiency does not reduce it. With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries.",
       "input": "array.int",
       "default_value": 1000,
       "unit": "W"
     },
     "battery_charge_power_max": {
       "friendly_name": "Max battery charge power",
-      "Description": "The maximum charge power in Watts. With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries.",
+      "Description": "The maximum charge power in Watts, as carried by P_batt: the DC bus when the battery sits behind a modelled inverter (hybrid, or number_of_inverters above 1), otherwise the AC side. Battery efficiency does not reduce it. With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries.",
       "input": "array.int",
       "default_value": 1000,
       "unit": "W"

@@ -61,6 +61,10 @@ Battery state of charge:
 
 Cost function: **−1.23 EUR**, compared with **−1.56 EUR** for the same system without a battery. With `costfun: profit`, the cost function expresses net cash flow over the period (positive = revenue, negative = expenditure), so a less-negative value means lower net cost — adding the battery here reduces the day's net spend by about 21%.
 
+```{note}
+These figures and plots come from a release in which `battery_discharge_efficiency` also reduced the discharge limit, to 950 W here. The battery can now discharge at the full 1000 W, so your run can differ. The forecasts behind them are not part of this page, so they have not been recalculated.
+```
+
 ## Interpretation
 
 - Battery shifts surplus PV from midday into evening peak hours, avoiding grid purchase during expensive hours.

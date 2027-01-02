@@ -1160,7 +1160,9 @@ class Optimization:
         charger, V2G/V2H) is modelled as battery k with a per-timestep power
         ceiling. ``param_batt_charge_ceiling[k]`` and
         ``param_batt_discharge_ceiling[k]`` are horizon vectors in W, with the
-        same battery-side convention as battery_charge/discharge_power_max.
+        same terminal convention as battery_charge/discharge_power_max: the
+        power ``P_batt`` carries (AC side for an AC-coupled battery, DC bus for
+        a hybrid). Battery efficiency does not reduce it.
         ``param_batt_discharge_energy_max[k]`` caps the energy battery k may
         deliver over the horizon (Wh, battery side), e.g. a V2G warranty or
         cycle budget.
@@ -1174,6 +1176,7 @@ class Optimization:
         """
         charge_list = self._batt_list(self.plant_conf, "battery_charge_power_max", default=0)
         discharge_list = self._batt_list(self.plant_conf, "battery_discharge_power_max", default=0)
+        eff_dis_list = self._batt_list(self.plant_conf, "battery_discharge_efficiency", default=1.0)
         self.param_batt_charge_ceiling = [
             cp.Parameter(self.num_timesteps, nonneg=True, name=f"batt_charge_ceiling_{k}")
             for k in range(self.n_batt)
@@ -1191,8 +1194,9 @@ class Optimization:
             dis = float(discharge_list[k] or 0)
             self.param_batt_charge_ceiling[k].value = np.full(self.num_timesteps, chg)
             self.param_batt_discharge_ceiling[k].value = np.full(self.num_timesteps, dis)
+            # Stored energy a full-power discharge takes: the budget is battery side.
             self.param_batt_discharge_energy_max[k].value = (
-                dis * self.time_step * self.num_timesteps + 1.0
+                dis * self.time_step * self.num_timesteps / float(eff_dis_list[k] or 1.0) + 1.0
             )
 
     def _normalize_battery_availability(self, value, n: int) -> list:
@@ -1308,8 +1312,8 @@ class Optimization:
            the held level grows by that step's reach.
         3. No floor is above what full-power charging from ``soc_init`` can reach by
            the start of its step: per step the stored energy can grow by at most
-           ``min(eff_chg * charge_power_max, charge_ceiling) * time_step`` (the
-           grid-side and availability charge bounds in the model). Where this
+           ``eff_chg * min(charge_power_max, charge_ceiling) * time_step`` (the
+           rated and availability charge bounds in the model). Where this
            lowers a floor, the rest is added to the carried shortfall, so a reserve
            out of reach is built as far as the time before it allows and then held,
            not climbed at full power. A warning names the first such step.
@@ -1344,9 +1348,11 @@ class Optimization:
             # Rule 4: a value at a step where the battery is unavailable is ignored.
             frozen = ~(avail_list[k] > 0)
             has_req = ~np.isnan(wanted) & ~frozen
+            # The limits are at the terminal; the battery stores eff_chg of it.
             gain = (
-                np.minimum(
-                    batt_conf["eff_chg"][k] * batt_conf["charge_power_max"][k],
+                batt_conf["eff_chg"][k]
+                * np.minimum(
+                    batt_conf["charge_power_max"][k],
                     self.param_batt_charge_ceiling[k].value,
                 )
                 * self.time_step
@@ -2792,10 +2798,10 @@ class Optimization:
         Upper bound on the energy (Wh) battery k can hold after its first
         ``n_steps`` timesteps when it starts with ``start_wh`` stored.
 
-        The model caps charging at battery_charge_power_max on the grid side and
-        stores battery_charge_efficiency of it, while the availability and
-        derating ceilings cap the stored side. So one step stores at most
-        charge_power_max * min(availability, efficiency, derating) * time_step.
+        The rated, availability and derating limits all cap the terminal power,
+        and the battery stores battery_charge_efficiency of it. So one step
+        stores at most
+        efficiency * charge_power_max * min(availability, derating) * time_step.
 
         The derating fraction follows the SoC a step starts at, so a battery
         that can start a step just below a threshold may charge faster than one
@@ -2803,7 +2809,8 @@ class Optimization:
         reach plus its own gain and every threshold between the lowest and the
         highest SoC the step can start at, plus the gain just below it.
 
-        The lowest SoC falls by the discharge power limit each step but never below
+        The lowest SoC falls each step by the discharge power limit divided by
+        the discharge efficiency (the stored energy it takes) but never below
         soc_min, or below the start when that is under soc_min (the recovery
         constraints keep it there). Other discharge limits are ignored, so the
         result can over-estimate but never under-estimates: a target above it
@@ -2815,15 +2822,20 @@ class Optimization:
         chg_dt = float(batt_conf["charge_power_max"][k]) * hours
         eff = float(batt_conf["eff_chg"][k])
         if solar_power is None:
-            step_gain = chg_dt * np.minimum(avail, eff)
+            step_gain = chg_dt * avail * eff
         else:
             pv = np.maximum(np.asarray(solar_power[:n_steps], dtype=float), 0.0)
-            step_gain = np.minimum(chg_dt * np.minimum(avail, eff), pv * eff * hours)
+            step_gain = np.minimum(chg_dt * avail, pv * hours) * eff
         derating = batt_conf["charge_derating"][k]
         if not derating:
             return float(start_wh) + float(np.sum(step_gain))
         cap = float(batt_conf["cap"][k])
-        step_drop = float(batt_conf["discharge_power_max"][k]) * hours * avail
+        step_drop = (
+            float(batt_conf["discharge_power_max"][k])
+            * hours
+            * avail
+            / float(batt_conf["eff_dis"][k])
+        )
         low = reach = float(start_wh)
         floor_wh = min(low, float(batt_conf["soc_min"][k]) * cap)
         for gain_max, drop_max, power_dt in zip(step_gain, step_drop, chg_dt, strict=True):
@@ -2835,9 +2847,9 @@ class Optimization:
                 if threshold_wh > reach:
                     break
                 if threshold_wh > low:
-                    best = max(best, threshold_wh + min(gain_max, power_dt * fraction))
+                    best = max(best, threshold_wh + min(gain_max, power_dt * fraction * eff))
                 fraction = power_max
-            reach = max(best, reach + min(gain_max, power_dt * fraction))
+            reach = max(best, reach + min(gain_max, power_dt * fraction * eff))
             low = max(low - drop_max, floor_wh)
         return reach
 
@@ -3171,13 +3183,9 @@ class Optimization:
         low_discharge_bounds = []
 
         for k in low_batteries:
-            eff = float(batt_conf["eff_chg"][k])
             max_charge = float(batt_conf["charge_power_max"][k])
             charge_ceiling = np.asarray(self.param_batt_charge_ceiling[k].value, dtype=float)
-            input_power_cap = np.minimum(
-                max_charge,
-                charge_ceiling / eff,
-            )
+            input_power_cap = np.minimum(max_charge, charge_ceiling)
             if battery_charge_power_limits is not None and k in battery_charge_power_limits:
                 input_power_cap = np.minimum(
                     input_power_cap,
@@ -3188,13 +3196,10 @@ class Optimization:
             )
             discharge_power_cap = float(self.param_battery_discharge_power_max[k].value)
             discharge_ceiling = np.asarray(self.param_batt_discharge_ceiling[k].value, dtype=float)
-            eff_dis = float(batt_conf["eff_dis"][k])
             low_discharge_bounds.extend(
                 (
                     0.0,
-                    float(
-                        eff_dis * min(discharge_power_cap, discharge_ceiling[t]) * self.time_step
-                    ),
+                    float(min(discharge_power_cap, discharge_ceiling[t]) * self.time_step),
                 )
                 for t in range(n_steps)
             )
@@ -3219,16 +3224,15 @@ class Optimization:
                 initial_energy = float(soc_init[k]) * cap
                 minimum_energy = float(batt_conf["soc_min"][k]) * cap
                 support_state_floors[k] = min(initial_energy, minimum_energy)
-                eff_chg = float(batt_conf["eff_chg"][k])
                 max_charge = float(batt_conf["charge_power_max"][k])
                 charge_ceiling = np.asarray(self.param_batt_charge_ceiling[k].value, dtype=float)
-                charge_power_cap = np.minimum(max_charge, charge_ceiling / eff_chg)
+                charge_power_cap = np.minimum(max_charge, charge_ceiling)
                 eff_dis = float(batt_conf["eff_dis"][k])
                 max_discharge = float(self.param_battery_discharge_power_max[k].value)
                 discharge_ceiling = np.asarray(
                     self.param_batt_discharge_ceiling[k].value, dtype=float
                 )
-                power_cap = eff_dis * np.minimum(max_discharge, discharge_ceiling)
+                power_cap = np.minimum(max_discharge, discharge_ceiling)
                 energy_cap = eff_dis * float(self.param_batt_discharge_energy_max[k].value)
                 if (energy_cap > 1e-6 and np.any(power_cap > 1e-6)) or np.any(
                     charge_power_cap > 1e-6
@@ -4051,23 +4055,19 @@ class Optimization:
             for j, k in enumerate(support_batteries)
         ]
         for k, charge_offset, state_offset, table in tracked_charges:
-            eff = float(batt_conf["eff_chg"][k])
             cap = float(batt_conf["cap"][k])
             max_charge = float(batt_conf["charge_power_max"][k])
             table_start = next_indicator
             recovery_margin = max(cap * 1e-6, 1e-3)
             for t in range(n_steps):
                 charge_var = charge_offset + t
-                input_cap = max_charge * self.time_step / eff
+                input_cap = max_charge * self.time_step
                 coefficients = {charge_var: 1.0}
                 previous_fraction = 1.0
                 for threshold_index, (_threshold, power_fraction) in enumerate(table):
                     indicator = table_start + threshold_index * n_steps + t
                     coefficients[indicator] = (
-                        max_charge
-                        * self.time_step
-                        / eff
-                        * (previous_fraction - float(power_fraction))
+                        max_charge * self.time_step * (previous_fraction - float(power_fraction))
                     )
                     previous_fraction = float(power_fraction)
                 add_row(coefficients, input_cap)
@@ -6910,7 +6910,7 @@ class Optimization:
 
         The load above the most AC power PV and every battery at full discharge can
         put on the bus: ``max(0, load - reach)``. Battery k reaches
-        ``eff_dis * min(discharge_power_max, availability ceiling)``, the bounds its
+        ``min(discharge_power_max, availability ceiling)``, the bounds its
         discharge has in the model, less its battery_active_power_loss. That reach goes
         straight to the bus on an AC-coupled system, joins the PV on the DC bus of the one
         hybrid inverter (converted, then capped at ``inverter_ac_output_max``), and above
@@ -6930,8 +6930,7 @@ class Optimization:
         batt_conf = self._battery_conf_as_lists()
         reach = [
             np.maximum(
-                batt_conf["eff_dis"][k]
-                * np.minimum(
+                np.minimum(
                     float(self.param_battery_discharge_power_max[k].value),
                     np.asarray(self.param_batt_discharge_ceiling[k].value, dtype=float),
                 )
@@ -7101,17 +7100,17 @@ class Optimization:
 
             # Power & Binary Constraints
             # Discharge limit based on binary E[k]
-            constraints.append(p_sto_pos[k] <= eff_dis * max_dis * E[k])
+            constraints.append(p_sto_pos[k] <= max_dis * E[k])
 
             # Charge limit based on binary E[k] (1-E[k])
-            # p_sto_neg[k] >= -1/eff * max * (1-E[k])  --> (p_sto_neg is negative)
-            constraints.append(p_sto_neg[k] >= -(1 / eff_chg) * max_chg * (1 - E[k]))
+            # p_sto_neg[k] >= -max * (1-E[k])  --> (p_sto_neg is negative)
+            constraints.append(p_sto_neg[k] >= -max_chg * (1 - E[k]))
 
             # Availability window (EV / V2G): per-timestep power ceilings.
             # Redundant at their defaults (the plain power limits); zero while
             # the battery is not connected, which freezes its SoC.
-            constraints.append(p_sto_pos[k] <= eff_dis * self.param_batt_discharge_ceiling[k])
-            constraints.append(p_sto_neg[k] >= -(1 / eff_chg) * self.param_batt_charge_ceiling[k])
+            constraints.append(p_sto_pos[k] <= self.param_batt_discharge_ceiling[k])
+            constraints.append(p_sto_neg[k] >= -self.param_batt_charge_ceiling[k])
             # Energy delivered by this battery over the horizon (Wh, battery side)
             constraints.append(
                 (
@@ -7226,7 +7225,7 @@ class Optimization:
                     ceiling = ceiling - max_chg * (max_below - power_max) * above[i]
                     max_below = power_max
                 # p_sto_neg is negative, so this caps the charge magnitude.
-                constraints.append(p_sto_neg[k] >= -(1 / eff_chg) * ceiling)
+                constraints.append(p_sto_neg[k] >= -ceiling)
 
             # Min/Max SOC bounds with a single recovery transition.
             # Before recovery the trajectory stays on the initial out-of-band side.
@@ -12077,7 +12076,9 @@ class Optimization:
                     dis_scale = dis_scale * dis_avail_list[k]
                 self.param_batt_charge_ceiling[k].value = avail_list[k] * chg_k
                 self.param_batt_discharge_ceiling[k].value = dis_scale * dis_k
-                unreachable = dis_k * self.time_step * n_steps + 1.0
+                # Stored energy a full-power discharge takes: the budget is battery side.
+                eff_dis_k = float(batt_conf["eff_dis"][k])
+                unreachable = dis_k * self.time_step * n_steps / eff_dis_k + 1.0
                 if energy_max_list[k] is None:
                     self.param_batt_discharge_energy_max[k].value = unreachable
                     continue
@@ -12536,6 +12537,8 @@ class Optimization:
                         dis_reach = float(
                             np.sum(self.param_batt_discharge_ceiling[k].value * self._step_hours())
                         )
+                    # Terminal power to stored energy, the side the gap and budget are on.
+                    dis_reach /= float(batt_conf["eff_dis"][k])
                     dis_reach = min(
                         dis_reach,
                         float(self.param_batt_discharge_energy_max[k].value),
