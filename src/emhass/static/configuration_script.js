@@ -48,6 +48,7 @@ const BATTERY_ARRAY_PARAMS = [
 //a per-load array.* value, so it must stay exactly one input regardless of
 //number_of_deferrable_loads.
 const DEFERRABLE_ARRAY_PARAMS = [
+  "deferrable_load_names",
   "nominal_power_of_deferrable_loads",
   "minimum_power_of_deferrable_loads",
   "cost_forecast_per_deferrable_load",
@@ -989,28 +990,23 @@ function headerElement(element, param_definitions, config) {
         );
         return 1;
       }
-      //calculate how much off the first deferrable-load array param's input elements amount to is, comparing to the number_of_deferrable_loads value
-      difference =
-        Number.parseInt(element.value) -
-        param_list[0].querySelectorAll("input").length;
-      //add elements based on how many elements are missing
-      if (difference > 0) {
+      //each array is measured on its own inputs: the stored lists can differ in
+      //length (names, powers, hours), so one param cannot speak for the others
+      for (const param of param_list) {
+        difference =
+          Number.parseInt(element.value) -
+          param.querySelectorAll("input").length;
+        //add elements based on how many elements are missing
         for (let i = difference; i >= 1; i--) {
-          for (const param of param_list) {
-            //append element, do not pass config to obtain default parameter from definitions file
-            plusElements(param.id, param_definitions, "Deferrable Loads", {});
-          }
+          //append element, do not pass config to obtain default parameter from definitions file
+          plusElements(param.id, param_definitions, "Deferrable Loads", {});
         }
-      }
-      //subtract elements based how many elements its over
-      //#1116: pass minimum 0 - number_of_deferrable_loads may reach 0 (EMHASS
-      //accepts num_def_loads=0), unlike the generic/battery paths below which
-      //keep the default minimum-1 floor.
-      if (difference < 0) {
+        //subtract elements based how many elements its over
+        //#1116: pass minimum 0 - number_of_deferrable_loads may reach 0 (EMHASS
+        //accepts num_def_loads=0), unlike the generic/battery paths below which
+        //keep the default minimum-1 floor.
         for (let i = difference; i <= -1; i++) {
-          for (const param of param_list) {
-            minusElements(param.id, 0);
-          }
+          minusElements(param.id, 0);
         }
       }
       break;
@@ -1553,7 +1549,7 @@ async function loadConfigurationBoxPage(config) {
 }
 
 //function in control of status icons and alert box from a fetch request
-async function showChangeStatus(status, logJson) {
+function showChangeStatus(status, logJson) {
   let loading = document.getElementById("loader"); //element showing statuses
   if (loading === null) {
     console.log("unable to find loader element");
@@ -1748,10 +1744,14 @@ const BASIC_PARAM_IDS = new Set([
   "sensor_power_photovoltaics",
   "sensor_power_load_no_var_loads",
   "load_cost_forecast_method",
+  "load_cost_forecast_sensor",
+  "load_cost_forecast_sensor_attributes",
   "load_peak_hour_periods",
   "load_peak_hours_cost",
   "load_offpeak_hours_cost",
   "production_price_forecast_method",
+  "production_price_forecast_sensor",
+  "production_price_forecast_sensor_attributes",
   "photovoltaic_production_sell_price",
   "capacity_cost_per_kw",
   "capacity_charge_interval_timesteps",
@@ -1775,11 +1775,15 @@ const BASIC_PARAM_IDS = new Set([
   "battery_maximum_state_of_charge",
   "battery_target_state_of_charge",
   "number_of_deferrable_loads",
+  "deferrable_load_names",
   "nominal_power_of_deferrable_loads",
   "operating_hours_of_each_deferrable_load",
   "start_timesteps_of_each_deferrable_load",
   "end_timesteps_of_each_deferrable_load",
   "continual_publish",
+  "scheduler_enabled",
+  "scheduler_dayahead_time",
+  "scheduler_mpc_interval",
   "logging_level",
 ]);
 
@@ -1861,6 +1865,7 @@ function setupDynamicVisibility() {
     {
       controller: "load_forecast_method",
       targets: [
+        "mlforecaster_cutoff_hours",
         "mlforecaster_weather_features",
         "model_type",
         "var_model",
@@ -1872,6 +1877,11 @@ function setupDynamicVisibility() {
         "perform_backtest",
       ],
       when: (el) => el.value === "mlforecaster",
+    },
+    {
+      controller: "scheduler_enabled",
+      targets: ["scheduler_dayahead_time", "scheduler_mpc_interval"],
+      when: (el) => Boolean(el.checked),
     },
     {
       controller: "optimization_backend",
@@ -1889,9 +1899,19 @@ function setupDynamicVisibility() {
       when: (el) => el.value === "hp_hc_periods",
     },
     {
+      controller: "load_cost_forecast_method",
+      targets: ["load_cost_forecast_sensor", "load_cost_forecast_sensor_attributes"],
+      when: (el) => el.value === "sensor",
+    },
+    {
       controller: "production_price_forecast_method",
       targets: ["photovoltaic_production_sell_price"],
       when: (el) => el.value === "constant",
+    },
+    {
+      controller: "production_price_forecast_method",
+      targets: ["production_price_forecast_sensor", "production_price_forecast_sensor_attributes"],
+      when: (el) => el.value === "sensor",
     },
     {
       controller: "set_use_adjusted_pv",

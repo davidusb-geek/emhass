@@ -23,8 +23,8 @@ import pickle
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 import pytest
 import time_machine

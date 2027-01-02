@@ -7,6 +7,7 @@ import copy
 import io
 import json
 import logging
+import math
 import os
 import pathlib
 import pickle
@@ -16,8 +17,8 @@ import traceback
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 
 from emhass import battery_identification, last_run, plan_store, state_files, utils
@@ -91,7 +92,8 @@ def _record_optim_snapshot(
     or None when the structured plan was not saved.
 
     A dry run stores nothing: the snapshot it would have stored goes in
-    ``input_data_dict["run_record"]``, for the dry-run response.
+    ``input_data_dict["run_record"]``, for the dry-run response. Every run says in
+    ``input_data_dict["made_plan"]`` whether it has a plan to publish.
 
     Best-effort: any failure is logged with a traceback but does not
     propagate so the wrapper's return path stays intact.
@@ -102,6 +104,8 @@ def _record_optim_snapshot(
             if isinstance(opt_res, pd.DataFrame) and "optim_status" in opt_res
             else "Unknown"
         )
+        # For this run's own caller: last_run.json is shared with every other action
+        input_data_dict["made_plan"] = optim_status in last_run.OK_OPTIM_STATUSES
         run = {
             "action": action,
             "stage_times": input_data_dict["stage_times"],
@@ -491,9 +495,12 @@ class OptimizationCache:
             "load_cost_forecast_method",
             "production_price_forecast_method",
             "load_forecast_method",
+            "mlforecaster_cutoff_hours",
             # Already handled by explicit fields or separate hash
             "def_load_config",
             "delta_forecast_daily",
+            # Publish ids only, no part of the problem
+            "deferrable_load_names",
         }
         # Extract def_load_config structure (which loads are thermal/thermal_battery/standard)
         # Include hash of thermal config contents to detect parameter changes
@@ -2670,7 +2677,7 @@ def _prepare_regressor_fit(ctx: SetupContext):
         required_columns.extend(ctx.params["passed_data"]["features"])
     if "target" in ctx.params["passed_data"]:
         required_columns.append(ctx.params["passed_data"]["target"])
-    if "timestamp" in ctx.params["passed_data"]:
+    if ctx.params["passed_data"].get("timestamp") is not None:
         required_columns.append(ctx.params["passed_data"]["timestamp"])
     if not set(required_columns).issubset(df_input_data.columns):
         ctx.logger.error(
@@ -2829,6 +2836,112 @@ async def set_input_data_dict(
     return input_data_dict
 
 
+_PRICE_SENSORS = (
+    ("load_cost_forecast", "load_cost_forecast_method", "load_cost_forecast_sensor"),
+    ("prod_price_forecast", "production_price_forecast_method", "production_price_forecast_sensor"),
+)
+
+
+_PRICE_START_KEYS = ("start", "start_date", "startsAt", "start_time", "from", "datetime")
+_PRICE_VALUE_KEYS = ("value", "price", "electricity_price", "total", "price_per_kwh")
+# A price above this is not currency per kWh (Zonneplan lists 1e-7 euro)
+_PRICE_PLAUSIBLE_MAX = 1000
+
+
+def _price_series(attributes: dict, names: list) -> dict:
+    """``{start: price}`` from the price lists in a sensor's attributes.
+
+    The configured attributes are read first. When they hold no prices, any attribute that is a
+    list of objects with a known start key and price key is used (Nordpool, Zonneplan, ...).
+    """
+    for candidates in (names, list(attributes)):
+        prices = {}
+        for name in candidates:
+            entries = attributes.get(name)
+            for entry in entries if isinstance(entries, list) else []:
+                if not isinstance(entry, dict):
+                    continue
+                start = next((entry[k] for k in _PRICE_START_KEYS if k in entry), None)
+                price_key = next((k for k in _PRICE_VALUE_KEYS if k in entry), None)
+                # an explicit null price is kept: the validity check then stops the run
+                if start is not None and price_key is not None:
+                    prices[start] = entry[price_key]
+        if prices:
+            return prices
+    return {}
+
+
+def _scale_to_state(prices: dict, state) -> dict | None:
+    """Rescale prices that are a power of ten off the sensor's own state.
+
+    The sensor state is the price of the current slot, so the slot of the list that covers now must
+    equal it. Zonneplan lists its prices in 1e-7 euro. When the state cannot tell the scale (a
+    zero price now, an unavailable sensor) the prices are kept only if they are plausible per-kWh
+    prices; otherwise None, so that the run stops instead of using raw values.
+    """
+    try:
+        times = pd.to_datetime(list(prices), format="ISO8601", utc=True)
+        now = pd.Timestamp.now(tz="UTC")
+        current = max((t, v) for t, v in zip(times, prices.values(), strict=True) if t <= now)[1]
+        exponent = math.log10(abs(float(state) / current))
+        power = round(exponent)  # state "nan" -> ValueError, "inf" -> OverflowError
+    except (ValueError, TypeError, ZeroDivisionError, OverflowError):
+        exponent = power = None
+    if power is not None and abs(exponent - power) <= 0.05:
+        return {start: round(value * 10.0**power, 10) for start, value in prices.items()}
+    if max(abs(value) for value in prices.values()) > _PRICE_PLAUSIBLE_MAX:
+        return None
+    return prices
+
+
+async def _apply_sensor_prices(ctx: SetupContext) -> bool:
+    """Read the price sensors of the ``sensor`` methods and hand the prices to the ``list`` path.
+
+    Prices passed with the request already switched their method to ``list``, so they win.
+    A price source that cannot be read or holds no usable price stops the action.
+    """
+    fcst = ctx.fcst
+    for key, method_key, sensor_key in _PRICE_SENSORS:
+        if fcst.optim_conf.get(method_key) != "sensor":
+            continue
+        entity_id = fcst.optim_conf.get(sensor_key)
+        names = fcst.optim_conf.get(sensor_key + "_attributes") or []
+        names = [names] if isinstance(names, str) else names
+        live = await ctx.rh.get_state(entity_id) if entity_id else None
+        if live is None:
+            ctx.logger.error(
+                f"{method_key} is 'sensor' but {sensor_key} {entity_id!r} is unreadable"
+            )
+            return False
+        prices = _price_series(live.get("attributes") or {}, names)
+        invalid = utils.describe_invalid_forecast_value(key, prices.items())
+        if not prices or invalid:
+            ctx.logger.error(
+                invalid
+                or f"{entity_id} has no prices: its attributes must hold lists of objects "
+                "with a start time and a price"
+            )
+            return False
+        prices = _scale_to_state(prices, live.get("state"))
+        if prices is None:
+            ctx.logger.error(
+                f"The scale of the prices of {entity_id} cannot be told from its state "
+                f"{live.get('state')!r}, and they are not plausible prices per kWh"
+            )
+            return False
+        try:
+            fcst.params["passed_data"][key] = utils._align_sensor_prices(
+                prices,
+                fcst.forecast_dates,
+                ctx.retrieve_hass_conf["optimization_time_step"],
+            )
+        except (ValueError, TypeError):
+            ctx.logger.error(f"{entity_id} holds a 'start' that is not an ISO timestamp")
+            return False
+        fcst.optim_conf[method_key] = "list"
+    return True
+
+
 async def _set_input_data_dict(
     emhass_conf: dict,
     costfun: str,
@@ -2879,6 +2992,12 @@ async def _set_input_data_dict(
         # object, a soc_init that is not a number, a forecast mapping with a key that is
         # not a time...) fails deep in the parsing: a 400 with a fixed text, not a 500.
         raise _settings_refused(exc, logger) from None
+    request = orjson.loads(runtimeparams) if isinstance(runtimeparams, str) else runtimeparams
+    tax_config = (request or {}).get("energy_tax_correction")
+    if tax_config is not None:
+        if set_type not in ("naive-mpc-optim", "dayahead-optim"):
+            raise utils.RuntimeParamError("energy_tax_correction is only available for forecasts")
+        optim_conf = {**optim_conf, "energy_tax_correction": tax_config}
     log_runtime_banner(logger, optim_conf=optim_conf)
     if isinstance(params, str):
         params = dict(orjson.loads(params))
@@ -2981,7 +3100,11 @@ async def _set_input_data_dict(
             # forecast are honored. (A future optimization could parameterize
             # these like thermal_battery to restore warm-starting.)
             shortened_step = params["passed_data"].get("first_time_step_effective_time") is not None
-            use_optim_cache = not optim_conf.get("shared_thermal_tanks") and not shortened_step
+            use_optim_cache = (
+                not optim_conf.get("shared_thermal_tanks")
+                and not shortened_step
+                and tax_config is None
+            )
             opt = (
                 _built(
                     logger,
@@ -3000,6 +3123,8 @@ async def _set_input_data_dict(
                 # Cache miss (or cache bypassed) - create new Optimization object
                 if shortened_step:
                     logger.debug("OptimizationCache bypassed for shortened first timestep")
+                elif tax_config is not None:
+                    logger.debug("OptimizationCache bypassed for energy tax settlement")
                 elif not use_optim_cache:
                     logger.debug(
                         "OptimizationCache bypassed: shared_thermal_tanks present; "
@@ -3091,6 +3216,8 @@ async def _set_input_data_dict(
         "p_load_forecast": None,
         "days_list": None,
     }
+    if set_type in ("dayahead-optim", "naive-mpc-optim") and not await _apply_sensor_prices(ctx):
+        return False
     # Delegate to Helpers based on set_type
     result = None
     if set_type == "dayahead-optim":
@@ -3816,7 +3943,7 @@ async def forecast_calibration(input_data_dict: dict, logger: logging.Logger) ->
     """Compute an on-demand load forecast calibration report from HA history.
 
     Retrieves the load history, then compares the built-in load forecast methods
-    (naive, typical, mlforecaster) against the realised load over held-out
+    (naive, week_mean, typical, mlforecaster) against the realised load over held-out
     test/val windows. Reporting only: no model or artifact is saved and no
     optimization is affected.
 
@@ -4486,6 +4613,7 @@ def _load_opt_res_latest(
         return None
     with open(file_path, "rb") as f:
         raw = f.read()
+        csv_mtime = os.fstat(f.fileno()).st_mtime
     if state_files.is_shipped_results(raw):
         # The example the image copies into the DATA_PATH folder when it has none: its
         # numbers are no plan for this installation
@@ -4510,6 +4638,7 @@ def _load_opt_res_latest(
     # no inferable spacing, so leave their freq unset.
     if len(opt_res_latest.index) > 1:
         opt_res_latest = utils.set_df_index_freq(opt_res_latest)
+    opt_res_latest.attrs["generated_at"] = _format_generated_at(csv_mtime)
     return opt_res_latest
 
 
@@ -5062,10 +5191,19 @@ async def _publish_grid(ctx: PublishContext, opt_res_latest: pd.DataFrame) -> li
     return ["P_grid"]
 
 
-async def _publish_status_and_costs(ctx: PublishContext, opt_res_latest: pd.DataFrame) -> list[str]:
-    """Publish the Optimization Status, the Costs and the unit prices."""
-    cols = []
-    # Optim Status
+def _format_generated_at(timestamp: float) -> str:
+    """Format a POSIX timestamp as ISO 8601 UTC with millisecond precision."""
+    return (
+        datetime.fromtimestamp(timestamp, tz=UTC)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+async def _publish_optim_status(
+    ctx: PublishContext, opt_res_latest: pd.DataFrame, generated_at: str
+) -> list[str]:
+    """Publish optim_status last with generated_at so HA sees the full plan before triggering."""
     custom_status = ctx.params["passed_data"]["custom_optim_status_id"]
     if "optim_status" not in opt_res_latest:
         opt_res_latest["optim_status"] = "Optimal"
@@ -5079,9 +5217,15 @@ async def _publish_status_and_costs(ctx: PublishContext, opt_res_latest: pd.Data
         "",
         custom_status["friendly_name"],
         type_var="optim_status",
+        extra_attributes={"generated_at": generated_at},
         **ctx.common_kwargs,
     )
-    cols.append("optim_status")
+    return ["optim_status"]
+
+
+async def _publish_status_and_costs(ctx: PublishContext, opt_res_latest: pd.DataFrame) -> list[str]:
+    """Publish the Costs and the unit prices."""
+    cols = []
     # Cost Function
     custom_cost = ctx.params["passed_data"]["custom_cost_fun_id"]
     col_cost_fun = [i for i in opt_res_latest.columns if "cost_fun_" in i]
@@ -5128,22 +5272,24 @@ _CONTROL_RANKS = (
     (("P_deferrable",), True),
     (("predicted_temp_heater", "heating_demand_heater"), None),
 )
-_STATUS_AND_COST_TYPES = ("optim_status", "cost_fun", "unit_load_cost", "unit_prod_price")
+_COST_AND_PRICE_TYPES = ("cost_fun", "unit_load_cost", "unit_prod_price")
 
 
 def _publish_rank(entity_metadata) -> int:
     """The rank of a saved entity in a publish (metadata.json's entry for the entity): 0 to
-    5 for the control entities in _CONTROL_RANKS' order, 6 for status, costs and prices, 7
-    for the rest."""
+    5 for the control entities in _CONTROL_RANKS' order, 6 for costs and prices, 7 for the
+    forecasts and rest, 8 for optim_status (posted last with generated_at)."""
     if not isinstance(entity_metadata, dict):
         return len(_CONTROL_RANKS) + 1
+    if entity_metadata.get("type_var") == "optim_status":
+        return len(_CONTROL_RANKS) + 2
     name = entity_metadata.get("name")
     if isinstance(name, str):
         command_state = entity_metadata.get("type_var") == "categorical"
         for rank, (prefixes, categorical) in enumerate(_CONTROL_RANKS):
             if name.startswith(prefixes) and categorical in (None, command_state):
                 return rank
-    if entity_metadata.get("type_var") in _STATUS_AND_COST_TYPES:
+    if entity_metadata.get("type_var") in _COST_AND_PRICE_TYPES:
         return len(_CONTROL_RANKS)
     return len(_CONTROL_RANKS) + 1
 
@@ -5304,10 +5450,14 @@ async def _publish_data(
     )
     # Publish Data Components. The control entities first (battery, grid, the curtailment
     # and hybrid inverter setpoints, deferrable loads and their command states, thermal
-    # loads), then status, costs and prices, then the forecasts: when Home Assistant is too
-    # slow for the whole publish, what is left out is the forecasts. _publish_rank orders
-    # saved entities the same way. The power sensors are chosen before the first post, so
-    # a plan column they lack is logged and skipped like a missing battery column.
+    # loads), then costs and prices, then the forecasts, then optim_status last with
+    # generated_at, so an automation it triggers runs after the other posts. A post Home
+    # Assistant did not take does not hold it back.
+    # _publish_rank orders saved entities the same way.
+    # Kept on the frame, so publishing the same frame again reports the same time.
+    generated_at = opt_res_latest.attrs.setdefault(
+        "generated_at", _format_generated_at(datetime.now(UTC).timestamp())
+    )
     power_posts = _forecast_and_setpoint_posts(ctx, opt_res_latest)
     battery = await _publish_battery_data(ctx, opt_res_latest)
     grid = await _publish_grid(ctx, opt_res_latest)
@@ -5315,12 +5465,13 @@ async def _publish_data(
     deferrable = await _publish_deferrable_loads(ctx, opt_res_latest)
     deferrable_states = await _publish_deferrable_states(ctx, opt_res_latest)
     thermal = await _publish_thermal_loads(ctx, opt_res_latest)
-    status_and_costs = await _publish_status_and_costs(ctx, opt_res_latest)
+    costs = await _publish_status_and_costs(ctx, opt_res_latest)
     await _publish_power_posts(ctx, opt_res_latest, [p for p in power_posts if not p.setpoint])
+    status = await _publish_optim_status(ctx, opt_res_latest, generated_at)
     forecasts = [post.column for post in power_posts]
-    # The summary's columns, in the order of the groups below
+    # The summary's columns, in the existing column order
     cols_published = (
-        forecasts + deferrable + deferrable_states + thermal + battery + grid + status_and_costs
+        forecasts + deferrable + deferrable_states + thermal + battery + grid + status + costs
     )
     # Return Summary DataFrame
     opt_res = opt_res_latest[cols_published].loc[[opt_res_latest.index[idx_closest]]]

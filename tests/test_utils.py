@@ -13,8 +13,8 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from unittest.mock import patch
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 import pytz
 
@@ -2109,7 +2109,31 @@ class TestUtils(unittest.IsolatedAsyncioTestCase):
         self.assertIn("PV Forecast Method:", injection_dict["figure_pv_forecast"])
         self.assertIn("solcast", injection_dict["figure_pv_forecast"])
         self.assertIn("Load Forecast Method:", injection_dict["figure_pv_forecast"])
-        self.assertIn("mlforecaster", injection_dict["figure_pv_forecast"])
+        self.assertIn("ML Forecaster", injection_dict["figure_pv_forecast"])
+
+    def test_hybrid_load_result_label(self):
+        from emhass import web_server
+
+        df = self.df.copy()
+        load = pd.Series(500.0, index=df.index)
+        load.attrs["ml_steps"] = 3
+        conf = {"load_forecast_method": "mlforecaster"}
+        inputs = {
+            "optim_conf": conf,
+            "retrieve_hass_conf": {"optimization_time_step": pd.Timedelta(minutes=45)},
+            "p_load_forecast": load,
+        }
+        web_server._attach_ui_metadata(df, inputs)
+        label = f"ML (2.25h) + Naive ({(len(df) - 3) * 0.75:g}h)"
+        figures = utils.get_injection_dict(df)
+        self.assertIn(label, figures["figure_pv_forecast"])
+        self.assertIn(label, figures["figure_load_effectiveness"])
+        self.assertNotIn("effective_load_forecast_method", conf)
+        short = df.iloc[:3].copy()
+        web_server._attach_ui_metadata(short, inputs)
+        self.assertNotIn(
+            "effective_load_forecast_method", short.attrs["emhass_ui_meta"]["optim_conf"]
+        )
 
     def test_get_injection_dict_forecast_calibration_builds_two_figures(self):
         idx = pd.date_range("2026-11-01 00:00", periods=6, freq="30min", tz="UTC")
@@ -3583,15 +3607,24 @@ class TestUtils(unittest.IsolatedAsyncioTestCase):
             ("shgc", 1.5),
             ("shgc", True),
             ("window_area", "big"),
+            ("internal_gains_factor", -0.1),
+            ("internal_gains_factor", 1.5),
         ):
             with self.subTest(field=field, value=value):
                 topology = topo(**{field: value})
                 with self.assertRaisesRegex(ValueError, field):
                     utils.compile_heat_topology(topology)
         compiled = utils.compile_heat_topology(
-            topo(loss_coefficient=0.2, thermal_inertia=0.0, window_area=4.0, shgc=0.6)
+            topo(
+                loss_coefficient=0.2,
+                thermal_inertia=0.0,
+                window_area=4.0,
+                shgc=0.6,
+                internal_gains_factor=0.7,
+            )
         )
         self.assertEqual(compiled["shared_thermal_tanks"][0]["shgc"], 0.6)
+        self.assertEqual(compiled["shared_thermal_tanks"][0]["internal_gains_factor"], 0.7)
 
     def test_compile_heat_topology_rejects_colliding_transfer_columns(self):
         """Each transfer publishes P_transfer_<from>_<to>; two pairs that give the
@@ -4279,7 +4312,7 @@ class TestUtils(unittest.IsolatedAsyncioTestCase):
         only via an inline .get() default, unreachable from any config file)."""
         import csv as csv_mod
 
-        import orjson as _orjson
+        import meteorjson as _orjson
 
         defaults = _orjson.loads(open(emhass_conf["defaults_path"], "rb").read())
         self.assertIn("cop_hx_approach", defaults)
@@ -6239,6 +6272,29 @@ class TestResolveThermalBatteryCop(unittest.TestCase):
         expected = utils.calculate_cop_heatpump(35.0, 0.4, outdoor)
         np.testing.assert_array_almost_equal(cops, expected)
 
+    def test_heatpump_source_temperature_overrides_outdoor_for_cop(self):
+        """A configured source temperature replaces outdoor air only in the COP."""
+        outdoor = np.array([0.0, 10.0, 20.0])
+        hc = {
+            "heating_curve": {"slope": 0.5, "offset": 40.0},
+            "source_temperature": 8.0,
+            "carnot_efficiency": 0.4,
+        }
+        cops = utils.resolve_thermal_battery_cop(hc, outdoor, length=3)
+        supply = utils.apply_heating_curve(hc["heating_curve"], outdoor)
+        expected = utils.calculate_cop_heatpump(supply, 0.4, np.full(3, 8.0))
+        np.testing.assert_array_almost_equal(cops, expected)
+
+    def test_heatpump_source_temperature_must_be_a_finite_number(self):
+        for source_temperature in (True, float("nan"), "8"):
+            with self.subTest(source_temperature=source_temperature):
+                with self.assertRaisesRegex(ValueError, "source_temperature"):
+                    utils.resolve_thermal_battery_cop(
+                        {"supply_temperature": 35.0, "source_temperature": source_temperature},
+                        np.array([5.0]),
+                        length=1,
+                    )
+
     def test_heatpump_mode_default_carnot_efficiency(self):
         """carnot_efficiency defaults to 0.4 when not set."""
         hc_explicit = {"supply_temperature": 35.0, "carnot_efficiency": 0.4}
@@ -6885,6 +6941,62 @@ class TestCompileHeatTopology(unittest.TestCase):
         with self.assertNoLogs(logger, level="WARNING"):
             utils.compile_heat_topology(cooling)
 
+    @staticmethod
+    def _fixed_supply_topology(supply, storage_max=60):
+        return {
+            "sources": [
+                {
+                    "id": "hp",
+                    "type": "heatpump",
+                    "supply_temperature": supply,
+                    "carnot_efficiency": 0.4,
+                    "nominal_power": 3000,
+                }
+            ],
+            "storage": [
+                {
+                    "id": "buf",
+                    "volume": 0.1,
+                    "start_temperature": 38,
+                    "min_temperature": [30] * 48,
+                    "max_temperature": [storage_max] * 48,
+                    "thermal_loss": 0.08,
+                }
+            ],
+            "flows": [{"from": "hp", "to": "buf"}],
+        }
+
+    def test_fixed_supply_hp_accepts_a_per_step_profile(self):
+        """#1503: a heatpump source's supply_temperature may be a per-timestep list,
+        as on a thermal_battery (#1327). It is passed through as floats for
+        resolve_thermal_battery_cop to price; a number stays a number."""
+        profile = [30] * 24 + [36.0] * 24
+        out = utils.compile_heat_topology(self._fixed_supply_topology(profile))
+        src = out["def_load_config"][0]["thermal_source"]
+        self.assertEqual(src["supply_temperature"], [30.0] * 24 + [36.0] * 24)
+        self.assertTrue(all(isinstance(v, float) for v in src["supply_temperature"]))
+        out = utils.compile_heat_topology(self._fixed_supply_topology(tuple(profile)))
+        self.assertEqual(out["def_load_config"][0]["thermal_source"]["supply_temperature"], profile)
+        out = utils.compile_heat_topology(self._fixed_supply_topology(45))
+        self.assertEqual(out["def_load_config"][0]["thermal_source"]["supply_temperature"], 45.0)
+
+    def test_fixed_supply_hp_profile_rejects_bad_values(self):
+        for bad in ([], [30, "35"], [30, True], [30, float("nan")], [[30, 35]]):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "supply_temperature"):
+                utils.compile_heat_topology(self._fixed_supply_topology(bad))
+
+    def test_fixed_supply_hp_profile_warning_uses_the_peak(self):
+        """The fixed-supply ceiling warning compares the storage maximum with the
+        profile's highest value: a storage capped at or below that peak is not warned."""
+        logger = logging.getLogger("emhass.utils")
+        with self.assertNoLogs(logger, level="WARNING"):
+            utils.compile_heat_topology(
+                self._fixed_supply_topology([35] * 24 + [45] * 24, storage_max=40)
+            )
+        with self.assertLogs(logger, level="WARNING") as cm:
+            utils.compile_heat_topology(self._fixed_supply_topology([35] * 48, storage_max=40))
+        self.assertTrue(any("supply_temperature=35 C" in m for m in cm.output), cm.output)
+
     def test_two_sources_one_storage(self):
         """HP + gas both feed the same DHW tank."""
         topo = {
@@ -7398,6 +7510,36 @@ class TestCompileHeatTopology(unittest.TestCase):
         self.assertTrue(g["mutual_exclusion"])
         self.assertEqual(g["max_power"], 25000.0)
 
+    def test_negative_profile_consumer_is_kept_as_a_gain(self):
+        """A profile consumer may be negative (free heat gains on a zone): the
+        compiler keeps the sign and adds it to a draw-off profile on the same
+        storage element by element."""
+        topo = {
+            "sources": [
+                {"id": "hp", "type": "heatpump", "nominal_power": 3000, "supply_temperature": 35}
+            ],
+            "storage": [
+                {
+                    "id": "house",
+                    "thermal_mass": 10.0,
+                    "loss_coefficient": 0.25,
+                    "start_temperature": 20,
+                    "min_temperature": [19.0] * 48,
+                    "max_temperature": [23.0] * 48,
+                }
+            ],
+            "flows": [{"from": "hp", "to": "house"}],
+            "consumers": [
+                {"id": "gains", "type": "profile", "target": "house", "profile": [-0.25] * 48},
+                {"id": "extra", "type": "profile", "target": "house", "profile": [0.05] * 48},
+            ],
+        }
+        out = utils.compile_heat_topology(topo)
+        merged = out["shared_thermal_tanks"][0]["draw_off_demand"]
+        self.assertEqual(len(merged), 48)
+        self.assertAlmostEqual(merged[0], -0.20)
+        self.assertAlmostEqual(merged[47], -0.20)
+
     def test_two_profile_consumers_on_same_storage_pad_to_max_length(self):
         """When two profile consumers target the same storage with different
         profile lengths, the merged profile must preserve the LONGER input
@@ -7441,6 +7583,52 @@ class TestCompileHeatTopology(unittest.TestCase):
         # Slots 24..47: only the second profile contributes
         self.assertAlmostEqual(merged[24], 0.05)
         self.assertAlmostEqual(merged[47], 0.05)
+
+    def test_passive_transfer_flow_is_validated_and_passed_through(self):
+        def topo(flow_extra):
+            return {
+                "sources": [
+                    {
+                        "id": "hp",
+                        "type": "heatpump",
+                        "nominal_power": 3000,
+                        "supply_temperature": 35,
+                    }
+                ],
+                "storage": [
+                    {
+                        "id": "slab",
+                        "thermal_mass": 8.0,
+                        "start_temperature": 24,
+                        "min_temperature": [15.0] * 48,
+                        "max_temperature": [29.0] * 48,
+                    },
+                    {
+                        "id": "air",
+                        "thermal_mass": 1.5,
+                        "loss_coefficient": 0.25,
+                        "start_temperature": 20,
+                        "min_temperature": [19.5] * 48,
+                        "max_temperature": [24.0] * 48,
+                    },
+                ],
+                "flows": [
+                    {"from": "hp", "to": "slab"},
+                    {"from": "slab", "to": "air", "transfer_coefficient": 1.0, **flow_extra},
+                ],
+            }
+
+        out = utils.compile_heat_topology(topo({"passive": True}))
+        self.assertTrue(out["tank_transfers"][0]["passive"])
+        out = utils.compile_heat_topology(topo({}))
+        self.assertNotIn("passive", out["tank_transfers"][0])
+        for bad in (
+            {"passive": "yes"},
+            {"passive": 1},
+            {"passive": True, "max_transfer_power": 3000},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                utils.compile_heat_topology(topo(bad))
 
     def test_unknown_source_type_error_includes_id_and_index(self):
         """The error for an unrecognised source type must include both the
@@ -7975,6 +8163,7 @@ class TestCompileHeatTopology(unittest.TestCase):
                     "type": "heatpump",
                     "supply_temperature": 55.0,
                     "carnot_efficiency": 0.4,
+                    "source_temperature": 10.0,
                     "nominal_power": 10000,
                     "min_power": 1000,
                 }
@@ -7994,6 +8183,7 @@ class TestCompileHeatTopology(unittest.TestCase):
         out = utils.compile_heat_topology(topo)
         ts = out["def_load_config"][0]["thermal_source"]
         self.assertEqual(ts["supply_temperature"], 55.0)
+        self.assertEqual(ts["source_temperature"], 10.0)
         self.assertNotIn("heating_curve", ts)
 
     def test_cost_track_not_found_raises(self):

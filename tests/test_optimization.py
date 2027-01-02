@@ -12,8 +12,8 @@ from unittest import mock
 import aiofiles
 import cvxpy as cp
 import highspy
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 from pandas.testing import assert_series_equal
 
@@ -284,6 +284,51 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
             battery_availability=battery_availability,
         )
         return result, opt
+
+    def test_energy_tax_disabled_after_reusing_optimizer(self):
+        index = pd.date_range("2027-01-05", periods=5, freq="15min", tz="UTC")
+        tax = {
+            "period": "day",
+            "rate_eur_per_kwh": 0.15,
+            "loss_factor": 1.10,
+            "window_start": index[0].isoformat(),
+            "measured_through": index[0].isoformat(),
+            "measured_charge_kwh": 0,
+            "measured_export_kwh": 0,
+            "quality": "complete",
+        }
+        settings = {
+            **self.optim_conf,
+            "set_use_battery": True,
+            "set_use_pv": False,
+            "set_total_pv_sell": False,
+            "set_nocharge_from_grid": False,
+            "set_nodischarge_to_grid": False,
+            "number_of_deferrable_loads": 0,
+        }
+        retrieve = {
+            **self.retrieve_hass_conf,
+            "optimization_time_step": pd.Timedelta(minutes=15),
+            "time_zone": "UTC",
+        }
+        reused = self.create_optimization(
+            optim_conf={**settings, "energy_tax_correction": tax},
+            retrieve_hass_conf=retrieve,
+        )
+        fresh = self.create_optimization(optim_conf=settings, retrieve_hass_conf=retrieve)
+        zeros = np.zeros(len(index))
+        buy = np.array([0.20, 0.30, 0.30, 0.30, 0.30])
+        sell = np.array([0.10, 0.15, 0.15, 0.15, 0.15])
+        data = pd.DataFrame({reused.var_load_cost: buy, reused.var_prod_price: sell}, index=index)
+        args = (data, zeros, zeros, buy, sell)
+        enabled = reused.perform_optimization(*args, soc_init=0.5, soc_final=0.5)
+        self.assertGreater(enabled["energy_tax_refund_eur"].sum(), 0)
+
+        del reused.optim_conf["energy_tax_correction"]
+        disabled = reused.perform_optimization(*args, soc_init=0.5, soc_final=0.5)
+        expected = fresh.perform_optimization(*args, soc_init=0.5, soc_final=0.5)
+        pd.testing.assert_frame_equal(disabled, expected)
+        self.assertAlmostEqual(reused.solved_value, fresh.solved_value)
 
     def prepare_forecast_data(self, df=None):
         """Prepare input data with load cost and production price forecasts.
@@ -695,6 +740,30 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
             self.opt_res_dayahead.index.dtype, pd.core.dtypes.dtypes.DatetimeTZDtype
         )
         self.assertIn("cost_fun_selfcons", self.opt_res_dayahead.columns)
+
+    def test_costfun_selfconsumption_reports_the_net_energy_cost(self):
+        """``cost_fun_selfcons`` is the net energy cost of the grid flows, without the
+        big-M factor.
+
+        It used to be computed from the ``SC`` variable, which the big-M objective does
+        not contain, so the solver could leave it at any feasible value. The objective
+        prices the grid flows also with ``set_total_pv_sell``, and so does the column."""
+        self.optim_conf.update({"set_use_battery": False, "number_of_deferrable_loads": 0})
+        pv = np.array([3000.0, 3000.0, 0.0, 0.0])
+        load = np.full(4, 1000.0)
+        load_cost = np.full(4, 0.2)
+        prod_price = np.full(4, 0.05)
+        # 30 min steps: 2 kW exported at 0.05/kWh, then 1 kW imported at 0.2/kWh.
+        expected = [0.05, 0.05, -0.1, -0.1]
+        for total_pv_sell in (False, True):
+            with self.subTest(set_total_pv_sell=total_pv_sell):
+                self.optim_conf["set_total_pv_sell"] = total_pv_sell
+                self.opt = self.create_optimization(costfun="self-consumption")
+                res = self.opt.perform_optimization(
+                    self.df_input_data_dayahead.iloc[:4].copy(), pv, load, load_cost, prod_price
+                )
+                self.assertEqual(self.opt.optim_status, "Optimal")
+                np.testing.assert_allclose(res["cost_fun_selfcons"], expected, atol=1e-6)
 
     # Check formatting of output from dayahead optimization in cost
     def test_perform_dayahead_forecast_optim_costfun_cost(self):
@@ -5559,6 +5628,96 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         on = np.round(self.opt.vars["p_def_bin2"][0].value)
         self.assertTrue(np.all(starts <= on), f"starts {starts} while on/off is {on}")
         self.assertEqual(int(starts.sum()), 1)
+
+    def _sequence_startup_charge(self, sequence, prices, *, min_power=0, state=None, completed=0):
+        """Solve one sequence load without and with a startup penalty of 0.5.
+
+        Returns the power with the penalty, and how much the penalty lowers the
+        objective. Both runs must be solved to status "Optimal"."""
+        n = len(prices)
+        zeros = np.zeros(n)
+        self.optim_conf.update(
+            {
+                "set_use_battery": False,
+                "number_of_deferrable_loads": 1,
+                "nominal_power_of_deferrable_loads": [sequence],
+                "minimum_power_of_deferrable_loads": [min_power],
+                "def_current_state": [bool(state)],
+                "def_current_operating_timesteps": [completed],
+            }
+        )
+        objectives = []
+        for penalty in (0.0, 0.5):
+            self.optim_conf["set_deferrable_startup_penalty"] = [penalty]
+            opt = self.create_optimization()
+            res = opt.perform_optimization(
+                self.df_input_data_dayahead.iloc[:n].copy(),
+                zeros,
+                zeros,
+                np.array(prices),
+                zeros,
+                min_power_of_deferrable_loads=[min_power],
+            )
+            self.assertEqual(opt.optim_status, "Optimal")
+            objectives.append(opt.prob.value)
+        return res["P_deferrable0"].to_numpy(), objectives[0] - objectives[1]
+
+    def test_startup_penalty_moves_sequence_load(self):
+        """The penalty is charged on the peak power, at the price where the sequence
+        begins. Before, the list-valued nominal power raised a TypeError."""
+        power, charge = self._sequence_startup_charge(
+            [500, 1500, 500], [0.5, 0.1, 0.1, 0.6, 0.6, 0.6]
+        )
+        # Energy alone costs 0.225 from step 0 and 0.25 from step 1. The penalty adds
+        # 0.5 * 1.5 kW * 0.5 h * price: 0.1875 at step 0 but 0.0375 at step 1.
+        np.testing.assert_allclose(power, [0, 500, 1500, 500, 0, 0], atol=1e-3)
+        self.assertAlmostEqual(charge, 0.25 + 0.0375 - 0.225, places=5)
+
+    def test_startup_penalty_on_sequence_load_uses_price_at_its_start(self):
+        """The on/off state may be on at 0 W before the sequence begins. That must not
+        book the start at a cheaper earlier step."""
+        self.optim_conf["start_timesteps_of_each_deferrable_load"] = [3]
+        self.optim_conf["end_timesteps_of_each_deferrable_load"] = [6]
+        power, charge = self._sequence_startup_charge(
+            [500, 1500, 500], [0.01, 0.5, 0.5, 0.5, 0.5, 0.5]
+        )
+        np.testing.assert_allclose(power, [0, 0, 0, 500, 1500, 500], atol=1e-3)
+        self.assertAlmostEqual(charge, 0.5 * 1.5 * 0.5 * 0.5, places=5)
+
+    def test_startup_penalty_on_sequence_load_with_zero_power_steps(self):
+        """Steps at 0 W are off when the load has a minimum power. The model must stay
+        feasible, and the sequence still counts as one start."""
+        one_start = 0.5 * 0.5 * 0.5 * 0.2
+        for sequence, n, expected in (
+            ([0, 500], 2, [0, 500]),
+            ([500, 0, 500], 3, [500, 0, 500]),
+        ):
+            with self.subTest(sequence=sequence):
+                power, charge = self._sequence_startup_charge(sequence, [0.2] * n, min_power=100)
+                np.testing.assert_allclose(power, expected, atol=1e-3)
+                self.assertAlmostEqual(charge, one_start, places=5)
+        with self.subTest("free placement"):
+            power, charge = self._sequence_startup_charge([0, 500], [0.2] * 4, min_power=100)
+            self.assertAlmostEqual(power.sum(), 500.0, places=3)
+            self.assertAlmostEqual(charge, one_start, places=5)
+
+    def test_startup_penalty_on_sequence_load_without_a_start(self):
+        """A sequence that is running or already complete has no start to charge."""
+        with self.subTest("running"):
+            power, charge = self._sequence_startup_charge(
+                [0, 500], [0.2] * 2, min_power=100, state=True
+            )
+            np.testing.assert_allclose(power, [0, 500], atol=1e-3)
+            self.assertAlmostEqual(charge, 0.0, places=6)
+        with self.subTest("complete"):
+            power, charge = self._sequence_startup_charge([500, 1500, 500], [0.2] * 6, completed=3)
+            np.testing.assert_allclose(power, np.zeros(6), atol=1e-3)
+            self.assertAlmostEqual(charge, 0.0, places=6)
+
+    def test_startup_penalty_on_sequence_load_at_negative_prices(self):
+        """A negative price counts as zero, so a start is never rewarded."""
+        _, charge = self._sequence_startup_charge([500, 1500, 500], [-0.2] * 6)
+        self.assertAlmostEqual(charge, 0.0, places=6)
 
     def test_running_single_const_pinned_from_start(self):
         """A running single-constant load is pinned ON from t=0 regardless of cost."""
@@ -11562,6 +11721,45 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         # The battery still charges: the cap is shared, not a ban.
         self.assertGreater(charge.max(), 1000)
 
+    def test_deferrable_load_group_counts_the_active_loss_of_a_battery(self):
+        """battery_active_power_loss is drawn on the group's supply too: it adds to a
+        charge, and a netted discharge leaves less room by the loss."""
+        loss = 140.0
+        for discharge_weight in (0.0, -1.0):
+            with self.subTest(discharge=discharge_weight):
+                group = {
+                    "names": ["deferrable0", "deferrable1", "battery0"],
+                    "max_power": 5000,
+                    "weights": {"battery0": {"charge": 1.0, "discharge": discharge_weight}},
+                }
+                self._setup_shared_supply([group])
+                self.plant_conf["battery_active_power_loss"] = loss
+                opt = self.create_optimization()
+                res = self._solve_shared_supply(opt)
+                self.assertEqual(opt.optim_status, "Optimal")
+                loads = res["P_deferrable0"] + res["P_deferrable1"]
+                charge = (-res["P_batt"]).clip(lower=0)
+                discharge = res["P_batt"].clip(lower=0)
+                draw = loads + charge + loss * (charge > 1.0)
+                if discharge_weight:
+                    draw += loss * (discharge > 1.0) - discharge
+                self.assertLessEqual(draw.max(), 5000 + 1e-3)
+                # The budget binds while the battery charges, so the loss matters.
+                self.assertGreater(draw[charge > 1.0].max(), 5000 - 1.0)
+
+    def test_deferrable_load_group_without_limit_leaves_room_for_the_active_loss(self):
+        """An infinite budget is replaced by a finite one that has to fit the loss too."""
+        self._setup_shared_supply(
+            [{"names": ["deferrable0", "battery0"], "max_power": [float("inf")] * 48}]
+        )
+        self.optim_conf["nominal_power_of_deferrable_loads"] = [10.0, 2400.0]
+        self.plant_conf["battery_charge_power_max"] = 100
+        self.plant_conf["battery_active_power_loss"] = 140
+        opt = self.create_optimization()
+        res = self._solve_shared_supply(opt, soc_init=0.3, soc_final=0.4)
+        self.assertEqual(opt.optim_status, "Optimal")
+        self.assertAlmostEqual(res["P_batt"].min(), -100, delta=1.0)
+
     def test_deferrable_load_group_battery_discharge_netting_is_opt_in(self):
         """By default discharge does not make room in the budget; discharge -1 nets it.
 
@@ -17042,6 +17240,101 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
             for i in range(48)
         ]
 
+    def test_zone_internal_gains_follow_the_load_forecast(self):
+        """internal_gains_factor on a zone turns that share of the load forecast
+        into heat inside. With a resistive source (efficiency 1) and a zone held
+        at its minimum, the plan makes that much less heat, and the minimum still
+        holds. The gain follows the forecast: on the same Optimization object, a
+        new load forecast gives the plan of a fresh one, not a cached gain."""
+        factor = 0.7
+        zone = self._zone("house", 19.0, [0], mass=10.0, ua=0.25, lo=19.0, hi=23.0)
+        opt0, res0 = self._solve_tanks([dict(zone)], outdoor=10.0, price=0.25)
+        gains_zone = {**zone, "internal_gains_factor": factor}
+        opt1, res1 = self._solve_tanks([gains_zone], outdoor=10.0, price=0.25)
+        self.assertEqual(opt0.optim_status, "Optimal")
+        self.assertEqual(opt1.optim_status, "Optimal")
+
+        def heat(res):
+            return res["P_deferrable0"].iloc[:-1].sum() * opt1.time_step / 1000
+
+        load = self.p_load_forecast.to_numpy(dtype=float).ravel()
+        # The last step ends past the horizon, so it is left out on both sides.
+        gains = factor * load[:-1].sum() * opt1.time_step / 1000
+        self.assertGreater(gains, 1.0)
+        self.assertAlmostEqual(heat(res0) - heat(res1), gains, delta=0.05 * gains)
+        temp = res1["predicted_temp_heater0"].to_numpy(dtype=float)
+        self.assertGreaterEqual(temp.min(), 19.0 - 0.01)
+
+        def solve(opt, load_w):
+            return opt.perform_optimization(
+                self.df_input_data_dayahead,
+                self.p_pv_forecast.values.ravel(),
+                load_w,
+                np.full(48, 0.25),
+                self.df_input_data_dayahead[opt.var_prod_price].values,
+            )
+
+        reused = solve(opt1, load * 0.5)
+        fresh = solve(self.create_optimization(), load * 0.5)
+        self.assertAlmostEqual(heat(reused), heat(fresh), places=2)
+        self.assertGreater(heat(reused), heat(res1) + 0.25 * gains)
+
+    def test_zone_internal_gains_factor_is_checked_on_manual_tanks(self):
+        """A shared_thermal_tanks list sent at runtime skips the heat_topology
+        checks, so a factor outside 0 to 1 is refused when the tank is built.
+        Leaving it out, null, 0 and 1 stay accepted."""
+        zone = self._zone("house", 20.0, [0], mass=10.0, ua=0.25, lo=19.0, hi=23.0)
+        for bad in (1.5, -0.1, True, "abc", [0.5], float("nan"), float("inf")):
+            with (
+                self.subTest(bad=bad),
+                self.assertRaisesRegex(ValueError, "internal_gains_factor must be a number"),
+            ):
+                self._solve_tanks([{**zone, "internal_gains_factor": bad}], outdoor=10.0)
+        for good in ({}, *({"internal_gains_factor": v} for v in (None, 0, 1))):
+            with self.subTest(good=good):
+                opt, _ = self._solve_tanks([{**zone, **good}], outdoor=10.0)
+                self.assertEqual(opt.optim_status, "Optimal")
+
+    def test_internal_gains_count_once_with_a_building_demand(self):
+        """A manual tank can carry both loss_coefficient and the building demand
+        fields. That demand already takes the internal gains off, so the zone
+        balance must not take them off a second time."""
+        tank = self._zone("house", 20.0, [0], mass=10.0, ua=0.05, lo=19.0, hi=23.0)
+        tank.update(u_value=0.3, envelope_area=300.0, ventilation_rate=0.4, heated_volume=350.0)
+        opt0, res0 = self._solve_tanks([dict(tank)], outdoor=0.0, price=0.25, nominal=9000)
+        opt1, res1 = self._solve_tanks(
+            [{**tank, "internal_gains_factor": 0.7}], outdoor=0.0, price=0.25, nominal=9000
+        )
+        self.assertEqual(opt0.optim_status, "Optimal")
+        self.assertEqual(opt1.optim_status, "Optimal")
+        saved = (res0["P_deferrable0"] - res1["P_deferrable0"]).iloc[:-1].sum()
+        gains = 0.7 * self.p_load_forecast.to_numpy(dtype=float).ravel()[:-1].sum()
+        self.assertAlmostEqual(saved / gains, 1.0, delta=0.05)
+
+    def test_negative_profile_on_a_zone_is_a_free_heat_gain(self):
+        """Internal gains on a zone (people, appliances, a wood stove) can be
+        sent as a profile consumer with negative values: the profile is added
+        to the zone's balance as is, so a negative step is heat the source does
+        not have to make. With a pure resistive source (efficiency 1) almost
+        all the gains are saved (not exactly all: the last step ends past the
+        horizon and the zone temperature path shifts a little), the zone is
+        held at the same minimum, and the loss stays state-dependent."""
+        gains = [-0.25] * 48  # kWh per 30 min step, 0.5 kW all day
+        base = self._zone("house", 20.0, [0], mass=10.0, ua=0.25, lo=19.0, hi=23.0)
+        opt0, res0 = self._solve_tanks([base], outdoor=10.0, price=0.25)
+        opt1, res1 = self._solve_tanks(
+            [{**base, "draw_off_demand": gains}], outdoor=10.0, price=0.25
+        )
+        self.assertEqual(opt0.optim_status, "Optimal")
+        self.assertEqual(opt1.optim_status, "Optimal")
+        heat0 = res0["P_deferrable0"].sum() * 0.5 / 1000
+        heat1 = res1["P_deferrable0"].sum() * 0.5 / 1000
+        saved = heat0 - heat1
+        self.assertGreater(saved, 0.9 * -sum(gains))
+        self.assertLessEqual(saved, -sum(gains) + 0.01)
+        temp1 = res1["predicted_temp_heater0"].to_numpy(dtype=float)
+        self.assertGreaterEqual(temp1.min(), 19.0 - 0.01)
+
     def test_free_gains_past_the_maximum_are_priced_instead_of_failing(self):
         """Sun through the windows can push a zone past its maximum with the heater
         off. No plan can then keep the maximum, so it is priced for that run
@@ -17063,6 +17356,170 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         # Once the sun is gone the zone is back inside its band and held there.
         self.assertGreaterEqual(temp[1:].min(), 19.5 - 0.01)
         self.assertLessEqual(temp[-1], 21.5 + 0.01)
+
+    def _slab_and_air(self, passive, slab_start=24.0, air_start=20.0, outdoor=5.0):
+        """A heated slab (load 0) giving heat to the room air through a
+        transfer; the air loses to outdoor. A 2R2C floor-heating model."""
+        slab = self._zone("slab", slab_start, [0], mass=8.0, ua=0.0, lo=15.0, hi=29.0)
+        air = self._zone("air", air_start, [], mass=1.5, ua=0.25, lo=19.5, hi=26.0)
+        transfer = {"from": "slab", "to": "air", "transfer_coefficient": 1.0}
+        if passive:
+            transfer["passive"] = True
+        else:
+            transfer["max_transfer_power"] = 1e6
+        return self._solve_tanks(
+            [slab, air], transfers=[transfer], outdoor=outdoor, price=0.25, nominal=6000
+        )
+
+    def test_passive_transfer_follows_the_temperature_difference(self):
+        """A passive transfer always carries k * (T_from - T_to) (end of step):
+        the optimizer cannot hold heat back in the slab, as it can with a pumped
+        transfer, where anything from 0 up to k * (T_from - T_to) is allowed."""
+        opt, res = self._slab_and_air(passive=True)
+        self.assertEqual(opt.optim_status, "Optimal")
+        q = res["P_transfer_slab_air"].to_numpy(dtype=float)  # W
+        t_slab = res["predicted_temp_heater0"].to_numpy(dtype=float)
+        t_air = res["predicted_temp_heater2"].to_numpy(dtype=float)
+        # Temperatures are rounded to 0.01 degrees in the results: 1 kW/K * 0.01 K.
+        np.testing.assert_allclose(q[:-1], 1000.0 * (t_slab[1:] - t_air[1:]), atol=12.0)
+
+    def test_passive_transfer_runs_backwards_when_the_receiver_is_warmer(self):
+        """Air warmer than the slab on a mild day: a passive transfer carries
+        heat back into the slab (negative), where a pumped transfer would only
+        stop."""
+        opt, res = self._slab_and_air(passive=True, slab_start=22.0, air_start=25.5, outdoor=20.0)
+        self.assertEqual(opt.optim_status, "Optimal")
+        q = res["P_transfer_slab_air"].to_numpy(dtype=float)
+        self.assertLess(q[0], -100.0)
+        opt, res = self._slab_and_air(passive=False, slab_start=22.0, air_start=25.5, outdoor=20.0)
+        self.assertGreaterEqual(res["P_transfer_slab_air"].to_numpy(dtype=float)[0], -1e-6)
+
+    def test_passive_transfer_from_a_cold_slab_prices_the_air_minimum(self):
+        """The air starts inside its band but the slab is too cold to keep it
+        there, and nothing can hold the heat back: the minimum is priced, the
+        source runs flat out, and the air recovers instead of the run being
+        infeasible."""
+        opt, res = self._slab_and_air(passive=True, slab_start=18.5)
+        self.assertEqual(opt.optim_status, "Optimal")
+        t_air = res["predicted_temp_heater2"].to_numpy(dtype=float)
+        self.assertLess(t_air.min(), 19.5 - 0.5)
+        np.testing.assert_allclose(res["P_deferrable0"].to_numpy(dtype=float)[:6], 6000.0, atol=1.0)
+        self.assertGreaterEqual(t_air[-1], 19.5 - 0.01)
+
+    def test_passive_transfer_from_a_hot_slab_prices_the_air_maximum(self):
+        """A slab that is already too hot carries the air past its maximum with
+        the source off: the maximum is priced and nothing is heated meanwhile."""
+        opt, res = self._slab_and_air(passive=True, slab_start=28.9, air_start=25.5, outdoor=20.0)
+        self.assertEqual(opt.optim_status, "Optimal")
+        t_air = res["predicted_temp_heater2"].to_numpy(dtype=float)
+        self.assertGreater(t_air.max(), 26.0 + 0.5)
+        # A step that ends above the maximum had no heating.
+        ends_above = np.where(t_air[1:] > 26.0 + 0.01)[0]
+        self.assertLess(res["P_deferrable0"].to_numpy(dtype=float)[ends_above].max(), 1.0)
+
+    def test_passive_receiver_bounds_hold_under_self_consumption(self):
+        """Self-consumption prices grid import SELF_CONSUMPTION_BIGM times the
+        tariff. The priced bounds scale alike: a minimum the plan can hold is not
+        given up to import less."""
+        self.costfun = "self-consumption"
+        slab = self._zone("slab", 24.0, [0], mass=8.0, ua=0.0, lo=15.0, hi=29.0)
+        air = self._zone("air", 20.0, [], mass=8.0, ua=0.25, lo=19.5, hi=26.0)
+        flow = {"from": "slab", "to": "air", "transfer_coefficient": 1.0, "passive": True}
+        opt, res = self._solve_tanks(
+            [slab, air], transfers=[flow], outdoor=5.0, price=0.25, nominal=6000
+        )
+        self.assertEqual(opt.optim_status, "Optimal")
+        self.assertGreaterEqual(res["predicted_temp_heater2"].min(), 19.5 - 0.01)
+
+    def test_passive_receiver_keeps_its_configured_band_in_the_dp(self):
+        """Pricing the receiver's bounds must not widen the temperature range the DP
+        COP refinement works in: it would then value the COP on a temperature the
+        plan never goes to."""
+        self.optim_conf["cop_solver"] = "auto"
+        slab = self._zone("slab", 24.0, [], mass=8.0, ua=0.0, lo=15.0, hi=29.0)
+        air = self._zone("air", 20.5, [0], mass=1.5, ua=0.25, lo=19.5, hi=26.0)
+        flow = {"from": "slab", "to": "air", "transfer_coefficient": 1.0, "passive": True}
+        curve = {"slope": 0.7, "offset": 30, "min_supply": 25, "max_supply": 40}
+        source = {"efficiency": None, "heating_curve": curve, "carnot_efficiency": 0.45}
+        opt, _ = self._solve_tanks(
+            [slab, air], transfers=[flow], outdoor=5.0, price=0.25, source=source
+        )
+        self.assertEqual(opt.optim_status, "Optimal")
+        entry = next(e for e in opt._dp_tank_entries if e["tank_id"] == "air")
+        self.assertEqual((entry["min_temp"], entry["max_temp"]), (19.5, 26.0))
+
+    def test_relaxed_retry_keeps_the_passive_bound_check_of_the_cached_problem(self):
+        """The relaxed retry builds its own expressions for the priced bounds. The
+        next run solves the cached problem again, so it needs that problem's own."""
+        opt, _ = self._slab_and_air(passive=True)
+        cached, misses = opt.prob, opt._passive_bound_misses
+        self.assertTrue(misses)
+        with mock.patch.object(Optimization, "_needs_relaxed_retry", return_value=True):
+            opt.perform_optimization(
+                self.df_input_data_dayahead,
+                self.p_pv_forecast.values.ravel(),
+                self.p_load_forecast.values.ravel(),
+                np.full(48, 0.25),
+                self.df_input_data_dayahead[opt.var_prod_price].values,
+            )
+        self.assertIn("Relaxed", opt.optim_status)
+        self.assertIs(opt.prob, cached)
+        self.assertIs(opt._passive_bound_misses, misses)
+
+    def test_dp_refinement_does_not_starve_a_passively_fed_room(self):
+        """The DP caps the heating water near the temperature it planned. When that
+        cap would leave the room cold, the plan of the first solve is kept, as with
+        hard bounds."""
+        self.optim_conf["cop_solver"] = "auto"
+        water = self._zone("water", 24.0, [0], mass=0.3, lo=5.0, hi=45.0)
+        slab = self._zone("slab", 23.5, [], mass=8.0, lo=15.0, hi=29.0)
+        air = self._zone("air", 20.0, [], mass=1.5, ua=0.25, lo=19.5, hi=26.0)
+        flows = [
+            {"from": "water", "to": "slab", "transfer_coefficient": 1.0, "passive": True},
+            {"from": "slab", "to": "air", "transfer_coefficient": 1.0, "passive": True},
+        ]
+        curve = {"slope": 0.7, "offset": 30, "min_supply": 25, "max_supply": 40}
+        source = {"efficiency": None, "heating_curve": curve, "carnot_efficiency": 0.45}
+        opt, res = self._solve_tanks(
+            [water, slab, air],
+            transfers=flows,
+            outdoor=-2.0,
+            price=0.25,
+            nominal=6000,
+            source=source,
+        )
+        self.assertEqual(opt.optim_status, "Optimal")
+        self.assertGreaterEqual(res["predicted_temp_heater3"].min(), 19.5 - 0.05)
+
+    def test_passive_chain_lends_slab_heat_to_a_pumped_flow(self):
+        """Heating water, slab and room linked by passive flows, and a garage on a
+        pumped flow from the water. While the source is off, the slab gives heat
+        back to the water, which keeps the garage at its minimum. The cold start
+        lets the room drop below its minimum; the slab stays inside its band."""
+        water = self._zone("water", 20.0, [0], mass=0.3, ua=0.0, lo=5.0, hi=45.0)
+        slab = self._zone("slab", 19.0, [], mass=10.0, ua=0.0, lo=15.0, hi=22.0)
+        air = self._zone("air", 20.0, [], mass=4.0, ua=0.2, lo=19.5, hi=23.0)
+        garage = self._zone("garage", 14.0, [], mass=1.5, ua=0.08, lo=14.0, hi=18.0)
+        flows = [
+            {"from": "water", "to": "slab", "transfer_coefficient": 1.0, "passive": True},
+            {"from": "slab", "to": "air", "transfer_coefficient": 1.0, "passive": True},
+            {
+                "from": "water",
+                "to": "garage",
+                "transfer_coefficient": 0.3,
+                "max_transfer_power": 3000,
+            },
+        ]
+        opt, res = self._solve_tanks(
+            [water, slab, air, garage], transfers=flows, outdoor=10.0, price=0.25, nominal=10000
+        )
+        self.assertEqual(opt.optim_status, "Optimal")
+        self.assertLessEqual(res["predicted_temp_heater2"].max(), 22.0 + 0.01)
+        self.assertLess(res["predicted_temp_heater3"].min(), 19.5 - 0.1)
+        # Without a source the garage lives on slab heat that flows back.
+        off = res["P_deferrable0"].to_numpy(dtype=float) < 1.0
+        back = res["P_transfer_water_slab"].to_numpy(dtype=float) < -100.0
+        self.assertTrue((off & back).any())
 
     def test_heat_already_in_flight_past_the_maximum_is_priced(self):
         """Heat committed by earlier runs (prior_heat) still arrives in the lag's
@@ -17707,7 +18164,7 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         # max_deficit 10 C, rate 0.5 C/step -> window 20; floor 45 holds afterward.
         self.assertGreaterEqual(temp.iloc[20:].min(), 45.0 - 0.1)
 
-    def _dp_refine_scenario(self, cop_solver, max_supply=40):
+    def _dp_refine_scenario(self, cop_solver, max_supply=40, source_temperature=None):
         """A heat-pump buffer with an OPTIMISTIC static COP (low 30 C supply curve)
         and a high ceiling, on a cheap-then-dear spread. With the wrong static COP the
         optimiser thinks super-heating is nearly free and banks the buffer hot; the DP
@@ -17728,6 +18185,11 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
                     },
                     "carnot_efficiency": 0.45,
                     "max_supply_temperature": 62,
+                    **(
+                        {"source_temperature": source_temperature}
+                        if source_temperature is not None
+                        else {}
+                    ),
                 }
             },
         ]
@@ -17810,10 +18272,60 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         outdoor = np.asarray(entry["outdoor"], dtype=float)
         n = len(temps)
         cop_reached = utils.cop_from_tank_temperature(
-            temps[1:], hp["carnot"], outdoor[: n - 1], approach=hp["approach"], mode="heat"
+            temps[1:],
+            hp["carnot"],
+            outdoor[: n - 1],
+            approach=hp["approach"],
+            mode="heat",
         )
         worst = float(np.max(cop_used[: n - 1] - cop_reached))
         self.assertLessEqual(worst, opt.optim_conf.get("cop_solver_tolerance", 0.5))
+
+    def test_dp_refinement_uses_configured_source_temperature(self):
+        """The shared-tank static COP and DP refinement honor a fixed source temperature."""
+        from emhass import thermal_dp, utils
+
+        solve_dp = thermal_dp.solve_thermal_dp
+        dp_trajectories = []
+
+        def capture_dp_trajectory(*args, **kwargs):
+            result = solve_dp(*args, **kwargs)
+            dp_trajectories.append(result.tank_trajectory.copy())
+            return result
+
+        with mock.patch.object(thermal_dp, "solve_thermal_dp", side_effect=capture_dp_trajectory):
+            opt, _, _ = self._dp_refine_scenario("auto", source_temperature=8.0)
+        hp = opt._dp_tank_entries[0]["hp"]
+        outdoor = np.asarray(opt._dp_tank_entries[0]["outdoor"], dtype=float)
+        cop_static = np.asarray(hp["cop_static"], dtype=float)
+        expected = utils.resolve_thermal_battery_cop(
+            {
+                "heating_curve": {
+                    "slope": 0.7,
+                    "offset": 30,
+                    "min_supply": 25,
+                    "max_supply": 40,
+                },
+                "carnot_efficiency": 0.45,
+                "source_temperature": 8.0,
+            },
+            outdoor,
+            length=len(cop_static),
+        )
+        np.testing.assert_allclose(cop_static, expected)
+        self.assertEqual(len(dp_trajectories), 1)
+        dp_targets = dp_trajectories[0][1:]
+        cop_refined = utils.cop_from_tank_temperature(
+            dp_targets,
+            hp["carnot"],
+            outdoor[: len(dp_targets)],
+            approach=hp["approach"],
+            mode="heat",
+            source_temperature=8.0,
+        )
+        np.testing.assert_allclose(
+            np.asarray(hp["cop_param"].value)[: len(cop_refined)], cop_refined
+        )
 
     def test_dp_refinement_keeps_the_comfort_target(self):
         """The re-solve is bounded to the DP's trajectory, so the DP must see the
@@ -17867,6 +18379,84 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(opt.optim_status, "Optimal")
         self.assertGreater(res["P_deferrable0"].sum(), 0.0)
         self.assertGreaterEqual(res["predicted_temp_heater0"].iloc[-1], 39.0)
+
+    def _fixed_supply_house(self, supply):
+        """A heat_topology heat pump with a fixed supply (a number or a per-step
+        profile) heating a house zone at 0 C outside, peak/off-peak tariff.
+        Returns (optimization, result, off-peak mask)."""
+        from emhass import utils
+
+        topo = {
+            "sources": [
+                {
+                    "id": "hp",
+                    "type": "heatpump",
+                    "nominal_power": 2500,
+                    "treat_as_semi_cont": False,
+                    "carnot_efficiency": 0.45,
+                    "supply_temperature": supply,
+                }
+            ],
+            "storage": [
+                {
+                    "id": "house",
+                    "thermal_mass": 8.0,
+                    "loss_coefficient": 0.18,
+                    "start_temperature": 20.0,
+                    "min_temperature": [19.0] * 48,
+                    "max_temperature": [22.0] * 48,
+                    "desired_temperature": 20.0,
+                    "penalty_factor": 5,
+                }
+            ],
+            "flows": [{"from": "hp", "to": "house"}],
+        }
+        for key, val in utils.compile_heat_topology(topo).items():
+            self.optim_conf[key] = val
+        self.df_input_data_dayahead = self.prepare_forecast_data()
+        self.df_input_data_dayahead["outdoor_temperature_forecast"] = [0.0] * 48
+        hours = np.arange(48) / 2.0
+        off_peak = (hours >= 22) | (hours < 6)
+        opt = self.create_optimization()
+        res = opt.perform_optimization(
+            self.df_input_data_dayahead,
+            self.p_pv_forecast.values.ravel(),
+            self.p_load_forecast.values.ravel(),
+            np.where(off_peak, 0.22, 0.31),
+            np.full(48, 0.046),
+        )
+        return opt, res, off_peak
+
+    def test_topology_fixed_supply_profile_is_priced_per_step(self):
+        """#1503: a per-step supply_temperature on a heat_topology heat pump is priced
+        at each step's COP. The same value at every step plans like the number, and a
+        hotter flow during the off-peak hours makes those hours dearer in heat, so
+        more electricity is bought there for the same comfort."""
+        opt, res_scalar, off_peak = self._fixed_supply_house(30.0)
+        self.assertEqual(opt.optim_status, "Optimal")
+        _, res_flat, _ = self._fixed_supply_house([30.0] * 48)
+        np.testing.assert_allclose(
+            res_flat["P_deferrable0"].to_numpy(dtype=float),
+            res_scalar["P_deferrable0"].to_numpy(dtype=float),
+            atol=1e-3,
+        )
+        profile = np.where(off_peak, 36.0, 30.0)
+        opt, res_profile, _ = self._fixed_supply_house(list(profile))
+        self.assertEqual(opt.optim_status, "Optimal")
+        elec_scalar = res_scalar["P_deferrable0"].to_numpy(dtype=float)[off_peak].sum()
+        elec_profile = res_profile["P_deferrable0"].to_numpy(dtype=float)[off_peak].sum()
+        self.assertGreater(elec_profile, elec_scalar * 1.05)
+        # Each step's own COP (Carnot, 0 C outside) drives that step's temperature change.
+        cops = 0.45 * (profile + 273.15) / profile
+        power_kw = res_profile["P_deferrable0"].to_numpy(dtype=float) / 1000
+        temps = res_profile["predicted_temp_heater0"].to_numpy(dtype=float)
+        expected_change = 0.5 * (cops * power_kw - 0.18 * temps)[:-1] / 8.0
+        # Published temperatures are rounded to 0.01 C.
+        np.testing.assert_allclose(np.diff(temps), expected_change, atol=0.0101)
+
+    def test_topology_fixed_supply_profile_shorter_than_horizon_is_refused(self):
+        with self.assertRaises(ValueError):
+            self._fixed_supply_house([30.0] * 10)
 
     def _buffer_feeds_house(self, cop_solver, load_w=500.0):
         """A heating-curve heat pump charges a small buffer that feeds a house
@@ -18629,6 +19219,71 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         # The hot-water tank draws 0.5 kWh per 30-min step, i.e. about 1 kW that
         # the buffer supplies through the transfer.
         self.assertGreater(float(np.mean(seen[0])), 0.5)
+
+    def test_dp_receiver_need_counts_its_internal_gains(self):
+        """The DP replaces the flow to a zone by the zone's own need, which must
+        take the zone's internal gains off, down to zero but not below."""
+        from emhass import thermal_dp
+
+        self._setup_single_hp(nominal=6000)
+        self.optim_conf["def_load_config"] = [
+            {
+                "thermal_source": {
+                    "heating_curve": {
+                        "slope": 0.7,
+                        "offset": 30,
+                        "min_supply": 25,
+                        "max_supply": 55,
+                    },
+                    "carnot_efficiency": 0.45,
+                }
+            },
+        ]
+        self.optim_conf["tank_transfers"] = [
+            {
+                "from": "buffer",
+                "to": "house",
+                "transfer_coefficient": 0.5,
+                "max_transfer_power": 8000,
+            }
+        ]
+        self.optim_conf["cop_solver"] = "dp"
+        buffer = self._zone("buffer", 40.0, [0], mass=1.0, ua=0.0, lo=25.0, hi=55.0)
+        house = self._zone("house", 20.0, [], mass=10.0, ua=0.2, lo=18.0, hi=26.0)
+        house["desired_temperatures"] = [20.0] * 48
+        load = np.where(np.arange(48) < 24, 500.0, 8000.0)
+        original = thermal_dp.solve_thermal_dp
+
+        def dp_demand(factor):
+            self.df_input_data_dayahead = self.prepare_forecast_data()
+            self.df_input_data_dayahead["outdoor_temperature_forecast"] = [0.0] * 48
+            self.optim_conf["shared_thermal_tanks"] = [
+                dict(buffer),
+                {**house, "internal_gains_factor": factor},
+            ]
+            seen = []
+
+            def capture(price, outdoor, params, **kwargs):
+                seen.append(np.asarray(params.demand_kw, dtype=float))
+                return original(price, outdoor, params, **kwargs)
+
+            opt = self.create_optimization()
+            with mock.patch.object(thermal_dp, "solve_thermal_dp", capture):
+                opt.perform_optimization(
+                    self.df_input_data_dayahead,
+                    self.p_pv_forecast.values.ravel(),
+                    load,
+                    np.full(48, 0.25),
+                    np.full(48, 0.05),
+                )
+            self.assertTrue(seen, "the DP refinement must run")
+            return seen[0][:-1]  # the last step has no transfer
+
+        # The loss is 0.2 kW/K x 20 K = 4 kW. The gains are 0.35 kW, then 5.6 kW.
+        np.testing.assert_allclose(dp_demand(0.0), 4.0, atol=1e-3)
+        np.testing.assert_allclose(
+            dp_demand(0.7), np.where(np.arange(47) < 24, 3.65, 0.0), atol=1e-3
+        )
 
     def test_dp_end_temperature_follows_the_refined_cop(self):
         """The end-of-horizon temperature that gates the last step prices the heat
@@ -19958,6 +20613,78 @@ class TestOptimization(unittest.IsolatedAsyncioTestCase):
         power = result["P_deferrable0"].to_numpy(dtype=float)
         expected = 0.05 * (abs(power[0] - 1000.0) + np.abs(np.diff(power)).sum()) / 1000.0
         self.assertAlmostEqual(result["deferrable_power_change_cost"].sum(), expected, places=6)
+
+    def test_deferrable_power_change_penalty_smooths_thermal_config(self):
+        """Smooth room heating while respecting comfort, dwell times and price signals (#1497)."""
+        # Heat loss favours heating late even at a flat price. The higher floor at
+        # step 5 can also be met by running more steadily over the first five steps.
+        room = {
+            "sense": "heat",
+            "start_temperature": 20.0,
+            "heating_rate": 2.0,
+            "cooling_constant": 0.1,
+            "min_temperatures": [19.0] * 5 + [21.0, 19.0, 19.0],
+            "max_temperatures": [23.0] * 8,
+        }
+        overrides = {
+            "def_load_config": [{"thermal_config": room}],
+            "operating_hours_of_each_deferrable_load": [0.0],
+            "minimum_power_of_deferrable_loads": [600.0],
+            "def_minimum_on_time": [2],
+            "def_minimum_off_time": [2],
+            "def_current_off_timesteps": [2],
+            "lp_solver_mip_rel_gap": 0.0,
+        }
+        flat = [0.2] * 8
+        weight = 0.05
+
+        def solve(weights, prices):
+            opt, result = self._run_power_change_scenario(
+                weights, prices, n=len(prices), load_overrides=overrides
+            )
+            self.assertEqual(opt.optim_status, "Optimal")
+            temp = result["predicted_temp_heater0"].to_numpy(dtype=float)
+            self.assertTrue(np.all(temp >= room["min_temperatures"]))
+            self.assertTrue(np.all(temp <= room["max_temperatures"]))
+            power = result["P_deferrable0"].to_numpy(dtype=float)
+            running = power > 1e-3
+            self.assertGreaterEqual(self._min_run_length(running), 2)
+            self.assertGreaterEqual(self._min_run_length(~running), 2)
+            self.assertGreaterEqual(power[running].min(), 600.0 - 1e-3)
+            variation = np.abs(np.diff(power)).sum() / 1000.0
+            if weights and weights[0] > 0:
+                self.assertAlmostEqual(
+                    result["deferrable_power_change_cost0"].sum(), weights[0] * variation, places=6
+                )
+            else:
+                self.assertNotIn("deferrable_power_change_cost", result.columns)
+            return power, variation
+
+        absent, _ = solve(None, flat)
+        baseline, baseline_variation = solve([0.0], flat)
+        np.testing.assert_allclose(absent, baseline, atol=1e-6)
+        smooth, smooth_variation = solve([weight], flat)
+        self.assertLess(smooth_variation, baseline_variation - 1e-3)
+        cheap, _ = solve([weight], [0.05] * 3 + [1.0] * 5)
+        self.assertGreater(cheap[:3].sum(), smooth[:3].sum() + 1.0)
+
+    def test_deferrable_power_change_penalty_keeps_thermal_exclusions(self):
+        """Only standalone modulating electric rooms gain eligibility."""
+        with mock.patch.dict(
+            self.opt.optim_conf,
+            {
+                "number_of_deferrable_loads": 6,
+                "deferrable_power_change_cost": [0.1] * 6,
+                "nominal_power_of_deferrable_loads": [3000.0] * 6,
+                "treat_deferrable_load_as_semi_cont": [True] + [False] * 5,
+                "set_deferrable_load_single_constant": [False, True] + [False] * 4,
+                "is_electric_load": [True, True, False] + [True] * 3,
+                "def_load_config": [{"thermal_config": {}}] * 3
+                + [{"thermal_battery": {}}, {"thermal_source": {}}, {}],
+                "shared_thermal_tanks": [{"load_ids": [5]}],
+            },
+        ):
+            self.assertEqual(self.opt._normalize_def_power_change_weights(), (0.0,) * 6)
 
     def test_deferrable_power_change_penalty_excludes_unsupported_loads(self):
         """Semi-continuous loads retain their existing objective even with a weight configured."""

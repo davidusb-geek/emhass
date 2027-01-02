@@ -39,7 +39,7 @@ directly:
 
 | `thermal_battery` field | In `heat_topology` |
 | --- | --- |
-| `supply_temperature`, `heating_curve`, `carnot_efficiency` | a `heatpump` source |
+| `supply_temperature` (a number or a per-timestep list), `heating_curve`, `carnot_efficiency` | a `heatpump` source |
 | `efficiency` (constant-efficiency mode) | an `electric` or `constant_efficiency` source; a `gas`, `oil` or `district` source only together with a `cost_track` for its fuel price, because such a source is not on the electricity bill |
 | `volume`, `density`, `heat_capacity`, `thermal_loss` | a storage entry. The defaults differ: `thermal_battery` assumes concrete (`density` 2400, `heat_capacity` 0.88), a storage assumes water (1000 and 4.186), about twice the heat capacity per m³. For a floor slab, set both explicitly. |
 | `start_temperature`, `min_temperatures`, `max_temperatures`, `min_temperature_curve`, `desired_temperatures`, `overshoot_temperature`, `penalty_factor` | the same storage entry |
@@ -75,7 +75,8 @@ a COP at an assumed temperature; with `cop_solver: auto` it checks the plan
 against the true temperature-dependent COP afterwards and refines it only when
 the two disagree (default `static`: no refinement). This applies to heat pumps
 with a `heating_curve` (or `cooling_curve`) on a `heat_topology` storage; a
-`thermal_battery` and a fixed-supply heat pump keep their COP. `cop_solver` is a
+`thermal_battery` and a fixed-supply heat pump (a number or a per-timestep
+`supply_temperature`) keep their COP. `cop_solver` is a
 setting in the configuration, not a topology field. See
 [heat_topology](heat_topology.md) for when to turn it on and
 [the mathematical model](advanced_math_model.md) for how it works.

@@ -14,8 +14,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 
 from emhass import last_run, plan_store, utils
 from emhass.command_line import (

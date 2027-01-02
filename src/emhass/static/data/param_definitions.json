@@ -141,7 +141,7 @@
     },
     "sensor_battery_state_of_charge": {
       "friendly_name": "Sensor battery state of charge",
-      "Description": "The name of the measured battery state of charge sensor in percent from Home Assistant, used by battery self-identification. Only retrieved when set_use_battery_identification is true. For example: ‘sensor.battery_state_of_charge’. With number_of_batteries > 1, provide a list of exactly number_of_batteries entity ids, one per battery, index-matched to the battery config lists; a single sensor is never broadcast to more than one battery.",
+      "Description": "The name of the measured battery state of charge sensor in percent from Home Assistant, used by the scheduled MPC runs (scheduler_mpc_interval) and by battery self-identification. Its history is only retrieved when set_use_battery_identification is true. For example: ‘sensor.battery_state_of_charge’. With number_of_batteries > 1, provide a list of exactly number_of_batteries entity ids, one per battery, index-matched to the battery config lists; a single sensor is never broadcast to more than one battery.",
       "input": "array.string",
       "default_value": "sensor.battery_state_of_charge",
       "unit": "none"
@@ -300,6 +300,35 @@
       "default_value": false,
       "unit": "none"
     },
+    "scheduler_enabled": {
+      "friendly_name": "Enable the built-in scheduler",
+      "Description": "Let EMHASS start its own optimizations and publish each result, so no Home Assistant automation or rest_command is needed. Off by default. Turn on continual_publish as well to keep the published values up to date between runs.",
+      "input": "boolean",
+      "default_value": false,
+      "unit": "none"
+    },
+    "scheduler_dayahead_time": {
+      "friendly_name": "Day-ahead optimization time",
+      "Description": "The local time (HH:MM, in your configured time zone) at which the scheduler runs the day-ahead optimization once a day. Leave it empty for no scheduled day-ahead run. A run missed while EMHASS was not running is not made up for.",
+      "input": "time",
+      "default_value": "05:30",
+      "unit": "none",
+      "requires": {
+        "scheduler_enabled": true
+      }
+    },
+    "scheduler_mpc_interval": {
+      "friendly_name": "MPC optimization interval",
+      "Description": "The scheduler runs the MPC optimization every this many minutes, for example every 30 minutes at :00 and :30. 0 (the default) means no scheduled MPC run. The run covers the whole forecast window. With a battery, sensor_battery_state_of_charge must name its sensor, or the run is skipped.",
+      "input": "int",
+      "default_value": 0,
+      "minimum": 0,
+      "maximum": 1440,
+      "unit": "min",
+      "requires": {
+        "scheduler_enabled": true
+      }
+    },
     "publish_horizon_attributes": {
       "friendly_name": "Publish full-horizon Home Assistant attributes",
       "Description": "Defaults to true (existing behaviour): the published forecast and schedule entities that expose future values (PV/load forecasts, deferrable schedules, battery scheduled power/SOC, predicted temperatures, unit cost/price forecasts) carry the optimization horizon as a list/schedule state attribute (forecasts, deferrables_schedule, battery_scheduled_power, etc.). Set to false to keep those entities compact - current scalar state plus the metadata they already have (friendly_name, device_class, unit_of_measurement, state_class) only - so large horizons stay under Home Assistant's Recorder attribute size limit. Scalar-only entities are unaffected, and the optimization, its horizon and the /api/v1/plan endpoint are unchanged.",
@@ -368,11 +397,20 @@
     },
     "load_forecast_method": {
       "friendly_name": "Load forecast method",
-      "Description": "The load forecast method that will be used. The options are ‘csv’ to load a CSV file or ‘naive’ for a simple 1-day persistence model.",
+      "Description": "The load forecast method that will be used. The options are ‘csv’ to load a CSV file, ‘naive’ for a simple 1-day persistence model or ‘week_mean’ for the mean of the last 7 days at the same time of day.",
       "input": "select",
-      "select_options": ["typical", "naive", "mlforecaster", "csv"],
+      "select_options": ["typical", "naive", "week_mean", "mlforecaster", "csv"],
       "default_value": "typical",
       "unit": "none"
+    },
+    "mlforecaster_cutoff_hours": {
+      "friendly_name": "ML load forecast cutoff",
+      "Description": "Use the naive load forecast from this many elapsed hours after the first forecast step. Set to 0 to use ML for the entire horizon.",
+      "input": "int",
+      "default_value": 0,
+      "minimum": 0,
+      "maximum": 138240,
+      "unit": "h"
     },
     "mlforecaster_weather_features": {
       "friendly_name": "ML forecaster weather covariate columns",
@@ -549,11 +587,31 @@
   "Tariff": {
     "load_cost_forecast_method": {
       "friendly_name": "Load cost method",
-      "Description": "Define the method that will be used for load cost forecast. The options are ‘hp_hc_periods’ for peak and non-peak hours contracts, and ‘csv’ to load custom cost from CSV file.",
+      "Description": "Define the method that will be used for load cost forecast. The options are ‘hp_hc_periods’ for peak and non-peak hours contracts, ‘csv’ to load custom cost from CSV file, and ‘sensor’ to read dynamic prices from a Home Assistant sensor. Prices passed with a request (load_cost_forecast) always take priority.",
       "input": "select",
-      "select_options": ["hp_hc_periods", "csv"],
+      "select_options": ["hp_hc_periods", "csv", "sensor"],
       "default_value": "hp_hc_periods",
       "unit": "none"
+    },
+    "load_cost_forecast_sensor": {
+      "friendly_name": "Load cost price sensor",
+      "Description": "Entity id of the Home Assistant sensor that holds the dynamic consumption prices. The prices are read from attributes that are lists of objects with a start time and a price.",
+      "input": "string",
+      "default_value": "",
+      "unit": "none",
+      "requires": {
+        "load_cost_forecast_method": "sensor"
+      }
+    },
+    "load_cost_forecast_sensor_attributes": {
+      "friendly_name": "Load cost price attributes",
+      "Description": "Names of the sensor attributes that hold the prices of today and tomorrow. When the configured names hold no prices, EMHASS looks for any attribute with a list of prices. Where tomorrow's prices are not published yet, the last known price is held.",
+      "input": "array.string",
+      "default_value": "raw_today",
+      "unit": "none",
+      "requires": {
+        "load_cost_forecast_method": "sensor"
+      }
     },
     "load_peak_hour_periods": {
       "friendly_name": "List peak hour periods",
@@ -599,11 +657,31 @@
     },
     "production_price_forecast_method": {
       "friendly_name": "PV power production price forecast method",
-      "Description": "Define the method that will be used for PV power production price forecast. This is the price that is paid by the utility for energy injected into the grid. The options are ‘constant’ for a constant fixed value or ‘csv’ to load custom price forecasts from a CSV file.",
+      "Description": "Define the method that will be used for PV power production price forecast. This is the price that is paid by the utility for energy injected into the grid. The options are ‘constant’ for a constant fixed value ‘csv’ to load custom price forecasts from a CSV file, or ‘sensor’ to read dynamic prices from a Home Assistant sensor. Prices passed with a request (prod_price_forecast) always take priority.",
       "input": "select",
-      "select_options": ["constant", "csv"],
+      "select_options": ["constant", "csv", "sensor"],
       "default_value": "constant",
       "unit": "none"
+    },
+    "production_price_forecast_sensor": {
+      "friendly_name": "PV production price sensor",
+      "Description": "Entity id of the Home Assistant sensor that holds the dynamic injection prices. Same attribute format as the load cost sensor.",
+      "input": "string",
+      "default_value": "",
+      "unit": "none",
+      "requires": {
+        "production_price_forecast_method": "sensor"
+      }
+    },
+    "production_price_forecast_sensor_attributes": {
+      "friendly_name": "PV production price attributes",
+      "Description": "Names of the sensor attributes that hold the injection prices of today and tomorrow.",
+      "input": "array.string",
+      "default_value": "raw_today",
+      "unit": "none",
+      "requires": {
+        "production_price_forecast_method": "sensor"
+      }
     },
     "photovoltaic_production_sell_price": {
       "friendly_name": "Constant PV power production price",
@@ -764,6 +842,12 @@
       "maximum": 100,
       "unit": "count"
     },
+    "deferrable_load_names": {
+      "friendly_name": "Deferrable load name",
+      "Description": "Optional name for each deferrable load. A load named Boiler publishes sensor.p_boiler instead of sensor.p_deferrable<N> (also sensor.p_boiler_state, sensor.temp_predicted_boiler and sensor.heating_demand_boiler). Leave empty to keep the numbered sensors. Names are lowercased, and spaces and special characters become underscores. Two loads cannot give the same sensor name.",
+      "input": "array.string",
+      "default_value": ""
+    },
     "nominal_power_of_deferrable_loads": {
       "friendly_name": "Deferrable load nominal power",
       "Description": "The nominal (calculated max) power for each deferrable load in Watts.",
@@ -826,7 +910,7 @@
     },
     "deferrable_power_change_cost": {
       "friendly_name": "Deferrable power-change cost",
-      "Description": "Optional soft preference for smoother power setpoints on ordinary modulating electric loads. Each kW of absolute setpoint change costs this many currency units, including changes between adjacent optimization steps; zero disables it. Semi-continuous, single-constant, sequence, thermal and non-electric loads are unaffected. This does not limit ramps or change required energy, and it does not assume a change to zero after the forecast horizon.",
+      "Description": "Optional soft preference for smoother power setpoints on modulating electric loads, including standalone thermal_config rooms. Each kW of absolute setpoint change costs this many currency units, including changes between adjacent optimization steps; zero disables it. Semi-continuous, single-constant, sequence and non-electric loads, thermal_battery, thermal_source, shared tanks and compiled heat_topology loads are unaffected. This does not limit ramps or change required energy, and it does not assume a change to zero after the forecast horizon.",
       "input": "array.float",
       "default_value": 0.0,
       "minimum": 0,
@@ -1005,6 +1089,13 @@
     "battery_self_discharge_power": {
       "friendly_name": "Battery self-discharge power",
       "Description": "Constant battery-side DC power lost to self-discharge in Watts. Defaults to 0 (disabled). The optimizer accounts for this drain in the battery state of charge, stops drawing when stored energy reaches 0 Wh, and recharges to respect the minimum state of charge when it can. With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries.",
+      "input": "array.float",
+      "default_value": 0,
+      "unit": "W"
+    },
+    "battery_active_power_loss": {
+      "friendly_name": "Battery active power loss",
+      "Description": "Fixed power lost in Watts while the battery charges or discharges, whatever the power (the draw of its DC/DC stage and BMS while they run). Paid only in timesteps where the battery moves, so the optimizer avoids long low-power battery use. Defaults to 0 (disabled). Taken from the DC side of the inverter the battery is on, or from the AC balance with a single non-hybrid inverter. Adds one binary variable per timestep per battery. With number_of_batteries > 1, accepts a scalar (broadcast to every battery) or a list of exactly number_of_batteries entries.",
       "input": "array.float",
       "default_value": 0,
       "unit": "W"

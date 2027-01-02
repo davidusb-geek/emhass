@@ -79,7 +79,7 @@ import time
 import unicodedata
 import urllib.parse
 
-import orjson
+import meteorjson as orjson
 import yaml
 from quart import Quart, Response, current_app, request, websocket
 
@@ -160,7 +160,7 @@ OPEN_ENDPOINTS = frozenset({"healthz", "api_auth_login", "api_auth_logout"})
 OWN_TOKEN_ENDPOINTS = frozenset({"participant_v1"})
 # Pages a browser opens directly. Without credentials they redirect to the
 # login page instead of answering 401.
-PAGE_ENDPOINTS = frozenset({"index", "configuration"})
+PAGE_ENDPOINTS = frozenset({"index", "configuration", "setup_wizard"})
 
 
 class ApiTokenError(Exception):

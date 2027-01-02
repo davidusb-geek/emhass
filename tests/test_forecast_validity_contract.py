@@ -21,8 +21,8 @@ import unittest
 from datetime import UTC
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 
 from emhass import command_line, utils, web_server
@@ -334,6 +334,7 @@ class TestFinalLoadBoundary(_ForecastFixture):
         cases = {
             "typical": ("_get_load_forecast_typical", AsyncMock(return_value=frame(values))),
             "naive": ("_get_load_forecast_naive", MagicMock(return_value=frame(values))),
+            "week_mean": ("_get_load_forecast_naive", MagicMock(return_value=frame(values))),
             "csv": ("_get_load_forecast_csv", MagicMock(return_value=frame(values))),
             "list": ("_get_load_forecast_list", MagicMock(return_value=frame(values))),
         }

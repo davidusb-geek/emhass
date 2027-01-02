@@ -39,6 +39,7 @@ See the [heat-pump walkthrough](../study_cases/heat_pump_walkthrough.md) for the
 - [Battery-aware runtime params](battery_aware_runtime_params.md) — feed live SOC into MPC; avoids the percent/fraction gotcha.
 - [Power-dependent hybrid inverter efficiency](battery_power_dependent_inverter_efficiency.md) — optional, opt-in power-dependent efficiency curves for the inverter's DC↔AC conversion in both directions, entered as AC-side `[ac_power_w, efficiency]` points from your datasheet or measurements and solved as an exact piecewise-linear power transfer; the scalar default is unchanged.
 - [Two hybrid inverters, each with its own battery](battery_two_hybrid_inverters.md): plan two hybrids as two separate inverters with `number_of_inverters`, send the PV forecast per inverter, route each battery setpoint to its inverter through the `inverter` attribute on the battery sensors, and read curtailment and spill per inverter.
+- [Battery sizing & techno-economic ROI study](../battery_techno_economic.md): replay 1 year of InfluxDB, VictoriaMetrics, or Home Assistant history across multiple candidate battery capacities to compare self-consumption, autarky, grid arbitrage, payback, NPV, and IRR before buying.
 
 Additional battery recipes welcome (charging-from-grid strategies, calendar-aware reservation, etc.) — see [Discussion #823](https://github.com/davidusb-geek/emhass/discussions/823) for good-practices crowdsourcing.
 
@@ -54,6 +55,10 @@ Other topics that would fit: ML vs naive load forecaster selection, dealing with
 - [Demand / capacity charge on peak grid import](tariff_demand_charge.md) — shave the kW demand / capacity charge in the same optimization as energy cost via the opt-in `capacity_cost_per_kw`, with an optional billing-period peak floor for MPC.
 
 Additional tariff recipes welcome: dynamic-price (EPEX, Tibber, etc.) injection, multi-tier tariffs, sell-vs-self-consume thresholds.
+
+### Several EMHASS in one home
+
+See the [coordinated walkthrough](../study_cases/coordinated_home.md) to plan a home with two EMHASS, or with a limit behind the main meter.
 
 ### Transport / integration
 

@@ -230,6 +230,9 @@ def unsupported(
         return "set_nodischarge_to_grid with the battery and the PV on one node (no discharge while exporting)"
     if int(pc.get("number_of_batteries", 1)) > 1:
         return "more than one battery"
+    loss = pc.get("battery_active_power_loss")
+    if oc.get("set_use_battery") and any(loss if isinstance(loss, list | tuple) else [loss]):
+        return "battery_active_power_loss (a fixed loss while the battery runs)"
     extra = sorted(d for d in homes if d.startswith("battery") and d != "battery")
     if extra:
         return f"site names {extra[0]!r}; EMHASS plans one battery here (battery0)"

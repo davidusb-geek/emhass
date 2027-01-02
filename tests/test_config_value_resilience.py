@@ -16,8 +16,8 @@ import csv
 import json
 import pathlib
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 import pytest
 
@@ -252,6 +252,13 @@ _REFUSED_FLAGS: frozenset[tuple[str, str]] = frozenset(
     for value_id in ("scalar_null", "none_element", "str_element")
 )
 
+# ... and the load names: none of the three shapes is one name per load ("null" is no
+# list, 0.5 is no text, and "0.0" twice is the same sensor twice)
+_REFUSED_NAMES: frozenset[tuple[str, str]] = frozenset(
+    ("deferrable_load_names", value_id)
+    for value_id in ("scalar_null", "none_element", "str_element")
+)
+
 # ──────────────────────── module-level default params ───────────────────────
 
 
@@ -350,6 +357,10 @@ def test_stringly_typed_resilience(param_name: str, bad_value: object):
         with pytest.raises(utils.RuntimeParamError) as caught:
             asyncio.run(_run())
         assert str(caught.value) == utils.load_flags_text(param_name)
+        return
+    if (param_name, value_id) in _REFUSED_NAMES:
+        with pytest.raises(utils.RuntimeParamError, match="deferrable_load_names"):
+            asyncio.run(_run())
         return
     _, rh_conf, opt_conf, pl_conf = asyncio.run(_run())
 

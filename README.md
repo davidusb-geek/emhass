@@ -81,6 +81,7 @@ Here are the guides for:
 - [📦 Installation methods](/docs/installation_methods.md)
 - [📖 Usage](/docs/usage_guide.md)
 - [🤖 Home Assistant Automations](/docs/automations.md)
+- [🏘️ Several EMHASS in one home](/docs/study_cases/coordinated_home.md)
 
 ## Video tutorial
 
@@ -98,7 +99,7 @@ Pull requests are very much accepted on this project. For development, you can f
 
 MIT License
 
-Copyright (c) 2021-2026 David HERNANDEZ TORRES
+Copyright (c) 2021-2027 David HERNANDEZ TORRES
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 

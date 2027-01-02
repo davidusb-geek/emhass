@@ -19,7 +19,7 @@ import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import orjson
+import meteorjson as orjson
 import pandas as pd
 import pytest
 

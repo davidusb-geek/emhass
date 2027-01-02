@@ -20,8 +20,9 @@ from urllib.parse import urlparse
 
 import aiofiles
 import jinja2
-import orjson
+import meteorjson as orjson
 import pandas as pd
+import pytz
 import uvicorn
 import yaml
 from markupsafe import Markup
@@ -36,6 +37,7 @@ from emhass import (
     browser_guard,
     last_run,
     plan_store,
+    scheduler,
     server_pins,
     state_files,
     utils,
@@ -60,6 +62,11 @@ from emhass.command_line import (
     weather_forecast_cache,
 )
 from emhass.connection_manager import close_global_connection, get_websocket_client, is_connected
+from emhass.retrieve_hass import RetrieveHass
+from emhass.techno_economic import (
+    compute_battery_techno_economic,
+    get_injection_dict_battery_roi,
+)
 from emhass.utils import (
     DRY_RUN_ACTIONS,
     DRY_RUN_FLAGS,
@@ -385,6 +392,7 @@ WEB_ACTIONS = frozenset(
         "export-influxdb-to-csv",
         "pv-bias-calibration",
         "thermal-model-calibration",
+        "battery-techno-economic",
         "forecast-model-fit",
         "forecast-model-predict",
         "forecast-model-tune",
@@ -714,7 +722,9 @@ async def before_serving():
         _settle_layout_now()
     if state_files.layout_unsettled(emhass_conf):
         app.logger.error(state_files.LAYOUT_UNSETTLED_TEXT)
-        return  # no participant plan is resumed either
+        return  # no participant plan is resumed and nothing is scheduled either
+    await _stop_scheduler()
+    _start_scheduler()
     try:
         await _resume_participant_steps()
         await _participant_service_for_params()
@@ -893,6 +903,7 @@ async def after_serving():
 
     # its loop ends with serving: a later failed follow never schedules on it
     participant_api.resume_pending_hook = None
+    await _stop_scheduler()
     try:
         # Only close WebSocket connection if it was established
         if is_connected():
@@ -1146,6 +1157,95 @@ async def configuration():
             current_year=datetime.now().year,
         )
     )
+
+
+@app.route("/setup", methods=["GET"])
+async def setup_wizard():
+    """Render the guided setup wizard (it reads and saves the config with get-config/set-config)."""
+    app.logger.info("serving setup.html...")
+    template = templates.get_template("setup.html")
+    return await make_response(
+        template.render(
+            emhass_version=last_run.emhass_version(),
+            current_year=datetime.now().year,
+        )
+    )
+
+
+async def _wizard_retrieve_hass() -> RetrieveHass:
+    """A RetrieveHass for the setup wizard's read-only Home Assistant calls."""
+    config = await build_config(
+        emhass_conf,
+        app.logger,
+        str(emhass_conf["defaults_path"]),
+        str(emhass_conf["config_path"]),
+        str(emhass_conf["legacy_config_path"]),
+    )
+    config = config if isinstance(config, dict) else {}
+    return RetrieveHass(
+        params_secrets.get("hass_url", ""),
+        params_secrets.get("long_lived_token", ""),
+        pd.Timedelta(minutes=30),
+        UTC,
+        {
+            "retrieve_hass_conf": {
+                "ssl_no_verify": config.get("ssl_no_verify") is True,
+                "use_websocket": config.get("use_websocket") is True,
+            }
+        },
+        emhass_conf,
+        app.logger,
+    )
+
+
+@app.route("/ha-status", methods=["GET"])
+async def ha_status():
+    """Read-only check of the Home Assistant connection, for the setup wizard's first step.
+
+    Always answers 200 with ``state``: "connected" (plus the time zone and location Home
+    Assistant reports), "not_configured" (no URL or token) or "unreachable".
+    """
+    rh = await _wizard_retrieve_hass()
+    try:
+        ok = await rh.get_ha_config()
+    finally:
+        await rh.close()
+    ha = rh.ha_config if isinstance(rh.ha_config, dict) else {}
+    if not ok:
+        return await make_response({"state": "unreachable"}, 200)
+    if not ha:
+        return await make_response({"state": "not_configured"}, 200)
+    body = {"state": "connected"}
+    tz = ha.get("time_zone")
+    if isinstance(tz, str):
+        body["time_zone"] = tz[:64]
+    for key in ("latitude", "longitude"):
+        value = ha.get(key)
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            body[key] = round(float(value), 4)
+    return await make_response(body, 200)
+
+
+@app.route("/ha-entities", methods=["GET"])
+async def ha_entities():
+    """The Home Assistant entities of one domain and unit, for the setup wizard's pickers.
+
+    The wizard falls back to typing the name when this answers with an error.
+    """
+    domain = request.args.get("domain", "")
+    unit = request.args.get("unit") or None
+    if not re.fullmatch(r"[a-z_]{1,40}", domain) or (
+        unit is not None and any(len(part) > 20 for part in unit.split(","))
+    ):
+        return await make_response({"error": "domain or unit is not valid"}, 400)
+    rh = await _wizard_retrieve_hass()
+    try:
+        entities = await rh.list_entities(domain, unit)
+    finally:
+        await rh.close()
+    if entities is None:
+        return await make_response({"error": "Home Assistant could not be read"}, 502)
+    return await make_response({"entities": entities}, 200)
 
 
 @app.route("/template", methods=["GET"])
@@ -2014,6 +2114,17 @@ def _attach_ui_metadata(
     elif isinstance(raw_step, int | float) and raw_step > 0:
         step_hours = float(raw_step) / 60.0
 
+    # Report the actual split, including cutoffs between steps and truncated MPC plans.
+    load = input_data_dict.get("p_load_forecast")
+    ml_steps = load.attrs.get("ml_steps") if isinstance(load, pd.Series) else None
+    if ml_steps is not None and step_hours and 0 < ml_steps < len(opt_res):
+        ml_hours = ml_steps * step_hours
+        naive_hours = (len(opt_res) - ml_steps) * step_hours
+        optim_conf = {
+            **optim_conf,
+            "effective_load_forecast_method": f"ML ({ml_hours:g}h) + Naive ({naive_hours:g}h)",
+        }
+
     opt_res.attrs["emhass_ui_meta"] = {
         "emhass_version": last_run.emhass_version(),
         "last_run": last_run_snap,
@@ -2027,6 +2138,7 @@ def _attach_ui_metadata(
                 "is_electric_load",
                 "number_of_deferrable_loads",
                 "load_forecast_method",
+                "effective_load_forecast_method",
                 "weather_forecast_method",
                 "weather_forecast_pv_quantile_bias",
                 "optimization_backend",
@@ -2076,6 +2188,24 @@ async def _handle_action_dispatch(
             logger.error("Thermal model calibration failed: %s", exc)
             return f"EMHASS >> ERROR: Thermal model calibration failed ({exc})\n", 400
         return "EMHASS >> Action thermal-model-calibration executed... \n", 200
+
+    if action_name == "battery-techno-economic":
+        action_str = " >> Performing battery-techno-economic..."
+        logger.info(action_str)
+        try:
+            result = await compute_battery_techno_economic(
+                emhass_conf, params, runtimeparams, logger
+            )
+            injection_dict = get_injection_dict_battery_roi(result)
+            await _save_injection_dict(injection_dict, emhass_conf["data_path"])
+        except RuntimeParamError as exc:
+            # Fixed text naming the setting, before the handler below
+            logger.error("Battery sizing & ROI: %s", exc)
+            return f"EMHASS >> ERROR: Battery sizing & ROI refused: {exc}\n", 400
+        except Exception as exc:
+            logger.error("Battery sizing & ROI failed: %s", type(exc).__name__)
+            return "EMHASS >> ERROR: Battery sizing & ROI failed\n", 400
+        return "EMHASS >> Action battery-techno-economic executed... \n", 200
 
     if action_name == "weather-forecast-cache":
         action_str = " >> Performing weather forecast, try to caching result"
@@ -2791,9 +2921,6 @@ def _saved_continual_publish(params: str) -> bool:
 
 async def _action_call_unlocked(action_name: str):
     """Existing action dispatch, called with the live-optimization slot if needed."""
-    global continual_publish_thread
-    global injection_dict
-
     # A body that is not declared as JSON is refused; an empty body is fine
     not_json = await _non_json_body_response()
     if not_json is not None:
@@ -2816,6 +2943,22 @@ async def _action_call_unlocked(action_name: str):
     if problem:
         app.logger.error(problem)
         return await make_response(f"EMHASS >> ERROR: {problem}\n", 400)
+    return await _run_action(action_name, params, costfun, runtimeparams)
+
+
+async def _run_action(
+    action_name: str,
+    params: str,
+    costfun: str,
+    runtimeparams: str,
+    outcome: dict | None = None,
+):
+    """Run an action with its runtime parameters (JSON) read already: the part a request
+    and a scheduled run share. Needs an app context, not a request.
+
+    ``outcome``, when given, gets ``made_plan``: whether this very run made a plan."""
+    global continual_publish_thread
+    global injection_dict
 
     # Check for actions that do not need input_data_dict
     if action_name in [
@@ -2823,11 +2966,16 @@ async def _action_call_unlocked(action_name: str):
         "export-influxdb-to-csv",
         "pv-bias-calibration",
         "thermal-model-calibration",
+        "battery-techno-economic",
     ]:
         msg, status = await _handle_action_dispatch(
             action_name, None, emhass_conf, params, runtimeparams, app.logger
         )
-        if status == 400 or action_name in ("pv-bias-calibration", "thermal-model-calibration"):
+        if status == 400 or action_name in (
+            "pv-bias-calibration",
+            "thermal-model-calibration",
+            "battery-techno-economic",
+        ):
             return await make_response(msg, status)
 
         # Check logs for these specific actions
@@ -2878,6 +3026,8 @@ async def _action_call_unlocked(action_name: str):
         msg, status = f"EMHASS >> ERROR: {exc}\n", 400
         return await make_response(msg, status)
     finally:
+        if outcome is not None:
+            outcome["made_plan"] = input_data_dict.get("made_plan") is True
         # Close HTTP session unless this rh was handed to the continual_publish thread.
         # Each call to set_input_data_dict creates a fresh rh, so closing here only
         # affects this request's rh, not any previously started background thread's.
@@ -2891,6 +3041,155 @@ async def _action_call_unlocked(action_name: str):
         return await make_response(await grab_log(" >> "), 400)
 
     return await make_response(msg, status)
+
+
+# How long the once-a-day run waits for another optimization to end: as long as the
+# longest history retrieval may take
+SCHEDULED_DAYAHEAD_WAIT_S = 7200.0
+_scheduler_task: asyncio.Task | None = None
+
+
+def _start_scheduler() -> None:
+    """Start the scheduler's loop, which does nothing while scheduler_enabled is off."""
+    global _scheduler_task
+    slot = None
+
+    async def read_conf() -> dict | None:
+        params = await state_files.read_params(emhass_conf)
+        return (params or {}).get("retrieve_hass_conf")
+
+    def is_leader() -> bool:
+        """One web worker schedules: the one that holds this lock file, until it ends."""
+        nonlocal slot
+        if slot is not None:
+            return True
+        live = _live_optim_slot()
+        try:
+            opened = open(live.with_name(live.name.replace("live-optim", "scheduler")), "a+")
+        except OSError as exc:
+            app.logger.warning("Scheduler: its lock file is unavailable (%s)", type(exc).__name__)
+            return False
+        if try_lock_file(opened):
+            slot = opened
+            return True
+        opened.close()
+        return False
+
+    task: asyncio.Task | None = None
+
+    async def loop() -> None:
+        global _scheduler_task
+        try:
+            async with app.app_context():
+                await scheduler.run_scheduler(read_conf, is_leader, _run_scheduled, app.logger)
+        finally:
+            if _scheduler_task is task:
+                _scheduler_task = None
+            if slot is not None:
+                unlock_file(slot)
+                slot.close()
+
+    task = _scheduler_task = asyncio.create_task(loop())
+
+
+async def _stop_scheduler() -> None:
+    global _scheduler_task
+    task, _scheduler_task = _scheduler_task, None
+    if task is not None and not task.done() and task.get_loop() is asyncio.get_running_loop():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def _run_scheduled(action_name: str) -> None:
+    """Run a scheduled optimization as POST /action/<action_name> would, then publish it.
+
+    It holds the live-optimization slot until it has published. While another
+    optimization holds it, an MPC run is skipped and the day-ahead run waits."""
+    # Its log lines are its own: a request running meanwhile never answers with them
+    request_log = _RequestLog()
+    token = _request_log.set(request_log)
+    try:
+        async with _open_lock_slot(_live_optim_slot()) as slot:
+            wait_s = SCHEDULED_DAYAHEAD_WAIT_S if action_name == scheduler.DAYAHEAD else 0.0
+            if not await _wait_for_lock(slot, wait_s):
+                app.logger.warning(
+                    "Scheduled %s skipped: another optimization is running", action_name
+                )
+                return
+            try:
+                await _optimize_and_publish(action_name)
+            finally:
+                unlock_file(slot)
+    finally:
+        request_log.closed = True
+        _request_log.reset(token)
+
+
+async def _optimize_and_publish(action_name: str) -> None:
+    app.logger.info("Scheduled %s started", action_name)
+    params, costfun = await _load_params(emhass_conf, app.logger)
+    if params is None:
+        return  # logged
+    saved = orjson.loads(params)
+    if not scheduler.is_on(saved["retrieve_hass_conf"], action_name):
+        # Turned off since it fell due: a day-ahead run can wait for hours for its turn
+        app.logger.info("Scheduled %s dropped: it was turned off", action_name)
+        return
+    runtime = {}
+    if action_name == scheduler.MPC:
+        runtime = await _scheduled_mpc_params(saved)
+        if runtime is None:
+            return  # logged
+    outcome = {}
+    await _run_action(action_name, params, costfun, orjson.dumps(runtime).decode(), outcome)
+    # Not the response: that is a 400 for any error line, one the run recovered from too.
+    # Nor last_run.json: another action or the command line can write it meanwhile
+    if not outcome.get("made_plan"):
+        app.logger.error("Scheduled %s made no plan, so nothing was published", action_name)
+        return
+    await _run_action("publish-data", params, costfun, "{}")
+    app.logger.info("Scheduled %s finished", action_name)
+
+
+async def _scheduled_mpc_params(params: dict) -> dict | None:
+    """The runtime parameters of a scheduled MPC run, or None (logged) when it cannot run.
+
+    The horizon is the configured forecast window, up to utils.MAX_TIME_STEPS. The battery's charge is read from
+    sensor_battery_state_of_charge: without it a run would assume the target charge at
+    every run, and plan the battery from a charge it does not have."""
+    from emhass import participant_api
+
+    conf, optim_conf = params["retrieve_hass_conf"], params["optim_conf"]
+    dates = utils.get_forecast_dates(
+        conf["optimization_time_step"],
+        optim_conf["delta_forecast_daily"],
+        pytz.timezone(conf["time_zone"]),
+        method_ts_round=conf.get("method_ts_round", "nearest"),
+    )
+    # A saved grid may be longer than a horizon may be: then the horizon is as long as it may
+    runtime = {"prediction_horizon": min(max(2, len(dates)), utils.MAX_TIME_STEPS)}
+    if not optim_conf.get("set_use_battery"):
+        return runtime
+    sensors = conf.get("sensor_battery_state_of_charge")
+    sensors = sensors if isinstance(sensors, list) else [sensors]
+    count = int(params["plant_conf"].get("number_of_batteries") or 1)
+    charges = [
+        await asyncio.to_thread(
+            participant_api.soc_now,
+            {**conf, "sensor_battery_state_of_charge": sensor},
+            app.logger,
+        )
+        for sensor in sensors
+    ]
+    if len(charges) != count or None in charges:
+        app.logger.error(
+            "Scheduled %s skipped: the battery's state of charge could not be read. Set "
+            "sensor_battery_state_of_charge to a sensor in percent, one per battery",
+            scheduler.MPC,
+        )
+        return None
+    runtime["soc_init"] = charges if count > 1 else charges[0]
+    return runtime
 
 
 async def _setup_paths() -> tuple[Path, Path, Path, Path, Path, Path]:

@@ -12,7 +12,7 @@ import cvxpy as cp
 import numpy as np
 import pandas as pd
 
-from emhass import utils
+from emhass import energy_tax, utils
 from emhass.coordinator.site import site_inverter, site_kind, site_problem
 
 # Most segments accepted for battery_stress_segments / inverter_stress_segments
@@ -594,7 +594,7 @@ class Optimization:
             self.num_timesteps = int(self.time_delta / self.freq)
         self.logger.debug(f"CVXPY: Initialization with {self.num_timesteps} time steps.")
 
-        # Structural soft cost for changing an ordinary modulating electric
+        # Structural soft cost for changing a modulating electric
         # load's setpoint. Eligibility is captured before the relaxed rescue
         # can temporarily change load flags, and the weight is structural (it
         # is covered by the generic optim_conf cache hash).
@@ -651,6 +651,9 @@ class Optimization:
         # warm-started re-solves. See SOC_FINAL_DEVIATION_PENALTY_FACTOR.
         self.param_soc_final_penalty = cp.Parameter(nonneg=True, name="soc_final_penalty")
         self.param_soc_final_reward = cp.Parameter(nonneg=False, name="soc_final_reward")
+        self.param_active_loss_price = cp.Parameter(
+            self.num_timesteps, nonneg=True, name="active_loss_price"
+        )
         self.param_prod_price = cp.Parameter(self.num_timesteps, name="prod_price")
         # One PV Parameter per inverter that carries PV (empty at one inverter). The
         # horizon-shaped ones are re-created on resize by the same helper.
@@ -770,6 +773,7 @@ class Optimization:
 
         # Note: The self.prob object will be constructed in a subsequent step
         self.prob = None
+        self._energy_tax_built = False
         # Per-step deferrable_load_groups budgets (#1366): one Parameter per group
         # whose runtime max_power is a list of 2 or more entries, keyed by group
         # index and refreshed on every run (_update_deferrable_group_params).
@@ -2426,15 +2430,14 @@ class Optimization:
         for k, weight in enumerate(configured):
             is_sequence = k < len(nominal) and isinstance(nominal[k], list)
             load_config = load_configs[k] if k < len(load_configs) else {}
-            is_thermal = k in shared_members or any(
-                key in (load_config or {})
-                for key in ("thermal_config", "thermal_battery", "thermal_source")
+            is_excluded_thermal = k in shared_members or any(
+                key in (load_config or {}) for key in ("thermal_battery", "thermal_source")
             )
             is_electric = k >= len(electric) or bool(electric[k])
             is_semi_cont = k < len(semi_cont) and bool(semi_cont[k])
             is_single_constant = k < len(single_constant) and bool(single_constant[k])
             if is_electric and not (
-                is_semi_cont or is_single_constant or is_sequence or is_thermal
+                is_semi_cont or is_single_constant or is_sequence or is_excluded_thermal
             ):
                 eligible.append(weight)
             else:
@@ -2717,6 +2720,18 @@ class Optimization:
             return list(value)
         return [value] * self.n_batt
 
+    def _batt_watts_list(self, key: str) -> list:
+        """Read an optional per-battery power (W, default 0) and reject invalid values."""
+        values = [
+            0 if value is None else value
+            for value in self._batt_list(self.plant_conf, key, default=0)
+        ]
+        for k, value in enumerate(values):
+            if not utils._is_real_number(value) or value < 0:
+                label = f"{key}[{k}]" if self.n_batt > 1 else key
+                raise ValueError(f"{label} must be a finite number of Watts >= 0, got {value!r}")
+        return values
+
     def _battery_conf_as_lists(self) -> dict:
         """
         Read every per-battery plant_conf/optim_conf value as a length
@@ -2725,17 +2740,6 @@ class Optimization:
         caller stays in lockstep on the same normalised view. Read-only:
         never mutates self.plant_conf/self.optim_conf.
         """
-        self_discharge_power = self._batt_list(
-            self.plant_conf, "battery_self_discharge_power", default=0
-        )
-        self_discharge_power = [0 if value is None else value for value in self_discharge_power]
-        for k, value in enumerate(self_discharge_power):
-            if not utils._is_real_number(value) or value < 0:
-                label = "battery_self_discharge_power"
-                if self.n_batt > 1:
-                    label = f"{label}[{k}]"
-                raise ValueError(f"{label} must be a finite number of Watts >= 0, got {value!r}")
-
         return {
             "charge_power_max": self._batt_list(
                 self.plant_conf, "battery_charge_power_max", default=0
@@ -2743,7 +2747,8 @@ class Optimization:
             "discharge_power_max": self._batt_list(
                 self.plant_conf, "battery_discharge_power_max", default=0
             ),
-            "self_discharge_power": self_discharge_power,
+            "self_discharge_power": self._batt_watts_list("battery_self_discharge_power"),
+            "active_power_loss": self._batt_watts_list("battery_active_power_loss"),
             "cap": self._batt_list(
                 self.plant_conf, "battery_nominal_energy_capacity", required=True
             ),
@@ -5807,6 +5812,14 @@ class Optimization:
                 )
             objective_terms.append(-energy_cost(sum(cycle_cost_terms)))
 
+            # A negative price would reward paying battery_active_power_loss, also with
+            # an idle battery, so the loss is priced like spilled PV: it always costs.
+            loss = self._battery_active_loss()
+            if loss is not None:
+                objective_terms.append(
+                    -energy_cost(cp.multiply(self.param_active_loss_price, loss))
+                )
+
             # Multi-battery symmetry-breaking tie-break (#610). Skipped at
             # n_batt == 1, where the k==0 term would be an exact-zero no-op.
             # p_sto_neg is negative-signed, so (p_sto_pos - p_sto_neg) is total
@@ -5846,12 +5859,22 @@ class Optimization:
                 penalty = self.optim_conf["set_deferrable_startup_penalty"][k]
                 if penalty > 0:
                     nominal_power = self.optim_conf["nominal_power_of_deferrable_loads"][k]
+                    starts, start_prices = p_def_start[k], self.param_load_cost_pos
+                    if isinstance(nominal_power, list):
+                        # A sequence starts once, where its chosen placement begins.
+                        # p_def_start follows the on/off state, which may switch on
+                        # earlier or off at 0 W steps, so it cannot price that start.
+                        starts = self._sequence_starts.get(k)
+                        if starts is None:  # already running or complete
+                            continue
+                        nominal_power = max(nominal_power)
+                        start_prices = start_prices[: starts.size]
                     # Vectorized cost calculation for this load's startups. The
                     # price is clipped to non-negative (param_load_cost_pos, as
                     # for battery_first): at a negative price the penalty would
                     # otherwise reward every start and split a run into
                     # one-step pieces.
-                    startup_cost_vector = cp.multiply(p_def_start[k], self.param_load_cost_pos)
+                    startup_cost_vector = cp.multiply(starts, start_prices)
                     total_startup_cost = cp.sum(startup_cost_vector)
 
                     term = -scale * penalty * nominal_power * total_startup_cost
@@ -6114,6 +6137,11 @@ class Optimization:
                 p_hybrid_inverter - p_def_sum - p_load + p_grid_neg + p_grid_pos == 0
             )
         else:
+            # A non-hybrid battery's power is AC, so its battery_active_power_loss
+            # is one more draw on the AC bus.
+            loss = self._battery_active_loss()
+            if loss is not None:
+                p_load = p_load + loss
             if self.plant_conf["compute_curtailment"]:
                 constraints.append(
                     p_pv
@@ -6261,6 +6289,44 @@ class Optimization:
 
         return p_nom_inverter_output, p_nom_inverter_input
 
+    def _battery_active_loss(self, batteries=None):
+        """battery_active_power_loss of ``batteries`` (all if None) as one expression.
+
+        None when none of them has a loss, so a balance without the option is
+        built exactly as before.
+        """
+        batt_active = self.vars.get("batt_active")
+        if batt_active is None:
+            return None
+        losses = self._battery_conf_as_lists()["active_power_loss"]
+        if batteries is None:
+            batteries = range(self.n_batt)
+        terms = [losses[k] * batt_active[k] for k in batteries if batt_active[k] is not None]
+        return sum(terms) if terms else None
+
+    def _active_loss_min_efficiency(self) -> float:
+        """Lowest AC-to-DC efficiency battery_active_power_loss can be fed through.
+
+        A loss on the DC bus takes ``loss / efficiency`` from the AC side, so its price
+        is divided by this. For a curve that is its least efficient segment; a flat one
+        (AC in, no DC out) does not feed the loss.
+        """
+        if self.n_inv > 1:
+            specs = [s for s in self.inverter_specs if s["batteries"]]
+            inputs = [(s["curve_ac_dc"], s["eff_ac_dc"]) for s in specs]
+        elif self.plant_conf["inverter_is_hybrid"]:
+            curve = self._inverter_power_curve("inverter_power_curve_ac_dc", "ac_dc")
+            inputs = [(curve, self.plant_conf.get("inverter_efficiency_ac_dc", 1.0))]
+        else:
+            inputs = []
+        lowest = 1.0
+        for curve, efficiency in inputs:
+            if curve is not None:
+                slopes = np.diff(curve[1]) / np.diff(curve[0])
+                efficiency = float(slopes[slopes > 0].min(initial=1.0))
+            lowest = min(lowest, efficiency)
+        return lowest
+
     def _add_hybrid_inverter_constraints(self, constraints, inv_stress_conf):
         """Add the inverter constraints (Vectorized).
 
@@ -6322,6 +6388,13 @@ class Optimization:
             )
         else:
             e_dc_balance = (p_pv + p_sto_pos_total + p_sto_neg_total) - (p_dc_ac - p_ac_dc)
+
+        # battery_active_power_loss comes off the DC bus, outside the inverter
+        # curve: the curve only sees the net DC power, so it cannot tell PV alone
+        # from PV plus a little battery.
+        loss = self._battery_active_loss()
+        if loss is not None:
+            e_dc_balance = e_dc_balance - loss
 
         constraints.append(e_dc_balance == 0)
 
@@ -6408,8 +6481,11 @@ class Optimization:
             if has_batt:
                 p_ac_dc = cp.Variable(n, nonneg=True, name=f"p_ac_dc_{i}")
                 store["p_ac_dc"] = p_ac_dc
+            loss = self._battery_active_loss(spec["batteries"])
             gate = None
-            if spec["binary"] == "own":
+            # A battery discharging less than its battery_active_power_loss draws from the
+            # AC side, so with a loss E[k] no longer tells the direction of the inverter.
+            if spec["binary"] == "own" or loss is not None:
                 gate = cp.Variable(n, boolean=True, name=f"is_dc_sourcing_{i}")
                 store["is_dc_sourcing"] = gate
             elif spec["binary"] == "battery":
@@ -6419,6 +6495,8 @@ class Optimization:
 
             # DC bus: PV (less curtailment) and the batteries on this inverter
             dc_in = sum(p_sto_pos[k] + p_sto_neg[k] for k in spec["batteries"])
+            if loss is not None:
+                dc_in = dc_in - loss
             if spec["has_pv"]:
                 dc_in = dc_in + self.param_pv_inv[i]
             if curt is not None:
@@ -6833,11 +6911,11 @@ class Optimization:
         The load above the most AC power PV and every battery at full discharge can
         put on the bus: ``max(0, load - reach)``. Battery k reaches
         ``min(discharge_power_max, availability ceiling)``, the bounds its
-        discharge has in the model. That reach goes straight to the bus on an
-        AC-coupled system, joins the PV on the DC bus of the one hybrid inverter
-        (converted, then capped at ``inverter_ac_output_max``), and above one inverter
-        joins the PV of the inverter it sits on, each inverter converted and capped on
-        its own.
+        discharge has in the model, less its battery_active_power_loss. That reach goes
+        straight to the bus on an AC-coupled system, joins the PV on the DC bus of the one
+        hybrid inverter (converted, then capped at ``inverter_ac_output_max``), and above
+        one inverter joins the PV of the inverter it sits on, each inverter converted and
+        capped on its own.
 
         Every term is an upper bound on what the plant can deliver, so the floor
         never exceeds the import the step needs and the penalty still prices any
@@ -6849,10 +6927,15 @@ class Optimization:
         runs after the build.
         """
         n = self.num_timesteps
+        batt_conf = self._battery_conf_as_lists()
         reach = [
-            np.minimum(
-                float(self.param_battery_discharge_power_max[k].value),
-                np.asarray(self.param_batt_discharge_ceiling[k].value, dtype=float),
+            np.maximum(
+                np.minimum(
+                    float(self.param_battery_discharge_power_max[k].value),
+                    np.asarray(self.param_batt_discharge_ceiling[k].value, dtype=float),
+                )
+                - batt_conf["active_power_loss"][k],
+                0.0,
             )
             for k in range(self.n_batt)
         ]
@@ -7007,6 +7090,13 @@ class Optimization:
                 diff_neg = p_sto_neg[k][1:] - p_sto_neg[k][:-1]
                 constraints.append(diff_neg <= ramp_up_limit_neg)
                 constraints.append(diff_neg >= ramp_down_limit_neg)
+
+            # battery_active_power_loss: battery k only charges or discharges in a
+            # step where batt_active[k] is 1, and pays the loss in those steps.
+            batt_active_k = self.vars.get("batt_active", [None] * self.n_batt)[k]
+            if batt_active_k is not None:
+                constraints.append(p_sto_pos[k] <= cp.multiply(max_dis, batt_active_k))
+                constraints.append(-p_sto_neg[k] <= cp.multiply(max_chg, batt_active_k))
 
             # Power & Binary Constraints
             # Discharge limit based on binary E[k]
@@ -8567,6 +8657,38 @@ class Optimization:
             )
         return below_min
 
+    @staticmethod
+    def _has_building_demand(tank):
+        """Whether the tank carries the fields of the physics building demand."""
+        return all(
+            key in tank for key in ("u_value", "envelope_area", "ventilation_rate", "heated_volume")
+        )
+
+    def _zone_internal_gains(self, tank, tank_id, p_load, required_len):
+        """Internal gains of a building zone (kWh/step): the share of the household
+        load forecast (W) that ends up as heat inside. Zero without a factor, and for
+        a building_demand tank, which already gets them inside its physics demand.
+
+        heat_topology already checks the range; a shared_thermal_tanks list sent at
+        runtime does not go through it, so the factor is checked here too.
+        """
+        raw = tank.get("internal_gains_factor")
+        if tank.get("loss_coefficient") is None or raw is None:
+            return np.zeros(required_len)
+        try:
+            factor = np.nan if isinstance(raw, bool) else float(raw)
+        except (TypeError, ValueError, OverflowError):
+            factor = np.nan
+        if not 0 <= factor <= 1:  # also refuses NaN
+            raise ValueError(
+                f"Shared tank {tank_id}: internal_gains_factor must be a number "
+                f"between 0 and 1, got {raw!r}"
+            )
+        if factor == 0 or self._has_building_demand(tank):
+            return np.zeros(required_len)
+        load_w = np.asarray(p_load, dtype=float).reshape(-1)[:required_len]
+        return load_w * factor / 1000.0 * self.time_step
+
     def _add_shared_thermal_tank_constraints(
         self, constraints, tank_idx, data_opt, p_load, transfer_vars=None
     ):
@@ -8691,9 +8813,7 @@ class Optimization:
                     )[:required_len]
                 )
             )
-        if all(
-            key in tank for key in ["u_value", "envelope_area", "ventilation_rate", "heated_volume"]
-        ):
+        if self._has_building_demand(tank):
             # Without an explicit target, a building-only store is assumed to be
             # the room itself (its floor is the indoor target). A combi tank with
             # a draw-off profile is a hot-water store, whose floor is far above
@@ -8783,6 +8903,11 @@ class Optimization:
             window_gain = ghi * float(tank["window_area"]) * shgc / 1000.0 * dt_h
             thermal_balance = thermal_balance - window_gain
 
+        # Internal gains of a building zone, as for the windows above.
+        thermal_balance = thermal_balance - self._zone_internal_gains(
+            tank, tank_id, p_load, required_len
+        )
+
         tank_sense_norm = utils.normalize_heat_cool_mode(
             tank.get("sense") or "heat",
             field_name="sense",
@@ -8845,6 +8970,7 @@ class Optimization:
                     "cop_param": cop_param,
                     "cop_static": cops,
                     "carnot": float(src_cfg.get("carnot_efficiency", 0.4)),
+                    "source_temperature": src_cfg.get("source_temperature"),
                     "approach": float(self.optim_conf.get("cop_hx_approach", 5.0)),
                     "nominal_power": float(src_cfg.get("nominal_power", 0.0))
                     or float(
@@ -8931,7 +9057,9 @@ class Optimization:
                 xfer_net = xfer_net - q_var[:-1] * self.time_step
                 xfer_last = xfer_last - q_var[-1] * self.time_step
             if tank_id in (tr["to"], tr["from"]):
-                xfer_last_span += float(tr["max_transfer_power"]) / 1000 * self.time_step
+                # A passive flow has no power limit: bound it as an unset limit is.
+                max_w = 1e6 if tr.get("passive") else float(tr["max_transfer_power"])
+                xfer_last_span += max_w / 1000 * self.time_step
 
         # First-order thermal dynamics: T[t+1] = T[t] + conversion*(heat - demand - loss).
         # sense_coeff flips the SOURCE term so a cool-sense tank's sources remove heat
@@ -9090,6 +9218,40 @@ class Optimization:
                     breach,
                     "minimum" if is_cool else "maximum",
                 )
+
+        # A passive flow cannot be switched off, so the storage it feeds has no say
+        # in the heat it gets: a cold slab can let the room fall below its minimum
+        # and a hot one push it past its maximum, whatever the plan does. Price the
+        # receiver's bounds instead of making the run infeasible; the penalty
+        # dominates energy prices, so they hold wherever a plan can hold them. The
+        # hard limit moves out by THERMAL_FREE_GAIN_RELIEF to keep big-M terms finite.
+        # A storage that passes the heat on through a passive flow of its own (a slab
+        # between the heating water and the room) keeps its hard bounds. The DP COP
+        # refinement knows nothing of the priced bounds: it keeps the configured band.
+        dp_min_temperatures, dp_max_temperatures = min_temperatures_list, max_temperatures_list
+        bound_penalty = SHARED_TANK_START_RECOVERY_PENALTY
+        passive_flows = [tr for tr in self._get_tank_transfers() if tr.get("passive")]
+        passive_receiver = any(tr["to"] == tank_id for tr in passive_flows) and not any(
+            tr["from"] == tank_id for tr in passive_flows
+        )
+        if passive_receiver:
+            # Under self-consumption grid import costs SELF_CONSUMPTION_BIGM times the
+            # tariff: scale the penalty alike, so the bounds still win against it.
+            if self.costfun == "self-consumption":
+                bound_penalty *= SELF_CONSUMPTION_BIGM
+            min_temperatures_list = list(min_temperatures_list)
+            max_temperatures_list = list(max_temperatures_list)
+            for t in range(1, required_len):
+                low = min_temperatures_list[t] if t < len(min_temperatures_list) else None
+                if low is not None and not np.isnan(low):
+                    recovery_idx.append(t)
+                    recovery_floor.append(low)
+                    min_temperatures_list[t] = low - THERMAL_FREE_GAIN_RELIEF
+                high = max_temperatures_list[t] if t < len(max_temperatures_list) else None
+                if high is not None and not np.isnan(high):
+                    relief_idx.append(t)
+                    relief_limit.append(high)
+                    max_temperatures_list[t] = high + THERMAL_FREE_GAIN_RELIEF
 
         # Hard min/max temperature bounds (shared helper; index 0 already pinned).
         self._add_temp_bound(
@@ -9384,11 +9546,15 @@ class Optimization:
         # degree below it so the tank recovers as fast as its sources allow.
         if recovery_idx:
             shortfall = cp.pos(np.array(recovery_floor) - predicted_temp[recovery_idx])
-            recovery_term = -SHARED_TANK_START_RECOVERY_PENALTY * cp.sum(shortfall)
+            recovery_term = -bound_penalty * cp.sum(shortfall)
+            if passive_receiver:
+                self._passive_bound_misses.append(cp.sum(shortfall))
             penalty_term = recovery_term if penalty_term is None else penalty_term + recovery_term
         if relief_idx:
             excess = cp.pos(predicted_temp[relief_idx] - np.array(relief_limit))
-            relief_term = -SHARED_TANK_START_RECOVERY_PENALTY * cp.sum(excess)
+            relief_term = -bound_penalty * cp.sum(excess)
+            if passive_receiver:
+                self._passive_bound_misses.append(cp.sum(excess))
             penalty_term = relief_term if penalty_term is None else penalty_term + relief_term
 
         # Register a heat-pump tank for the post-solve DP COP refinement. We capture
@@ -9512,6 +9678,9 @@ class Optimization:
                         "q_var": rq,
                         "loss_coefficient": float(rtgt.get("loss_coefficient") or 0.0),
                         "desired": rdes_v,
+                        "internal_gains": self._zone_internal_gains(
+                            rtgt, tr["to"], p_load, required_len
+                        ),
                     }
                 )
             if coupled is not None and dp_hp_info.get("sense") == "cool":
@@ -9545,10 +9714,10 @@ class Optimization:
                         "outdoor": np.asarray(outdoor_temp_arr, dtype=float),
                         "start_temperature": float(start_temperature),
                         "min_temp": min(
-                            (v for v in min_temperatures_list if v is not None), default=20.0
+                            (v for v in dp_min_temperatures if v is not None), default=20.0
                         ),
                         "max_temp": max(
-                            (v for v in max_temperatures_list if v is not None), default=65.0
+                            (v for v in dp_max_temperatures if v is not None), default=65.0
                         ),
                         "hp": dp_hp_info,
                         "backup": backup,
@@ -9664,7 +9833,12 @@ class Optimization:
                 sense_sign = -1.0 if sense == "cool" else 1.0
                 cop_now = np.asarray(hp["cop_param"].value, dtype=float)
                 cop_consistent = utils.cop_from_tank_temperature(
-                    temp[:n], hp["carnot"], e["outdoor"][:n], approach=hp["approach"], mode=sense
+                    temp[:n],
+                    hp["carnot"],
+                    e["outdoor"][:n],
+                    approach=hp["approach"],
+                    mode=sense,
+                    source_temperature=hp["source_temperature"],
                 )
                 max_err = float(np.max(np.abs(cop_now - cop_consistent)))
                 if mode == "auto" and max_err <= tol:
@@ -9708,9 +9882,10 @@ class Optimization:
                     realised = np.asarray(rcv["q_var"].value, dtype=float) * dt
                     mb = min(len(ext), len(realised))
                     ext[:mb] -= realised[:mb]  # back out the banking-inflated realised flow
-                    need = (
-                        np.maximum(rcv["loss_coefficient"] * (rcv["desired"] - outdoor_full), 0.0)
-                        * dt
+                    need = np.maximum(
+                        rcv["loss_coefficient"] * (rcv["desired"] - outdoor_full) * dt
+                        - rcv["internal_gains"][: len(outdoor_full)],
+                        0.0,
                     )
                     mn = min(len(ext), len(need))
                     ext[:mn] += need[:mn]  # add the receiver's true comfort demand
@@ -9766,6 +9941,7 @@ class Optimization:
                     # Per-step: EMHASS tanks lose to outdoor, and the LP prices that
                     # loss per step - a horizon mean would misprice diurnal swings.
                     ambient_temperature=outdoor_arr,
+                    source_temperature=hp["source_temperature"],
                     **coupled_kwargs,
                 )
                 res = solve_thermal_dp(
@@ -9816,7 +9992,12 @@ class Optimization:
                 # T[t+1]), so the re-solve is consistent with the trajectory the DP found.
                 end_temp = traj[1 : n + 1]
                 hp["cop_param"].value = utils.cop_from_tank_temperature(
-                    end_temp, hp["carnot"], outdoor_arr, approach=hp["approach"], mode=sense
+                    end_temp,
+                    hp["carnot"],
+                    outdoor_arr,
+                    approach=hp["approach"],
+                    mode=sense,
+                    source_temperature=hp["source_temperature"],
                 )
                 # The semi-continuous ON level follows the COP: re-derive
                 # min(nominal, cap/COP) with the refined values, else the
@@ -9889,6 +10070,8 @@ class Optimization:
         # would then be None: a silently corrupted/empty plan. Snapshot the good static
         # values and restore them whenever the re-solve is rejected.
         saved_values = [(v, v.value) for v in self.prob.variables()]
+        bound_misses = getattr(self, "_passive_bound_misses", [])
+        static_miss = sum(float(m.value) for m in bound_misses)
         try:
             # Half the time budget: the main solve may already have spent the full
             # limit. prob2 is a new cp.Problem, so the solver starts cold; the
@@ -9905,6 +10088,16 @@ class Optimization:
                 prob2.value,
                 prob2.status == "user_limit" and self._has_feasible_incumbent(prob2),
             ):
+                # The temperature cap from the DP can starve a room fed by a passive
+                # flow. Hard bounds would make that re-solve infeasible; the priced
+                # ones let it through, so reject it here.
+                if sum(float(m.value) for m in bound_misses) > static_miss + 0.1:
+                    _restore_static_solve(saved_values)
+                    self.logger.warning(
+                        "DP COP refinement would push a passively fed storage further past "
+                        "its temperature bounds; keeping static solve"
+                    )
+                    return
                 return prob2  # hand it to the caller; never replace the cached self.prob (#1048)
             else:
                 _restore_static_solve(saved_values)
@@ -10143,6 +10336,9 @@ class Optimization:
             "deferrable_load_max_cost", [0.0] * self.optim_conf["number_of_deferrable_loads"]
         )
         self.deferrable_with_max_cost = {}
+        # Placement binaries of the sequence loads that still have to start, for the
+        # startup penalty in the objective.
+        self._sequence_starts: dict[int, cp.Variable] = {}
 
         for k in range(self.optim_conf["number_of_deferrable_loads"]):
             self.logger.debug(f"Processing deferrable load {k}")
@@ -10198,6 +10394,8 @@ class Optimization:
                     y_len = 1
 
                 y = cp.Variable(y_len, boolean=True, name=f"y_seq_{k}")
+                if sequence_length > 0 and not self.param_def_current_state[k].value:
+                    self._sequence_starts[k] = y
 
                 if has_max_cost and self.param_def_current_state[k].value == 0:
                     # Choose *at most* one start time if max cost exists and the
@@ -10713,10 +10911,14 @@ class Optimization:
         transfers = self._get_tank_transfers()
         transfer_vars = {}
         for tr in transfers:
-            q_var = cp.Variable(
-                self.num_timesteps, nonneg=True, name=f"xfer_{tr['from']}_{tr['to']}"
-            )
-            constraints.append(q_var <= tr["max_transfer_power"] / 1000.0)
+            if tr.get("passive"):
+                # Signed: a passive flow runs backwards when the receiver is warmer.
+                q_var = cp.Variable(self.num_timesteps, name=f"xfer_{tr['from']}_{tr['to']}")
+            else:
+                q_var = cp.Variable(
+                    self.num_timesteps, nonneg=True, name=f"xfer_{tr['from']}_{tr['to']}"
+                )
+                constraints.append(q_var <= tr["max_transfer_power"] / 1000.0)
             transfer_vars[(tr["from"], tr["to"])] = q_var
 
         # Process shared thermal tanks once each, after the per-load loop. Each
@@ -10725,6 +10927,8 @@ class Optimization:
         tank_temp_by_id = {}
         self._shared_tank_end = {}
         self._shared_tank_reach = {}
+        # Degrees past the priced bounds of passive receivers, summed over the steps.
+        self._passive_bound_misses = []
         # Delivered-heat terms of the capped flows, by source (see the joint cap below).
         self._thermal_cap_flows = {}
         self._dp_tank_entries = []  # reset the DP COP-refinement registry for this build
@@ -10769,7 +10973,21 @@ class Optimization:
             q_var = transfer_vars[(tr["from"], tr["to"])]
             t_from = tank_temp_by_id.get(tr["from"])
             t_to = tank_temp_by_id.get(tr["to"])
-            if t_from is not None and t_to is not None:
+            if t_from is not None and t_to is not None and tr.get("passive"):
+                # Passive: q = k * (T_from - T_to), taken at the END of each step
+                # (implicit Euler). Unlike the start-of-step gradient, this cannot
+                # overshoot: one step never moves more heat than it takes to
+                # equalise the two storages, however large k * dt is. The last
+                # step ends past the horizon: use both modelled end temperatures.
+                k_xfer = tr["transfer_coefficient"]
+                constraints.append(q_var[:-1] == k_xfer * (t_from[1:] - t_to[1:]))
+                end_from = self._shared_tank_end.get(tr["from"])
+                end_to = self._shared_tank_end.get(tr["to"])
+                if end_from is not None and end_to is not None:
+                    constraints.append(q_var[-1] == k_xfer * (end_from[0] - end_to[0]))
+                else:
+                    constraints.append(q_var[-1] == k_xfer * (t_from[-1] - t_to[-1]))
+            elif t_from is not None and t_to is not None:
                 k_xfer = tr["transfer_coefficient"]
                 qmax = tr["max_transfer_power"] / 1000.0
                 xfer_on = cp.Variable(
@@ -10883,6 +11101,15 @@ class Optimization:
                     terms.append(charge if charge_weight == 1 else charge_weight * charge)
                     if discharge_weight != 0:
                         terms.append(discharge_weight * self.vars["p_sto_pos"][idx])
+                    loss = self._battery_active_loss([idx])
+                    if loss is not None:
+                        # The loss adds to a charge and is missing from a discharge, so it
+                        # counts at the weight of the direction the battery runs in. Convex,
+                        # since the discharge weight is never larger than the charge weight.
+                        loss_w = self._battery_conf_as_lists()["active_power_loss"][idx]
+                        charge_loss = cp.pos(loss - loss_w * self.vars["E"][idx])
+                        terms.append((charge_weight + discharge_weight) * charge_loss)
+                        terms.append(-discharge_weight * loss)
                 group_power_sum = sum(terms)
                 limit = self.param_group_max_power.get(gi)
                 constraints.append(group_power_sum <= (max_power if limit is None else limit))
@@ -10988,7 +11215,8 @@ class Optimization:
                     elif idx < len(self.param_battery_charge_power_max):
                         charge_weight = (weight or {}).get("charge", 1)
                         charge_max = self.param_battery_charge_power_max[idx].value
-                        ceiling += max(1.0, float(charge_weight)) * float(charge_max or 0)
+                        loss = self._battery_conf_as_lists()["active_power_loss"][idx]
+                        ceiling += max(1.0, float(charge_weight)) * (float(charge_max or 0) + loss)
                 values[no_limit] = 2.0 * ceiling + 1.0
             per_step[gi] = values
         for gi in list(self.param_group_max_power):
@@ -11227,10 +11455,11 @@ class Optimization:
                 opt_tp["cost_fun_cost"] = scale * unit_load_cost * opt_tp["P_grid_pos"]
 
         elif self.costfun == "self-consumption":
-            if "SC" in self.vars:
-                opt_tp["cost_fun_selfcons"] = scale * unit_load_cost * get_val(self.vars["SC"])
-            else:
-                opt_tp["cost_fun_selfcons"] = cost_profit
+            # The objective's grid flows without the big-M factor, which only drives the
+            # optimizer. Unlike cost_profit, independent of set_total_pv_sell.
+            opt_tp["cost_fun_selfcons"] = scale * (
+                unit_load_cost * opt_tp["P_grid_pos"] + unit_prod_price * opt_tp["P_grid_neg"]
+            )
 
         if self._shortened_hours is not None:
             opt_tp["step_duration_seconds"] = self._step_hours() * 3600
@@ -11629,6 +11858,9 @@ class Optimization:
         # participants. None means it cannot plan this configuration, so cvxpy runs below.
         backend = self.optim_conf.get("optimization_backend", "cvxpy")
         fallback_reason = None
+        tax_config = self.optim_conf.get("energy_tax_correction")
+        if tax_config is not None and backend not in (None, "cvxpy"):
+            raise utils.RuntimeParamError("energy_tax_correction requires the cvxpy backend")
         # The house's own load, for what heats it (thermal internal gains):
         # what remote solvers draw or supply is not heat in this house
         p_load_gains = p_load
@@ -11733,6 +11965,9 @@ class Optimization:
             )
             if self.n_inv > 1:
                 self.param_spill_price = cp.Parameter(current_n, nonneg=True, name="spill_price")
+            self.param_active_loss_price = cp.Parameter(
+                current_n, nonneg=True, name="active_loss_price"
+            )
             self.param_prod_price = cp.Parameter(current_n, name="prod_price")
             self._init_pv_inverter_params()
             self.param_cost_per_load = [
@@ -12180,29 +12415,31 @@ class Optimization:
                 )
             )
         self.param_prod_price.value = unit_prod_price
+        # Price of spilled PV and of battery_active_power_loss.
+        # Spill only competes with a negative price, so in each step the base is the
+        # size of that step's more negative price (see SPILL_PRICE_FACTOR), each taken
+        # as the objective weighs it: under self-consumption import is scaled by the
+        # big-M and export is not, and the cost objective has no export term, so a
+        # negative export price does not count there. The floor is a tie-break and is
+        # not scaled: scaled, it would price spill far above the battery weights on
+        # every self-consumption clipping day. With set_total_pv_sell, profit and cost
+        # charge the load at the tariff and never price grid import, so a negative
+        # import price does not count either. The inverter stress rate is a plain cost
+        # and is added unscaled.
+        n_steps = len(unit_load_cost)
+        if self.costfun in ("profit", "cost") and self.optim_conf["set_total_pv_sell"]:
+            import_neg = np.zeros(n_steps)
+        else:
+            import_neg = -np.asarray(unit_load_cost, dtype=float) * penalty_scale
+        if self.costfun == "cost":
+            export_neg = np.zeros(n_steps)
+        else:
+            export_neg = -np.asarray(unit_prod_price, dtype=float)
+        negative = np.maximum.reduce([import_neg, export_neg, np.full(n_steps, SPILL_PRICE_FLOOR)])
+        self.param_active_loss_price.value = (
+            SPILL_PRICE_FACTOR * negative / self._active_loss_min_efficiency()
+        )
         if self.n_inv > 1:
-            # Spill only competes with a negative price, so in each step the base is the
-            # size of that step's more negative price (see SPILL_PRICE_FACTOR), each taken
-            # as the objective weighs it: under self-consumption import is scaled by the
-            # big-M and export is not, and the cost objective has no export term, so a
-            # negative export price does not count there. The floor is a tie-break and is
-            # not scaled: scaled, it would price spill far above the battery weights on
-            # every self-consumption clipping day. With set_total_pv_sell, profit and cost
-            # charge the load at the tariff and never price grid import, so a negative
-            # import price does not count either. The inverter stress rate is a plain cost
-            # and is added unscaled.
-            n_steps = len(unit_load_cost)
-            if self.costfun in ("profit", "cost") and self.optim_conf["set_total_pv_sell"]:
-                import_neg = np.zeros(n_steps)
-            else:
-                import_neg = -np.asarray(unit_load_cost, dtype=float) * penalty_scale
-            if self.costfun == "cost":
-                export_neg = np.zeros(n_steps)
-            else:
-                export_neg = -np.asarray(unit_prod_price, dtype=float)
-            negative = np.maximum.reduce(
-                [import_neg, export_neg, np.full(n_steps, SPILL_PRICE_FLOOR)]
-            )
             self.param_spill_price.value = SPILL_PRICE_FACTOR * negative + self._spill_stress_rate()
 
         # Per-load cost forecast overrides. Default each load's per-timestep cost
@@ -12391,14 +12628,26 @@ class Optimization:
                     def_avail_list,
                 )
                 # The joint estimate assumes equal steps: leave a shortened plan's floors to
-                # the main solver, which relaxes them only if they prove infeasible.
-                if scalar_load_requirements is None or self._shortened_hours is not None:
+                # the main solver, which relaxes them only if they prove infeasible. The same
+                # goes for battery_active_power_loss, which the estimate does not model.
+                has_active_loss = any(loss > 0 for loss in batt_conf["active_power_loss"])
+                if (
+                    scalar_load_requirements is None
+                    or self._shortened_hours is not None
+                    or has_active_loss
+                ):
                     soc_low_unverified_batteries.extend(individually_reachable)
                     for k in individually_reachable:
                         if self._shortened_hours is not None:
                             self.logger.warning(
                                 f"Battery {k}: the PV recovery estimate assumes equal step "
                                 "durations; the main optimizer will check recovery feasibility."
+                            )
+                        elif has_active_loss:
+                            self.logger.warning(
+                                f"Battery {k}: the PV recovery estimate does not model "
+                                "battery_active_power_loss; the main optimizer will check "
+                                "recovery feasibility."
                             )
                         else:
                             self.logger.warning(
@@ -13057,6 +13306,34 @@ class Optimization:
         if overhead_rebuild:
             self.prob = None
 
+        # Rebuild if a previous solve added a credit or this run needs a fresh settlement.
+        if self._energy_tax_built or tax_config is not None:
+            self.prob = None
+
+        tax_settlement = None
+        if tax_config is not None:
+            if (
+                self.costfun != "profit"
+                or not self.optim_conf["set_use_battery"]
+                or self.n_batt != 1
+                or self.n_inv != 1
+                or self.optim_conf["set_total_pv_sell"]
+                or self._shortened_hours is not None
+            ):
+                raise utils.RuntimeParamError(
+                    "energy_tax_correction requires profit, one battery and inverter, "
+                    "set_total_pv_sell off and complete optimization steps"
+                )
+            tax_settlement = energy_tax.windows(
+                tax_config, data_opt.index, self.time_zone, self.freq
+            )
+            tax_flows = (
+                self.vars["p_grid_pos"],
+                -self.vars["p_grid_neg"],
+                -self.vars["p_sto_neg"][0],
+                self.vars["p_sto_pos"][0],
+            )
+
         # Build Problem (Lazy Construction)
         if self.prob is None:
             self.logger.info("Building CVXPY problem structure...")
@@ -13123,6 +13400,23 @@ class Optimization:
             else:
                 self.vars.pop("soc_floor_shortfall", None)
 
+            # battery_active_power_loss: one on/off binary per step for each battery
+            # with a loss, none at all without one.
+            active_loss = (
+                self._battery_conf_as_lists()["active_power_loss"]
+                if self.optim_conf["set_use_battery"]
+                else []
+            )
+            if any(loss > 0 for loss in active_loss):
+                self.vars["batt_active"] = [
+                    cp.Variable(self.num_timesteps, boolean=True, name=f"batt_active_{k}")
+                    if loss > 0
+                    else None
+                    for k, loss in enumerate(active_loss)
+                ]
+            else:
+                self.vars.pop("batt_active", None)
+
             # Add Constraints
             self._add_main_power_balance_constraints(constraints)
             self._add_hybrid_inverter_constraints(constraints, inv_stress_conf)
@@ -13165,7 +13459,13 @@ class Optimization:
             if not isinstance(penalty_terms_total, int) or penalty_terms_total != 0:
                 objective_expr.args[0] += penalty_terms_total
 
+            if tax_settlement is not None:
+                objective_expr.args[0] += energy_tax.objective(
+                    tax_settlement, *tax_flows, constraints
+                )
+
             self.prob = cp.Problem(objective_expr, constraints)
+            self._energy_tax_built = tax_settlement is not None
             # Keep the stress configs paired with the problem they were built
             # for, so cached-retry rebuilds see them (issue #1048).
             self._batt_stress_conf = batt_stress_conf
@@ -13617,6 +13917,7 @@ class Optimization:
             }
             original_transfer_vars = getattr(self, "transfer_vars", {})
             original_dp_tank_entries = self._dp_tank_entries
+            original_passive_bound_misses = self._passive_bound_misses
             original_semi_cont_on_level = self._semi_cont_on_level
             original_semi_cont_remainder = self._semi_cont_remainder
 
@@ -13682,6 +13983,11 @@ class Optimization:
                 if not isinstance(penalty_terms_total, int) or penalty_terms_total != 0:
                     objective_expr.args[0] += penalty_terms_total
 
+                if tax_settlement is not None:
+                    objective_expr.args[0] += energy_tax.objective(
+                        tax_settlement, *tax_flows, constraints_relaxed
+                    )
+
                 # Solve Relaxed Problem
                 prob_relaxed = cp.Problem(objective_expr, constraints_relaxed)
                 try:
@@ -13733,6 +14039,7 @@ class Optimization:
                         self.vars.pop(key, None)
                 self.transfer_vars = original_transfer_vars
                 self._dp_tank_entries = original_dp_tank_entries
+                self._passive_bound_misses = original_passive_bound_misses
                 self._semi_cont_on_level = original_semi_cont_on_level
                 self._semi_cont_remainder = original_semi_cont_remainder
                 for k, params in self.param_thermal.items():
@@ -13824,6 +14131,10 @@ class Optimization:
             p_pv_plants=p_pv_plants,
             self_discharge_unserved_vars=solved_self_discharge_vars,
         )
+        if tax_settlement is not None:
+            columns = energy_tax.results(tax_settlement, *(flow.value for flow in tax_flows))
+            results_df = results_df.assign(**columns)
+            results_df["cost_fun_profit"] += results_df["energy_tax_refund_eur"]
         if fallback_reason:
             _with_backend(results_df, backend, fallback_reason, _remote_columns(self))
         if stage_times is not None:

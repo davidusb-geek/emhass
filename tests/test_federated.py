@@ -8,8 +8,8 @@ import copy
 import pathlib
 from unittest import mock
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 import pytest
 

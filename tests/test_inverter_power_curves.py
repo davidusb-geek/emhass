@@ -23,8 +23,8 @@ import logging
 import pathlib
 
 import cvxpy as cp
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 import pytest
 

@@ -27,7 +27,7 @@ import json
 import logging
 import pathlib
 
-import orjson
+import meteorjson as orjson
 
 from emhass import utils
 

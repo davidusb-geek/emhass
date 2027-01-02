@@ -22,8 +22,8 @@ import time
 from datetime import UTC, datetime
 from unittest.mock import patch
 
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 import pytest
 
@@ -131,6 +131,7 @@ def _local_network_only(monkeypatch):
 def test_the_table_names_the_bounded_settings():
     expected = {
         "prediction_horizon": ("int", 2, 5760),
+        "mlforecaster_cutoff_hours": ("int", 0, 138240),
         "optimization_time_step": ("int", 1, 1440),
         "freq": ("int", 1, 1440),
         "delta_forecast_daily": ("int", 1, 5760),
@@ -375,6 +376,22 @@ def test_a_request_over_a_bound_is_refused_before_anything_is_built(runtime, set
     assert str(ODD) not in str(caught.value)
     grid.assert_not_called()
     per_load.assert_not_called()
+
+
+@pytest.mark.parametrize("hours", [0.0, 24.0, 138240.0])
+def test_mlforecaster_cutoff_normalizes_whole_hours(hours):
+    key = "mlforecaster_cutoff_hours"
+    _, _, optim_conf, _ = _treat({key: hours}, "naive-mpc-optim")
+    assert type(optim_conf[key]) is int
+    assert optim_conf[key] == hours
+
+
+@pytest.mark.parametrize("hours", [-1, 2.5, 138241])
+def test_mlforecaster_cutoff_rejects_invalid_hours_on_save_and_at_runtime(hours):
+    key = "mlforecaster_cutoff_hours"
+    assert any(key in fault for fault in utils.config_value_faults({key: hours}, {}))
+    with pytest.raises(utils.RuntimeParamError, match=key):
+        _treat({key: hours}, "naive-mpc-optim")
 
 
 def test_requests_at_the_bounds_still_run():

@@ -15,8 +15,8 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import aiofiles
 import aiohttp
+import meteorjson as orjson
 import numpy as np
-import orjson
 import pandas as pd
 import pytz
 import time_machine
@@ -2516,6 +2516,29 @@ class TestCommandLineAsyncUtils(unittest.IsolatedAsyncioTestCase):
             )
             self.assertFalse(res, "Should fail when columns are missing")
 
+    async def test_regressor_fit_without_timestamp(self):
+        """The timestamp parameter is optional for a regressor fit."""
+        params = await TestCommandLineAsyncUtils.get_test_params()
+        runtimeparams = {
+            "csv_file": "heating_prediction.csv",
+            "features": ["degreeday", "solar"],
+            "target": "hour",
+            "regression_model": "LassoRegression",
+            "model_type": "heating_hours_degreeday",
+        }
+        input_data_dict = await set_input_data_dict(
+            emhass_conf,
+            "profit",
+            orjson.dumps(params).decode("utf-8"),
+            orjson.dumps(runtimeparams).decode("utf-8"),
+            "regressor-model-fit",
+            logger,
+            get_data_from_file=True,
+        )
+        mlr = await regressor_model_fit(input_data_dict, logger, debug=True)
+        prediction = await mlr.predict([12.79, 4.766])
+        self.assertEqual(prediction.shape, (1,))
+
     async def test_prepare_forecast_and_weather_data(self):
         """
         Test the standalone prepare_forecast_and_weather_data helper method.
@@ -3576,6 +3599,21 @@ class TestOptimizationCache(unittest.TestCase):
         # Key should be an OptimizationCacheKey dataclass instance
         self.assertIsInstance(key1, OptimizationCacheKey)
 
+    def test_cache_key_passive_transfer_flag(self):
+        """A passive transfer is an equality instead of a gated bound: a different
+        problem, so the flag must change the cache key."""
+
+        def key(extra):
+            optim_conf = copy.deepcopy(self.optim_conf)
+            optim_conf["tank_transfers"] = [
+                {"from": "slab", "to": "air", "transfer_coefficient": 1.0, **extra}
+            ]
+            return OptimizationCache._compute_cache_key(
+                optim_conf, self.plant_conf, self.costfun, self.retrieve_hass_conf, num_timesteps=48
+            )
+
+        self.assertNotEqual(key({}), key({"passive": True}))
+
     def _key_with_groups(self, groups):
         optim_conf = copy.deepcopy(self.optim_conf)
         optim_conf["deferrable_load_groups"] = groups
@@ -3772,6 +3810,7 @@ class TestOptimizationCache(unittest.TestCase):
         self.assertEqual(key_cap_53, key_for({**base, "max_supply_temperature": 53.0}))
         # COP parameters are baked in too - changing them must also miss the cache.
         self.assertNotEqual(key_no_cap, key_for({**base, "carnot_efficiency": 0.35}))
+        self.assertNotEqual(key_no_cap, key_for({**base, "source_temperature": 10.0}))
 
     def test_cache_key_different_for_multi_component_capacity_charge(self):
         """Issue #540 Part B: capacity_cost_per_kw as a LIST (K independent

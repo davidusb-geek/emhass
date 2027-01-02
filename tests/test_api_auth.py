@@ -211,7 +211,12 @@ class TestBearerToken(AuthTestBase):
         self.assertEqual(response.status_code, 401)
 
     async def test_browser_page_load_redirects_to_login(self):
-        for path, location in (("/", "login"), ("/index", "login"), ("/configuration", "login")):
+        for path, location in (
+            ("/", "login"),
+            ("/index", "login"),
+            ("/configuration", "login"),
+            ("/setup", "login"),
+        ):
             with self.subTest(path=path):
                 response = await self.client.get(path, headers={"Accept": "text/html"})
                 self.assertEqual(response.status_code, 303)
@@ -810,6 +815,8 @@ class TestFailClosed(AuthTestBase):
             real + empty + "<<: *real\n<<: *empty\n",
             real + empty + "<<: [*empty, *real]\n",
             real + '<<: *real\nemhass_api_token: ""\n',
+            real + "nested: &nested {<<: *real}\n<<: [*nested, *real]\n",
+            real + "<<: *real\n<<: *real\n",
         ):
             with self.subTest(text=text):
                 api_auth.reset()
@@ -817,6 +824,13 @@ class TestFailClosed(AuthTestBase):
 
     def test_one_merged_token_is_read(self):
         path = self.write_secrets(f'base: &base {{emhass_api_token: "{TOKEN}"}}\n<<: *base\n')
+        self.assertEqual(api_auth.read_api_token(path, None, {}), TOKEN)
+
+    def test_one_nested_merged_token_is_read(self):
+        path = self.write_secrets(
+            f'base: &base {{emhass_api_token: "{TOKEN}"}}\n'
+            "nested: &nested {<<: *base}\n<<: *nested\n"
+        )
         self.assertEqual(api_auth.read_api_token(path, None, {}), TOKEN)
 
     def test_cyclic_merge_keys_fail_closed(self):
