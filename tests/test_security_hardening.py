@@ -1636,6 +1636,10 @@ class TestSupervisorTokenNotSentElsewhere(unittest.IsolatedAsyncioTestCase):
     @patch.dict(os.environ, {"SUPERVISOR_TOKEN": "sv-token"})
     async def test_build_secrets_keeps_the_supervisor_token_when_the_supervisor_fails(self):
         """A Supervisor error falls back to the options and keeps the Supervisor URL and token."""
+        # Host values must not decide the result; patch.dict restores them afterwards
+        os.environ.pop("EMHASS_URL", None)
+        os.environ.pop("EMHASS_KEY", None)
+        os.environ["LAT"] = "51.5"
         # Usable on a 200, so only the status can make build_secrets ignore it
         refused = {"time_zone": "Asia/Tokyo", "latitude": 1.5, "longitude": 2.5, "elevation": 3}
         for options_url in ("", "empty", " HTTP://Supervisor/CORE/API/ "):
@@ -1657,7 +1661,7 @@ class TestSupervisorTokenNotSentElsewhere(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(secrets["hass_url"], "http://supervisor/core/api")
                 self.assertEqual(secrets["long_lived_token"], "sv-token")
                 self.assertEqual(secrets["time_zone"], "UTC")
-                self.assertNotEqual(secrets["Latitude"], refused["latitude"])
+                self.assertEqual(secrets["Latitude"], 51.5)
 
     def test_supervisor_url_forms(self):
         from emhass.connection_manager import canonical_supervisor_url, is_supervisor_url
