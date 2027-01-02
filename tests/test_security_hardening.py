@@ -1006,14 +1006,13 @@ class TestSupervisorTokenGuard(unittest.IsolatedAsyncioTestCase):
         # Custom URL, no token of its own: the env token is not used, so nothing is sent
         rh = self._rh("https://example.org/", "empty")
         days = pd.date_range(start="2024-01-01", periods=1, freq="D", tz="UTC")
-        async with _served(http=("supervisor",), https=("example.org",)) as server:
+        async with _served(http=("supervisor",), https=("example.org",)) as server, rh:
             server.get(re.compile(r".*"), status=200, payload={}, repeat=True)
             self.assertTrue(await rh.get_ha_config())
             self.assertEqual(rh.ha_config, {})
             # REST history retrieval refuses to run without a token
             self.assertFalse(await rh._get_data_rest_api(days, ["sensor.x"]))
             self.assertEqual(server.requests, [])
-            await rh.close()
 
     LONG_SV = "sv-token-0123456789abcdefghij"
 
@@ -1099,22 +1098,20 @@ class TestSupervisorTokenGuard(unittest.IsolatedAsyncioTestCase):
         for token in ("sv-token", "empty"):
             with self.subTest(token=token):
                 rh = self._rh(self.SUPERVISOR, token)
-                async with _served(http=("supervisor", "other-ha.test")) as server:
+                async with _served(http=("supervisor", "other-ha.test")) as server, rh:
                     server.get(re.compile(r".*"), status=500, repeat=True)
                     with self.assertLogs(logger, level="ERROR"):
                         self.assertFalse(
                             await rh._get_data_rest_api(days, ["sensor.x"], test_url=other)
                         )
                     self.assertEqual(server.requests, [])
-                    await rh.close()
         for token in ("sv-token", "empty"):
             with self.subTest(token=token, url="on the Supervisor"):
                 rh = self._rh(self.SUPERVISOR, token)
-                async with _served(http=("supervisor", "other-ha.test")) as server:
+                async with _served(http=("supervisor", "other-ha.test")) as server, rh:
                     server.get(re.compile(r".*"), status=500, repeat=True)
                     with self.assertLogs(logger, level="ERROR"):
                         await rh._get_data_rest_api(days, ["sensor.x"], test_url=on_supervisor)
-                    await rh.close()
                 sent = [headers["Authorization"] for headers in server.headers]
                 self.assertEqual(set(sent), {"Bearer sv-token"})
                 for request in server.requests:
@@ -1126,14 +1123,13 @@ class TestSupervisorTokenGuard(unittest.IsolatedAsyncioTestCase):
         other = "http://other-ha.test:8123/api/history/period/2024-01-01T00:00:00Z"
         with patch.dict(os.environ, {"SUPERVISOR_TOKEN": self.LONG_SV}):
             rh = self._rh(self.SUPERVISOR, f"Bearer {self.LONG_SV}")
-            async with _served(http=("supervisor", "other-ha.test")) as server:
+            async with _served(http=("supervisor", "other-ha.test")) as server, rh:
                 server.get(re.compile(r".*"), status=500, repeat=True)
                 with self.assertLogs(logger, level="ERROR"):
                     self.assertFalse(
                         await rh._get_data_rest_api(days, ["sensor.x"], test_url=other)
                     )
                 self.assertEqual(server.requests, [])
-                await rh.close()
 
     @patch.dict(os.environ, {"SUPERVISOR_TOKEN": "sv-token"})
     async def test_history_on_the_supervisor_with_another_hass_url_sends_nothing(self):
@@ -1145,7 +1141,7 @@ class TestSupervisorTokenGuard(unittest.IsolatedAsyncioTestCase):
             with self.subTest(token=token):
                 with self.assertLogs(logger, level="ERROR"):
                     rh = self._rh("http://other-ha.test:8123/", token)
-                    async with _served(http=("supervisor", "other-ha.test")) as server:
+                    async with _served(http=("supervisor", "other-ha.test")) as server, rh:
                         server.get(
                             re.compile(r".*"),
                             status=200,
@@ -1161,7 +1157,6 @@ class TestSupervisorTokenGuard(unittest.IsolatedAsyncioTestCase):
                             )
                         )
                         self.assertEqual(server.requests, [])
-                        await rh.close()
 
     async def test_post_data_refuses_a_non_entity_id(self):
         # Whatever the source (runtime, config, a saved file), it is not sent or saved
@@ -1174,7 +1169,7 @@ class TestSupervisorTokenGuard(unittest.IsolatedAsyncioTestCase):
         async def post(entity_id, **kwargs):
             await rh.post_data(data, 0, entity_id, "power", "W", "X", "power", **kwargs)
 
-        async with _served(http=("ha.test",)) as server:
+        async with _served(http=("ha.test",)) as server, rh:
             server.post(re.compile(r".*"), status=200, repeat=True)
             for entity_id in ("../events/sensor.emhass_poc", "sensor.x/../../events/y"):
                 with self.subTest(entity_id=entity_id), self.assertLogs(logger, level="ERROR"):
@@ -1187,14 +1182,14 @@ class TestSupervisorTokenGuard(unittest.IsolatedAsyncioTestCase):
             await post("sensor.x")
             sent = [request.url for request in server.requests]
             self.assertEqual(sent, ["http://ha.test:8123/api/states/sensor.x"])
-            await rh.close()
+            self.assertEqual(server.headers[0]["Authorization"], "Bearer my-own-llat")
         after = set(entities.rglob("*")) if entities.exists() else set()
         self.assertEqual(after, before)
         self.assertFalse((pathlib.Path(emhass_conf["data_path"]) / "events").exists())
 
     async def test_post_scalar_sensor_refuses_a_non_entity_id(self):
         rh = self._rh("http://ha.test:8123/", "my-own-llat")
-        async with _served(http=("ha.test",)) as server:
+        async with _served(http=("ha.test",)) as server, rh:
             server.post(re.compile(r".*"), status=200, repeat=True)
             with self.assertLogs(logger, level="ERROR"):
                 self.assertFalse(await rh.post_scalar_sensor("../events/sensor.x", 1, {}))
@@ -1202,11 +1197,11 @@ class TestSupervisorTokenGuard(unittest.IsolatedAsyncioTestCase):
             # Positive control
             self.assertTrue(await rh.post_scalar_sensor("sensor.x", 1, {}))
             self.assertEqual(server.requests, [("POST", "http://ha.test:8123/api/states/sensor.x")])
-            await rh.close()
+            self.assertEqual(server.headers[0]["Authorization"], "Bearer my-own-llat")
 
     async def test_live_state_is_not_fetched_for_a_non_entity_id(self):
         rh = self._rh("http://ha.test:8123/", "my-own-llat")
-        async with _served(http=("ha.test",)) as server:
+        async with _served(http=("ha.test",)) as server, rh:
             session = await rh._get_session()
             server.get(re.compile(r".*"), status=200, payload={"state": "1"}, repeat=True)
             with self.assertLogs(logger, level="ERROR"):
@@ -1216,7 +1211,6 @@ class TestSupervisorTokenGuard(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await rh._fetch_live_state(session, "sensor.x", {}), {"state": "1"})
             sent = [request.url for request in server.requests]
             self.assertEqual(sent, ["http://ha.test:8123/api/states/sensor.x"])
-            await rh.close()
 
     def test_history_url_encodes_the_sensor_name(self):
         rh = self._rh("http://ha.test:8123/", "my-own-llat")
